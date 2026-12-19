@@ -60,7 +60,7 @@ func remoteBotAgentsFromCatalog(catalog []core.AgentInfo) []modelOption {
 		if rawID == "" {
 			continue
 		}
-		prov := Provider(parseBotProvider(rawID))
+		prov := Provider(agent.ParseProvider(rawID))
 		if seen[prov] {
 			continue
 		}
@@ -155,7 +155,7 @@ func (a *App) createBotModelsForProvider(st *botsUIState, prov Provider) []agent
 		if strings.TrimSpace(ag.ID) == "" {
 			continue
 		}
-		if Provider(parseBotProvider(ag.ID)) == prov {
+		if Provider(agent.ParseProvider(ag.ID)) == prov {
 			if list := modelChoicesFromRemote(prov, ag.Models); len(list) > 0 {
 				return list
 			}
@@ -1140,7 +1140,7 @@ func (st *botsUIState) permissionWorkspace() (agent.Provider, string, string) {
 			}
 		}
 	}
-	return parseBotProvider(b.Provider), dir, b.PermissionMode
+	return agent.ParseProvider(b.Provider), dir, b.PermissionMode
 }
 
 func (a *App) openBotPermPicker(botID string, forSettings bool, anchor ui.Rect) {

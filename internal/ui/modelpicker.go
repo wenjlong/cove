@@ -764,13 +764,13 @@ func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func
 		a.closeModelPicker()
 		return
 	}
-	botProv := Provider(parseBotProvider(b.Provider))
+	botProv := Provider(agent.ParseProvider(b.Provider))
 	dp := strings.TrimSpace(b.DistillProvider)
 	dm := strings.TrimSpace(b.DistillModel)
 	follow := dp == "" && dm == ""
 	curProv := botProv
 	if dp != "" {
-		curProv = Provider(parseBotProvider(dp))
+		curProv = Provider(agent.ParseProvider(dp))
 	}
 	if curProv == "" {
 		agents := a.botSelectableAgents()
@@ -1527,7 +1527,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 		if a.ModelPicker.BotTarget == "bot" {
 			if mgr := a.ensureBotsManager(); mgr != nil {
 				if b := mgr.BotByID(a.ModelPicker.BotID); b != nil {
-					return Provider(parseBotProvider(b.Provider)), b.Model, b.Effort, b.ServiceTier
+					return Provider(agent.ParseProvider(b.Provider)), b.Model, b.Effort, b.ServiceTier
 				}
 			}
 		}

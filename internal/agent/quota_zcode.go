@@ -398,30 +398,36 @@ func (s quotaSource) zcodeV2LoginCtx(ctx context.Context, dir string) (zcodeLogi
 		return zcodeLogin{configured: true}, ErrQuotaNoPlan
 	}
 
-	// No defaultModelSelection saved (e.g., native providerRule or OAuth-only credentials.json).
-	if hasConfig {
-		// Prefer explicit Coding Plan rules first, then any enabled BigModel/Z.AI rule with a key.
-		for _, codingPlanOnly := range []bool{true, false} {
-			for _, rule := range config.Config.ProviderConfigRules.ProviderRules {
-				if (rule.Enabled != nil && !*rule.Enabled) || strings.EqualFold(rule.Config.Visibility, "hidden") {
-					continue
-				}
-				if codingPlanOnly && !zcodeRuleIsCodingPlan(rule) {
-					continue
-				}
-				ruleHost := zcodeRuleHost(rule)
-				if ruleHost == "" || strings.TrimSpace(rule.Config.Access.APIKey) == "" {
-					continue
-				}
-				apiKey, err := decrypt(rule.Config.Access.APIKey)
-				if err != nil {
-					return zcodeLogin{host: ruleHost, configured: true}, err
-				}
-				if trimmed := strings.TrimSpace(apiKey); trimmed != "" {
-					return zcodeLogin{host: ruleHost, key: trimmed, configured: true}, nil
-				}
+	// Without a saved default, keep explicit Coding Plan rules first.
+	// A generic BigModel/Z.AI API rule can authenticate without carrying plan
+	// quota; do not let it mask the stored account session.
+	readRuleLogin := func(codingPlan bool) (zcodeLogin, error) {
+		if !hasConfig {
+			return zcodeLogin{}, nil
+		}
+		for _, rule := range config.Config.ProviderConfigRules.ProviderRules {
+			if (rule.Enabled != nil && !*rule.Enabled) || strings.EqualFold(rule.Config.Visibility, "hidden") {
+				continue
+			}
+			if zcodeRuleIsCodingPlan(rule) != codingPlan {
+				continue
+			}
+			ruleHost := zcodeRuleHost(rule)
+			if ruleHost == "" || strings.TrimSpace(rule.Config.Access.APIKey) == "" {
+				continue
+			}
+			apiKey, err := decrypt(rule.Config.Access.APIKey)
+			if err != nil {
+				return zcodeLogin{host: ruleHost, configured: true}, err
+			}
+			if trimmed := strings.TrimSpace(apiKey); trimmed != "" {
+				return zcodeLogin{host: ruleHost, key: trimmed, configured: true}, nil
 			}
 		}
+		return zcodeLogin{}, nil
+	}
+	if login, err := readRuleLogin(true); login.configured || err != nil {
+		return login, err
 	}
 
 	if len(credentials) > 0 {
@@ -470,12 +476,20 @@ func (s quotaSource) zcodeV2LoginCtx(ctx context.Context, dir string) (zcodeLogi
 				return zcodeLogin{configured: true}, err
 			}
 			if tok := stripBearerPrefix(jwt); tok != "" {
-				return zcodeLogin{startToken: tok, configured: true}, nil
+				// Attach any generic API rule as a fallback so a ZCode session JWT
+				// without an active Start Plan balance does not block direct rule quota.
+				login := zcodeLogin{startToken: tok, configured: true}
+				if fallback, err := readRuleLogin(false); err == nil {
+					login.host = fallback.host
+					login.key = fallback.key
+				}
+				return login, nil
 			}
 		}
 	}
 
-	return zcodeLogin{}, nil
+	// Keep the generic API rule as a fallback when there is no stored plan login.
+	return readRuleLogin(false)
 }
 
 func stripBearerPrefix(token string) string {

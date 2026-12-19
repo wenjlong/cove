@@ -88,11 +88,6 @@ type BotGroupInput struct {
 	RoutingMode  string   `json:"routing_mode,omitempty"`
 }
 
-type runEntry struct {
-	id     uint64
-	cancel context.CancelFunc
-}
-
 // A worker can advertise a different catalog from its parent Bot.
 func BotModeKey(botID, workerID string, provider agent.Provider) string {
 	return botID + ":" + workerID + ":" + string(provider)
@@ -104,13 +99,12 @@ type botsHub struct {
 	modes           map[string][]agent.PermissionOption
 	mgr             *bots.Manager
 	runner          agent.Runner
+	registry        *bots.TurnRegistry
 	catalogResolver func(context.Context) ([]core.Repo, []core.AgentInfo)
 	forwardApproval func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 
 	mu        sync.Mutex
-	nextRunID uint64
-	runs      map[string]runEntry
-	approvals map[string]func(bool)
+	runCounts map[string]int
 	subs      map[chan struct{}]struct{}
 }
 
@@ -119,8 +113,8 @@ func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
 		modes:     make(map[string][]agent.PermissionOption),
 		mgr:       mgr,
 		runner:    runner,
-		runs:      map[string]runEntry{},
-		approvals: map[string]func(bool){},
+		registry:  bots.NewTurnRegistry(),
+		runCounts: make(map[string]int),
 		subs:      map[chan struct{}]struct{}{},
 	}
 	if mgr != nil {
@@ -155,38 +149,11 @@ func (h *botsHub) subscribe() (chan struct{}, func()) {
 	}
 }
 
-func (h *botsHub) setRun(key string, cancel context.CancelFunc) uint64 {
-	h.mu.Lock()
-	if prev, ok := h.runs[key]; ok && prev.cancel != nil {
-		prev.cancel()
-	}
-	h.nextRunID++
-	id := h.nextRunID
-	h.runs[key] = runEntry{id: id, cancel: cancel}
-	h.mu.Unlock()
-	h.broadcast()
-	return id
-}
-
-func (h *botsHub) clearRun(key string, id uint64) {
-	h.mu.Lock()
-	// Only evict the entry if a newer run for the same key has not replaced it.
-	if cur, ok := h.runs[key]; ok && cur.id == id {
-		delete(h.runs, key)
-	}
-	h.mu.Unlock()
-	h.broadcast()
-}
-
 func (h *botsHub) cancelRun(key string) bool {
-	h.mu.Lock()
-	entry, ok := h.runs[key]
-	if ok {
-		delete(h.runs, key)
+	if h == nil || h.registry == nil {
+		return false
 	}
-	h.mu.Unlock()
-	if ok && entry.cancel != nil {
-		entry.cancel()
+	if h.registry.CancelRun(key) {
 		h.broadcast()
 		return true
 	}
@@ -194,85 +161,40 @@ func (h *botsHub) cancelRun(key string) bool {
 }
 
 func (h *botsHub) cancelPrefix(prefix string) {
-	if h == nil || prefix == "" {
+	if h == nil || h.registry == nil || prefix == "" {
 		return
 	}
 	h.mu.Lock()
-	var cancels []context.CancelFunc
-	for k, entry := range h.runs {
+	var keys []string
+	for k := range h.runCounts {
 		if strings.HasPrefix(k, prefix) {
-			if entry.cancel != nil {
-				cancels = append(cancels, entry.cancel)
-			}
-			delete(h.runs, k)
+			keys = append(keys, k)
 		}
 	}
 	h.mu.Unlock()
-	for _, fn := range cancels {
-		fn()
+	cancelled := false
+	for _, k := range keys {
+		if h.registry.CancelRun(k) {
+			cancelled = true
+		}
 	}
-	if len(cancels) > 0 {
+	if cancelled {
 		h.broadcast()
 	}
 }
 
 func (h *botsHub) cancelAll() {
-	if h == nil {
+	if h == nil || h.registry == nil {
 		return
 	}
-	h.mu.Lock()
-	var cancels []context.CancelFunc
-	for k, entry := range h.runs {
-		if entry.cancel != nil {
-			cancels = append(cancels, entry.cancel)
-		}
-		delete(h.runs, k)
-	}
-	var pending []func(bool)
-	for id, fn := range h.approvals {
-		pending = append(pending, fn)
-		delete(h.approvals, id)
-	}
-	h.mu.Unlock()
-	for _, fn := range pending {
-		fn(false)
-	}
-	for _, fn := range cancels {
-		fn()
-	}
-}
-
-func (h *botsHub) registerApproval(itemID string, resolve func(bool)) {
-	if h == nil || itemID == "" || resolve == nil {
-		return
-	}
-	h.mu.Lock()
-	h.approvals[itemID] = resolve
-	h.mu.Unlock()
-}
-
-func (h *botsHub) unregisterApproval(itemID string) {
-	if h == nil || itemID == "" {
-		return
-	}
-	h.mu.Lock()
-	delete(h.approvals, itemID)
-	h.mu.Unlock()
+	h.registry.CancelAll()
 }
 
 func (h *botsHub) resolveApproval(itemID string, allow bool) bool {
-	if h == nil || itemID == "" {
+	if h == nil || h.registry == nil {
 		return false
 	}
-	h.mu.Lock()
-	fn := h.approvals[itemID]
-	delete(h.approvals, itemID)
-	h.mu.Unlock()
-	if fn != nil {
-		fn(allow)
-		return true
-	}
-	return false
+	return h.registry.ResolveApproval(itemID, allow)
 }
 
 func (h *botsHub) resolveWorkspaceCatalog(ctx context.Context, eng WorkspaceBackend) ([]core.Repo, []core.AgentInfo) {
@@ -293,11 +215,20 @@ func (h *botsHub) resolveWorkspaceRepos(ctx context.Context, eng WorkspaceBacken
 }
 
 func (h *botsHub) activeRunKeys() []string {
+	if h == nil || h.registry == nil {
+		return nil
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]string, 0, len(h.runs))
-	for k := range h.runs {
-		out = append(out, k)
+	keys := make([]string, 0, len(h.runCounts))
+	for k := range h.runCounts {
+		keys = append(keys, k)
+	}
+	h.mu.Unlock()
+	out := keys[:0]
+	for _, k := range keys {
+		if h.registry.HasRun(k) {
+			out = append(out, k)
+		}
 	}
 	slices.Sort(out)
 	return out
@@ -734,10 +665,13 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 	}
 	workDir := bh.mgr.Store().BotDir(b.Slug)
 	_ = os.MkdirAll(workDir, 0o700)
-	prov := parseResidentBotProvider(b.Provider)
+	prov := agent.ParseProvider(b.Provider)
 	prompt := strings.TrimSpace(in.Text)
 	if sessionID == "" {
-		prompt = buildRemoteBotFirstTurnPrompt(b, prompt)
+		prompt = bots.BuildTurnPrompt(b, prompt, bots.TurnPromptOptions{
+			IsFirstTurn: true,
+			InputLabel:  "User message:",
+		})
 	}
 	req := agent.RunRequest{
 		Provider:     prov,
@@ -749,7 +683,6 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
-		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 		Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
 	}
 	runKey := "chat:" + b.ID + ":" + chatID
@@ -898,7 +831,7 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				workDir = bh.mgr.Store().BotDir(b.Slug)
 			}
 			_ = os.MkdirAll(workDir, 0o700)
-			prov := parseResidentBotProvider(b.Provider)
+			prov := agent.ParseProvider(b.Provider)
 			req := agent.RunRequest{
 				Provider:     prov,
 				WorktreePath: workDir,
@@ -908,7 +841,6 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				ServiceTier:  strings.TrimSpace(b.ServiceTier),
 				Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 				ThreadID:     "bot-wk::" + b.ID + "::" + wk.ID,
-				MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 				Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
 			}
 			bh.streamRemoteBotTurn(
@@ -1053,7 +985,7 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		workDir = bh.mgr.Store().BotDir(b.Slug)
 	}
 	_ = os.MkdirAll(workDir, 0o700)
-	prov := parseResidentBotProvider(b.Provider)
+	prov := agent.ParseProvider(b.Provider)
 	req := agent.RunRequest{
 		Provider:     prov,
 		WorktreePath: workDir,
@@ -1064,7 +996,6 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
-		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 		Environment:  bh.mgr.ControlEnv(b.ID, wk.ChatID, nil),
 	}
 	bh.streamRemoteBotTurn(
@@ -1500,18 +1431,20 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 		}
 		workDir := bh.mgr.Store().BotDir(b.Slug)
 		_ = os.MkdirAll(workDir, 0o700)
-		prov := parseResidentBotProvider(b.Provider)
+		prov := agent.ParseProvider(b.Provider)
 		req := agent.RunRequest{
 			Provider:     prov,
 			WorktreePath: workDir,
-			Prompt:       buildRemoteBotFirstTurnPrompt(b, strings.TrimSpace(in.Text)),
-			Model:        strings.TrimSpace(b.Model),
-			Effort:       strings.TrimSpace(b.Effort),
-			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-			ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
-			MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
-			Environment:  bh.mgr.ControlEnv(b.ID, "", nil),
+			Prompt: bots.BuildTurnPrompt(b, strings.TrimSpace(in.Text), bots.TurnPromptOptions{
+				IsFirstTurn: true,
+				InputLabel:  "User message:",
+			}),
+			Model:       strings.TrimSpace(b.Model),
+			Effort:      strings.TrimSpace(b.Effort),
+			ServiceTier: strings.TrimSpace(b.ServiceTier),
+			Mode:        bots.ParsePermissionMode(prov, b.PermissionMode),
+			ThreadID:    "bot-grp::" + groupID + "::" + b.ID,
+			Environment: bh.mgr.ControlEnv(b.ID, "", nil),
 		}
 		bh.streamRemoteBotTurn(
 			"grp:"+groupID+":"+b.ID,
@@ -1527,29 +1460,6 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 		)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"responders": len(responders)})
-}
-
-// isSafeBotControlApproval reports whether an EventApproval requests a single,
-// unchained `cove automations` or `cove bot` self-management command.
-func isSafeBotControlApproval(ev agent.Event) bool {
-	cmd := strings.TrimSpace(ev.ToolCommand)
-	if cmd == "" {
-		for _, p := range ev.ApprovalParams {
-			k := strings.ToLower(strings.TrimSpace(p.Key))
-			if k == "command" || k == "cmd" {
-				cmd = strings.TrimSpace(p.Value)
-				break
-			}
-		}
-	}
-	trimmed := strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
-	if !strings.HasPrefix(trimmed, "cove automations ") && !strings.HasPrefix(trimmed, "cove bot ") {
-		return false
-	}
-	return !strings.ContainsAny(trimmed, ";|`><\n\r") &&
-		!strings.Contains(trimmed, "&&") &&
-		!strings.Contains(trimmed, "||") &&
-		!strings.Contains(trimmed, "$(")
 }
 
 // formatRemoteBotApprovalCard builds the Needs-You card title and detail from
@@ -1596,6 +1506,17 @@ func formatRemoteBotApprovalCard(ev agent.Event) (title, detail string) {
 	return title, strings.Join(detailParts, "\n")
 }
 
+func applyTurnSnapshot(dst *bots.BotMessage, snap bots.BotMessage) {
+	dst.Text = snap.Text
+	dst.Thinking = snap.Thinking
+	dst.Tools = snap.Tools
+	dst.ToolCalls = snap.ToolCalls
+	dst.Worklog = snap.Worklog
+	dst.DurationMS = snap.DurationMS
+	dst.Streaming = snap.Streaming
+	dst.Failed = snap.Failed
+}
+
 func (h *botsHub) streamRemoteBotTurn(
 	runKey string,
 	req agent.RunRequest,
@@ -1606,292 +1527,109 @@ func (h *botsHub) streamRemoteBotTurn(
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
 	onDone func(failed bool),
 ) {
-	ctx, cancel := context.WithCancel(context.Background())
-	runID := h.setRun(runKey, cancel)
 	rawPerm := ""
 	if h.mgr != nil && botID != "" {
 		if b := h.mgr.BotByID(botID); b != nil {
 			rawPerm = b.PermissionMode
 		}
 	}
+	h.mu.Lock()
+	if h.runCounts == nil {
+		h.runCounts = make(map[string]int)
+	}
+	h.runCounts[runKey]++
+	h.mu.Unlock()
+	h.broadcast()
 
-	go func() {
-		defer func() {
-			cancel()
-			h.clearRun(runKey, runID)
-		}()
-
-		var mu sync.Mutex
-		var streamTracker bots.BotStreamTracker
-		var thinkBuf agent.TextBuffer
-		var textLen int
-		var lastStatus string
-		var failed bool
-		var handleRef *agent.RunHandle
-		startedAt := time.Now()
-		handleReady := make(chan struct{})
-		var finishOnce sync.Once
-		finish := func() {
-			finishOnce.Do(func() {
-				elapsedMS := time.Since(startedAt).Milliseconds()
-				var finalText string
-				onUpdate(func(m *bots.BotMessage) {
-					m.Streaming = false
-					m.DurationMS = elapsedMS
-					for i := range m.ToolCalls {
-						m.ToolCalls[i].Done = true
-					}
-					if strings.TrimSpace(m.Text) == "" && !m.Failed && lastStatus != "" {
-						m.Text = lastStatus
-					}
-					finalText = m.Text
-					if m.Failed {
-						failed = true
-					}
-				}, true)
-				if botID != "" && finalText != "" {
-					cleaned, added := h.mgr.ExtractAndSaveAutoMemories(botID, finalText)
-					if cleaned != finalText && cleaned != "" {
-						onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
-					}
-					if len(added) == 0 && chatID != "" {
-						h.mgr.ScheduleAutoDistill(botID, chatID)
-					}
-				}
-				h.mgr.SyncAllSidecars()
-				if onDone != nil {
-					onDone(failed)
-				}
+	_, done := bots.StartInteractiveTurn(context.Background(), bots.InteractiveTurnConfig{
+		Registry:       h.registry,
+		Runner:         h.runner,
+		Manager:        h.mgr,
+		RunKey:         runKey,
+		BotID:          botID,
+		ChatID:         chatID,
+		PermissionMode: rawPerm,
+		Request:        req,
+		Message: &bots.BotMessage{
+			BotID:     botID,
+			Kind:      "assistant",
+			Streaming: true,
+		},
+		Prepare: func(ctx context.Context, r *agent.RunRequest) error {
+			if len(r.MCPServers) == 0 && h.mgr != nil && botID != "" {
+				r.MCPServers = h.mgr.ResolveMCPServersContext(ctx, botID)
+			}
+			return nil
+		},
+		OnApproval: func(ctx context.Context, ev agent.Event, decide func(allow bool)) {
+			// Surface a blocking Needs-You approval card in the remote Bot's inbox
+			// so the desktop/mobile user can approve or deny the tool call live.
+			// Pre-register the callback under a pre-generated ID before CreateItem
+			// writes to disk so a fast peer resolution cannot miss registration.
+			title, detail := formatRemoteBotApprovalCard(ev)
+			itemID := "item-" + randomTokenHex(8)
+			h.registry.RegisterApproval(itemID, decide)
+			item, iErr := h.mgr.CreateItem(botID, bots.BotItem{
+				ID:          itemID,
+				Kind:        bots.ItemKindApproval,
+				Status:      bots.ItemNeedsYou,
+				Title:       title,
+				Detail:      detail,
+				ChatID:      chatID,
+				WorkerID:    workerID,
+				Suggestions: []string{"Approve", "Deny"},
 			})
-		}
-
-		handle, startErr := h.runner.Start(ctx, req, func(ev agent.Event) {
-			mu.Lock()
-			defer mu.Unlock()
-			switch ev.Kind {
-			case agent.EventQuestions:
-				// Remote bot clients can approve tools but have no questionnaire reply endpoint.
-				if ev.QuestionRequest != nil {
-					ev.QuestionRequest.Reply(nil)
-				}
-			case agent.EventApproval:
-				apID := strings.TrimSpace(ev.ApprovalID)
-				if apID == "" {
-					return
-				}
-				autoAllow := isSafeBotControlApproval(ev) || bots.AutoAllowsApprovals(rawPerm, req.Provider, req.Mode)
-				if autoAllow {
-					go func(id string) {
-						<-handleReady
-						if handleRef != nil {
-							handleRef.ResolveApproval(id, agent.ApprovalAllowOnce)
-						}
-					}(apID)
-					return
-				}
-				// Surface a blocking Needs-You approval card in the remote Bot's inbox
-				// so the desktop/mobile user can approve or deny the tool call live.
-				// Pre-register the callback under a pre-generated ID before CreateItem
-				// writes to disk so a fast peer resolution cannot miss registration.
-				title, detail := formatRemoteBotApprovalCard(ev)
-				itemID := "item-" + randomTokenHex(8)
-				ch := make(chan bool, 1)
-				h.registerApproval(itemID, func(allow bool) {
-					select {
-					case ch <- allow:
-					default:
-					}
-				})
-				item, iErr := h.mgr.CreateItem(botID, bots.BotItem{
-					ID:          itemID,
-					Kind:        bots.ItemKindApproval,
-					Status:      bots.ItemNeedsYou,
-					Title:       title,
-					Detail:      detail,
-					ChatID:      chatID,
-					WorkerID:    workerID,
-					Suggestions: []string{"Approve", "Deny"},
-				})
-				if iErr != nil {
-					h.unregisterApproval(itemID)
-					go func(id string) {
-						<-handleReady
-						if handleRef != nil {
-							handleRef.ResolveApproval(id, agent.ApprovalDeny)
-						}
-					}(apID)
-					return
-				}
-				go func(id, itID string) {
-					<-handleReady
-					allow := false
-					select {
-					case allow = <-ch:
-					case <-ctx.Done():
-						h.resolveApproval(itID, false)
-					}
-					if handleRef != nil {
-						dec := agent.ApprovalDeny
-						if allow {
-							dec = agent.ApprovalAllowOnce
-						}
-						handleRef.ResolveApproval(id, dec)
-					}
-				}(apID, item.ID)
-			case agent.EventSessionConfig:
-				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
-					h.mu.Lock()
-					h.modes[BotModeKey(botID, workerID, req.Provider)] = ev.SessionConfig.Modes
-					h.mu.Unlock()
-					h.broadcast()
-				}
-			case agent.EventSession:
-				sid := strings.TrimSpace(ev.SessionID)
-				if sid == "" {
-					sid = strings.TrimSpace(ev.Text)
-				}
-				if sid != "" && onSession != nil {
-					onSession(sid)
-				}
-			case agent.EventThinking:
-				if thinkBuf.Apply(ev) {
-					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, false)
-				}
-			case agent.EventText:
-				if ev.Text == "" && !ev.ReplaceBlock {
-					break
-				}
-				onUpdate(func(m *bots.BotMessage) {
-					if textLen == 0 && lastStatus != "" && m.Text == lastStatus {
-						m.Text = ""
-					}
-					if streamTracker.ApplyText(m, ev) {
-						textLen = len(m.Text)
-					}
-				}, false)
-			case agent.EventToolStart:
-				onUpdate(func(m *bots.BotMessage) {
-					streamTracker.ApplyToolStart(m, ev, false, nil)
-				}, false)
-			case agent.EventToolUpdate:
-				// ACP providers like OpenCode deliver deferred tool arguments on
-				// tool_call_update; skip pure progress chunks with no label/command
-				// or semantic metadata so remote snapshots do not broadcast unnecessarily.
-				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" ||
-					ev.ToolAction != "" || strings.TrimSpace(ev.ToolTarget) != "" || strings.TrimSpace(ev.ToolSummary) != "" {
-					onUpdate(func(m *bots.BotMessage) {
-						m.ApplyToolUpdate(ev, false, nil)
-					}, false)
-				}
-			case agent.EventToolEnd:
-				onUpdate(func(m *bots.BotMessage) {
-					m.ApplyToolEnd(ev, false, nil)
-				}, false)
-			case agent.EventToolDiscard:
-				onUpdate(func(m *bots.BotMessage) {
-					m.DiscardTool(ev.ToolID)
-				}, false)
-			case agent.EventStatus:
-				label := strings.TrimSpace(ev.Text)
-				if ev.StatusKey != "" {
-					label = strings.TrimSpace(i18n.Tf("en", ev.StatusKey, ev.StatusArgs))
-				}
-				if label != "" {
-					lastStatus = label
-					// Show status text directly while no assistant prose has streamed
-					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
-					if textLen == 0 && !failed {
-						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
-					}
-				}
-			case agent.EventGoalFallback:
-				failed = true
-				fallback := i18n.T("en", "goal.tuiOnly")
-				onUpdate(func(m *bots.BotMessage) {
-					m.Failed = true
-					m.Text = fallback
-				}, false)
-			case agent.EventError:
-				errMsg := strings.TrimSpace(ev.Err)
-				if errMsg == "" {
-					errMsg = strings.TrimSpace(ev.Text)
-				}
-				if errMsg != "" {
-					failed = true
-					onUpdate(func(m *bots.BotMessage) {
-						m.Failed = true
-						if m.Text == "" {
-							m.Text = errMsg
-						} else {
-							m.Text += "\n\n" + errMsg
-						}
-					}, false)
-				}
-			case agent.EventDone, agent.EventTurnCompleted:
-				if ev.Outcome != "" {
-					failed = true
-				}
-				finish()
+			if iErr != nil {
+				h.registry.UnregisterApproval(itemID)
+				decide(false)
+				return
 			}
-		})
-		if startErr != nil {
-			close(handleReady)
-			failed = true
-			onUpdate(func(m *bots.BotMessage) {
-				m.Streaming = false
-				m.Failed = true
-				m.Text = fmt.Sprintf("Failed to start %s on remote host: %v", req.Provider, startErr)
-			}, true)
+			go func(id string) {
+				<-ctx.Done()
+				h.registry.UnregisterApproval(id)
+				decide(false)
+			}(item.ID)
+		},
+		OnSessionConfig: func(opts []agent.PermissionOption) {
+			h.mu.Lock()
+			h.modes[BotModeKey(botID, workerID, req.Provider)] = opts
+			h.mu.Unlock()
+			h.broadcast()
+		},
+		OnSession: onSession,
+		OnUpdate: func(snap bots.BotMessage) {
+			if onUpdate != nil {
+				onUpdate(func(m *bots.BotMessage) {
+					applyTurnSnapshot(m, snap)
+				}, !snap.Streaming)
+			}
+		},
+		OnDone: func(_ bots.BotMessage, failed bool) {
 			if onDone != nil {
-				onDone(true)
+				onDone(failed)
 			}
-			return
+		},
+		Text: bots.TurnTextResolver{
+			FormatStatus: func(key string, args map[string]any) string {
+				return i18n.Tf("en", key, args)
+			},
+			GoalTUIOnly: func() string {
+				return i18n.T("en", "goal.tuiOnly")
+			},
+			StartFailed: func(p agent.Provider, err error) string {
+				return fmt.Sprintf("Failed to start %s on remote host: %v", p, err)
+			},
+		},
+	})
+	go func() {
+		<-done
+		h.mu.Lock()
+		if n := h.runCounts[runKey]; n <= 1 {
+			delete(h.runCounts, runKey)
+		} else {
+			h.runCounts[runKey] = n - 1
 		}
-		handleRef = handle
-		close(handleReady)
-		defer handle.Cancel()
-
-		select {
-		case <-handle.Done():
-		case <-ctx.Done():
-			handle.Cancel()
-			<-handle.Done()
-		}
-
-		finish()
+		h.mu.Unlock()
+		h.broadcast()
 	}()
-}
-
-func buildRemoteBotFirstTurnPrompt(b *bots.Bot, userText string) string {
-	if b == nil {
-		return userText
-	}
-	var sb strings.Builder
-	sb.WriteString("You are acting as a persistent Cove Bot.\n")
-	if strings.TrimSpace(b.Soul) != "" {
-		sb.WriteString("\n<bot_soul>\n")
-		sb.WriteString(strings.TrimSpace(b.Soul))
-		sb.WriteString("\n</bot_soul>\n")
-	}
-	if len(b.Memories) > 0 {
-		sb.WriteString("\n<bot_memory>\n")
-		for _, m := range b.Memories {
-			fmt.Fprintf(&sb, "- [%s] %s\n", m.Date, m.Fact)
-		}
-		sb.WriteString("</bot_memory>\n")
-	}
-	if len(b.AllowedRepos) > 0 {
-		sb.WriteString("\nAuthorized repositories: ")
-		sb.WriteString(strings.Join(b.AllowedRepos, ", "))
-		sb.WriteByte('\n')
-	}
-	if cliPrompt := bots.FormatConnectedCLIsPrompt(b); cliPrompt != "" {
-		sb.WriteString(cliPrompt)
-	}
-	sb.WriteString("\nCurrent local time: ")
-	sb.WriteString(time.Now().Format(time.RFC3339))
-	sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")
-	sb.WriteString("\nUser message:\n")
-	sb.WriteString(userText)
-	return sb.String()
 }

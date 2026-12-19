@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cove/internal/agent"
@@ -103,16 +104,18 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 	return sb.String()
 }
 
-// IsSafeSelfManagementCommand reports whether cmd is a single, unchained
+// IsSelfManagementCommand reports whether cmd is a single, unchained
 // `cove automations ...` or `cove bot ...` Self-Management CLI invocation.
-func IsSafeSelfManagementCommand(cmd string) bool {
+func IsSelfManagementCommand(cmd string) bool {
 	cmd = strings.TrimSpace(cmd)
 	if !strings.HasPrefix(cmd, "cove automations ") && !strings.HasPrefix(cmd, "cove bot ") {
 		return false
 	}
-	// Strip a single harmless trailing stderr-to-stdout redirect that CLIs
-	// commonly append (`cove automations create ... 2>&1`).
-	cmd = strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
+	// Strip a single harmless trailing stderr-to-stdout redirect preceded by
+	// whitespace (`cove automations create ... 2>&1`).
+	if strings.HasSuffix(cmd, " 2>&1") || strings.HasSuffix(cmd, "\t2>&1") {
+		cmd = strings.TrimSpace(cmd[:len(cmd)-len("2>&1")])
+	}
 	for _, bad := range []string{"&&", "||", ";", "|", "`", "$(", "\n", "\r", ">", "<"} {
 		if strings.Contains(cmd, bad) {
 			return false
@@ -142,7 +145,7 @@ func IsSelfManagementCLIApproval(ev agent.Event) bool {
 	if cmd == "" {
 		return false
 	}
-	return IsSafeSelfManagementCommand(cmd)
+	return IsSelfManagementCommand(cmd)
 }
 
 type turnRunEntry struct {
@@ -244,6 +247,55 @@ func (r *TurnRegistry) HasRun(key string) bool {
 	_, ok := r.runs[key]
 	r.mu.Unlock()
 	return ok
+}
+
+// ActiveRunKeys returns a sorted snapshot of keys with currently registered runs.
+func (r *TurnRegistry) ActiveRunKeys() []string {
+	r.mu.Lock()
+	keys := make([]string, 0, len(r.runs))
+	for k := range r.runs {
+		keys = append(keys, k)
+	}
+	r.mu.Unlock()
+	slices.Sort(keys)
+	return keys
+}
+
+// CancelPrefix removes and cancels every run whose key starts with prefix.
+// Cancellations run outside the registry lock. Returns the number of runs cancelled.
+func (r *TurnRegistry) CancelPrefix(prefix string) int {
+	if prefix == "" {
+		return 0
+	}
+	return r.cancelWhere(func(k string) bool { return strings.HasPrefix(k, prefix) })
+}
+
+// CancelMatching removes and cancels every run whose key contains substr.
+// Cancellations run outside the registry lock. Returns the number of runs cancelled.
+func (r *TurnRegistry) CancelMatching(substr string) int {
+	if substr == "" {
+		return 0
+	}
+	return r.cancelWhere(func(k string) bool { return strings.Contains(k, substr) })
+}
+
+func (r *TurnRegistry) cancelWhere(match func(string) bool) int {
+	r.mu.Lock()
+	var cancels []context.CancelFunc
+	for k, entry := range r.runs {
+		if !match(k) {
+			continue
+		}
+		delete(r.runs, k)
+		if entry.cancel != nil {
+			cancels = append(cancels, entry.cancel)
+		}
+	}
+	r.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	return len(cancels)
 }
 
 // RegisterApproval stores a callback under id for later resolution.
@@ -365,6 +417,22 @@ type InteractiveTurnConfig struct {
 	Text              TurnTextResolver
 }
 
+// ApplyTurnSnapshot copies streaming turn fields from snap onto m.
+// It is safe to call on a nil receiver.
+func (m *BotMessage) ApplyTurnSnapshot(snap BotMessage) {
+	if m == nil {
+		return
+	}
+	m.Text = snap.Text
+	m.Thinking = snap.Thinking
+	m.Tools = slices.Clone(snap.Tools)
+	m.ToolCalls = slices.Clone(snap.ToolCalls)
+	m.Worklog = slices.Clone(snap.Worklog)
+	m.Streaming = snap.Streaming
+	m.Failed = snap.Failed
+	m.DurationMS = snap.DurationMS
+}
+
 func cloneBotMessage(m BotMessage) BotMessage {
 	m.Tools = slices.Clone(m.Tools)
 	m.ToolCalls = slices.Clone(m.ToolCalls)
@@ -384,6 +452,60 @@ func hasMeaningfulToolUpdate(ev agent.Event) bool {
 		ev.ToolAction != "" ||
 		strings.TrimSpace(ev.ToolTarget) != "" ||
 		strings.TrimSpace(ev.ToolSummary) != ""
+}
+
+func eventErrorText(ev agent.Event) string {
+	msg := strings.TrimSpace(ev.Err)
+	if msg == "" {
+		msg = strings.TrimSpace(ev.Text)
+	}
+	return msg
+}
+
+func dispatchApproval(handleReady <-chan struct{}, handleRef *atomic.Pointer[agent.RunHandle], approvalID string, allow bool) {
+	dec := agent.ApprovalDeny
+	if allow {
+		dec = agent.ApprovalAllowOnce
+	}
+	resolve := func() {
+		if h := handleRef.Load(); h != nil {
+			h.ResolveApproval(approvalID, dec)
+		}
+	}
+	select {
+	case <-handleReady:
+		resolve()
+	default:
+		go func() {
+			<-handleReady
+			resolve()
+		}()
+	}
+}
+
+func markToolCallsDone(msg *BotMessage) {
+	for i := range msg.ToolCalls {
+		msg.ToolCalls[i].Done = true
+	}
+}
+
+func finalizeEarlyTurn(msg *BotMessage, startedAt time.Time, failed bool, fallbackText string, cfg InteractiveTurnConfig) {
+	msg.Streaming = false
+	msg.DurationMS = time.Since(startedAt).Milliseconds()
+	markToolCallsDone(msg)
+	if failed {
+		msg.Failed = true
+	}
+	if strings.TrimSpace(msg.Text) == "" && fallbackText != "" {
+		msg.Text = fallbackText
+	}
+	snap := cloneBotMessage(*msg)
+	if cfg.OnUpdate != nil {
+		cfg.OnUpdate(snap)
+	}
+	if cfg.OnDone != nil {
+		cfg.OnDone(snap, msg.Failed)
+	}
 }
 
 // StartInteractiveTurn registers a cancellable Interactive Bot Turn in
@@ -442,53 +564,18 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 	if cfg.Prepare != nil {
 		prepErr := cfg.Prepare(ctx, &req)
 		if ctx.Err() != nil {
-			msg.Streaming = false
-			msg.DurationMS = time.Since(startedAt).Milliseconds()
-			for i := range msg.ToolCalls {
-				msg.ToolCalls[i].Done = true
-			}
-			if strings.TrimSpace(msg.Text) == "" {
-				msg.Text = cfg.Text.stopped()
-			}
-			snap := cloneBotMessage(msg)
-			if cfg.OnUpdate != nil {
-				cfg.OnUpdate(snap)
-			}
-			if cfg.OnDone != nil {
-				cfg.OnDone(snap, false)
-			}
+			finalizeEarlyTurn(&msg, startedAt, false, cfg.Text.stopped(), cfg)
 			return
 		}
 		if prepErr != nil {
-			msg.Streaming = false
-			msg.DurationMS = time.Since(startedAt).Milliseconds()
-			msg.Failed = true
-			if strings.TrimSpace(msg.Text) == "" {
-				msg.Text = prepErr.Error()
-			}
-			snap := cloneBotMessage(msg)
-			if cfg.OnUpdate != nil {
-				cfg.OnUpdate(snap)
-			}
-			if cfg.OnDone != nil {
-				cfg.OnDone(snap, true)
-			}
+			finalizeEarlyTurn(&msg, startedAt, true, prepErr.Error(), cfg)
 			return
 		}
 	}
 
 	if cfg.Runner == nil {
-		msg.Streaming = false
-		msg.DurationMS = time.Since(startedAt).Milliseconds()
-		msg.Failed = true
 		msg.Text = cfg.Text.startFailed(req.Provider, errors.New("agent runner unavailable"))
-		snap := cloneBotMessage(msg)
-		if cfg.OnUpdate != nil {
-			cfg.OnUpdate(snap)
-		}
-		if cfg.OnDone != nil {
-			cfg.OnDone(snap, true)
-		}
+		finalizeEarlyTurn(&msg, startedAt, true, "", cfg)
 		return
 	}
 
@@ -497,30 +584,10 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 	var thinkBuf agent.TextBuffer
 	var textLen int
 	var lastStatus string
-	var finished, failed bool
-	var finishOnce sync.Once
-	var handleRef *agent.RunHandle
+	var sawTerminal, failed bool
+	var terminalOutcome agent.TurnOutcome
+	var handleRef atomic.Pointer[agent.RunHandle]
 	handleReady := make(chan struct{})
-
-	resolveApproval := func(apID string, allow bool) {
-		dec := agent.ApprovalDeny
-		if allow {
-			dec = agent.ApprovalAllowOnce
-		}
-		select {
-		case <-handleReady:
-			if handleRef != nil {
-				handleRef.ResolveApproval(apID, dec)
-			}
-		default:
-			go func() {
-				<-handleReady
-				if handleRef != nil {
-					handleRef.ResolveApproval(apID, dec)
-				}
-			}()
-		}
-	}
 
 	handle, startErr := cfg.Runner.Start(ctx, req, func(ev agent.Event) {
 		switch ev.Kind {
@@ -545,7 +612,7 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 			var decideOnce sync.Once
 			decide := func(allow bool) {
 				decideOnce.Do(func() {
-					resolveApproval(apID, allow)
+					dispatchApproval(handleReady, &handleRef, apID, allow)
 				})
 			}
 			if IsSelfManagementCLIApproval(ev) || AutoAllowsApprovals(cfg.PermissionMode, req.Provider, req.Mode) {
@@ -675,6 +742,7 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 			fallback := cfg.Text.goalTUIOnly()
 			mu.Lock()
 			failed = true
+			terminalOutcome = agent.TurnFailed
 			msg.Failed = true
 			msg.Text = fallback
 			snap := cloneBotMessage(msg)
@@ -684,16 +752,16 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 			}
 
 		case agent.EventError:
-			errMsg := strings.TrimSpace(ev.Err)
-			if errMsg == "" {
-				errMsg = strings.TrimSpace(ev.Text)
-			}
+			errMsg := eventErrorText(ev)
 			mu.Lock()
 			failed = true
+			msg.Failed = true
+			if ev.Outcome != "" {
+				terminalOutcome = ev.Outcome
+			}
 			var snap BotMessage
 			emit := errMsg != ""
 			if emit {
-				msg.Failed = true
 				if msg.Text == "" {
 					msg.Text = errMsg
 				} else {
@@ -708,76 +776,22 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 
 		case agent.EventDone, agent.EventTurnCompleted:
 			mu.Lock()
-			finished = true
-			failed = failed || ev.Outcome != ""
+			sawTerminal = true
+			if ev.Outcome != "" {
+				terminalOutcome = ev.Outcome
+				failed = true
+				msg.Failed = true
+			}
 			mu.Unlock()
-			// Providers like Claude stream-json emit both EventTurnCompleted
-			// and EventDone; finalize persistence and memory hooks once.
-			finishOnce.Do(func() {
-				elapsedMS := time.Since(startedAt).Milliseconds()
-				mu.Lock()
-				msg.Streaming = false
-				msg.DurationMS = elapsedMS
-				for i := range msg.ToolCalls {
-					msg.ToolCalls[i].Done = true
-				}
-				if strings.TrimSpace(msg.Text) == "" && !msg.Failed {
-					if lastStatus != "" {
-						msg.Text = lastStatus
-					} else {
-						msg.Text = cfg.Text.emptyOutput()
-					}
-				}
-				finalText := msg.Text
-				isFailed := failed || msg.Failed
-				runMemory := !isFailed && ctx.Err() == nil && ev.Outcome == ""
-				snap := cloneBotMessage(msg)
-				mu.Unlock()
-				if cfg.OnUpdate != nil {
-					cfg.OnUpdate(snap)
-				}
-				if runMemory && cfg.Manager != nil && cfg.BotID != "" {
-					var addedInline []MemoryEntry
-					if finalText != "" {
-						cleaned, added := cfg.Manager.ExtractAndSaveAutoMemories(cfg.BotID, finalText)
-						addedInline = added
-						if cleaned != finalText && cleaned != "" {
-							mu.Lock()
-							msg.Text = cleaned
-							snap = cloneBotMessage(msg)
-							mu.Unlock()
-							if cfg.OnUpdate != nil {
-								cfg.OnUpdate(snap)
-							}
-						}
-					}
-					cfg.Manager.SyncAllSidecars()
-					if len(addedInline) == 0 && cfg.ChatID != "" {
-						cfg.Manager.ScheduleAutoDistill(cfg.BotID, cfg.ChatID)
-					}
-				}
-				if cfg.OnDone != nil {
-					cfg.OnDone(snap, isFailed)
-				}
-			})
 		}
 	})
 	if startErr != nil {
 		close(handleReady)
-		msg.Streaming = false
-		msg.DurationMS = time.Since(startedAt).Milliseconds()
-		msg.Failed = true
 		msg.Text = cfg.Text.startFailed(req.Provider, startErr)
-		snap := cloneBotMessage(msg)
-		if cfg.OnUpdate != nil {
-			cfg.OnUpdate(snap)
-		}
-		if cfg.OnDone != nil {
-			cfg.OnDone(snap, true)
-		}
+		finalizeEarlyTurn(&msg, startedAt, true, "", cfg)
 		return
 	}
-	handleRef = handle
+	handleRef.Store(handle)
 	close(handleReady)
 	defer handle.Cancel()
 
@@ -788,30 +802,58 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 		<-handle.Done()
 	}
 
+	// Finalize after handle.Done() so a clean EventTurnCompleted followed by a
+	// failing EventDone or EventError never triggers memory side effects or
+	// reports success prematurely.
+	elapsedMS := time.Since(startedAt).Milliseconds()
 	mu.Lock()
-	done := finished
-	var snap BotMessage
-	var isFailed bool
-	if !done {
-		msg.Streaming = false
-		msg.DurationMS = time.Since(startedAt).Milliseconds()
-		for i := range msg.ToolCalls {
-			msg.ToolCalls[i].Done = true
-		}
-		if strings.TrimSpace(msg.Text) == "" && ctx.Err() != nil {
-			msg.Text = cfg.Text.stopped()
-		}
-		isFailed = failed || msg.Failed
-		snap = cloneBotMessage(msg)
+	msg.Streaming = false
+	msg.DurationMS = elapsedMS
+	markToolCallsDone(&msg)
+	isFailed := failed || msg.Failed || terminalOutcome != ""
+	if isFailed {
+		msg.Failed = true
 	}
+	if strings.TrimSpace(msg.Text) == "" {
+		if ctx.Err() != nil {
+			msg.Text = cfg.Text.stopped()
+		} else if sawTerminal && !msg.Failed {
+			if lastStatus != "" {
+				msg.Text = lastStatus
+			} else {
+				msg.Text = cfg.Text.emptyOutput()
+			}
+		}
+	}
+	finalText := msg.Text
+	runMemory := sawTerminal && !isFailed && ctx.Err() == nil && terminalOutcome == ""
 	mu.Unlock()
-	if !done {
-		if cfg.OnUpdate != nil {
-			cfg.OnUpdate(snap)
+
+	if runMemory && cfg.Manager != nil && cfg.BotID != "" {
+		var addedInline []MemoryEntry
+		if finalText != "" {
+			cleaned, added := cfg.Manager.ExtractAndSaveAutoMemories(cfg.BotID, finalText)
+			addedInline = added
+			if cleaned != finalText && cleaned != "" {
+				mu.Lock()
+				msg.Text = cleaned
+				mu.Unlock()
+			}
 		}
-		if cfg.OnDone != nil {
-			cfg.OnDone(snap, isFailed)
+		cfg.Manager.SyncAllSidecars()
+		if len(addedInline) == 0 && cfg.ChatID != "" {
+			cfg.Manager.ScheduleAutoDistill(cfg.BotID, cfg.ChatID)
 		}
+	}
+
+	mu.Lock()
+	snap := cloneBotMessage(msg)
+	mu.Unlock()
+	if cfg.OnUpdate != nil {
+		cfg.OnUpdate(snap)
+	}
+	if cfg.OnDone != nil {
+		cfg.OnDone(snap, isFailed)
 	}
 }
 
@@ -895,7 +937,7 @@ func NewUnattendedExecutor(cfg UnattendedExecutorConfig) AgentExecutor {
 		var outBuf agent.FinalTextCollector
 		var lastErr string
 		var outcome agent.TurnOutcome
-		var handleRef *agent.RunHandle
+		var handleRef atomic.Pointer[agent.RunHandle]
 		handleReady := make(chan struct{})
 
 		handle, err := cfg.Runner.Start(ctx, req, func(ev agent.Event) {
@@ -910,23 +952,7 @@ func NewUnattendedExecutor(cfg UnattendedExecutorConfig) AgentExecutor {
 					return
 				}
 				allow := IsSelfManagementCLIApproval(ev) || AutoAllowsApprovals(b.PermissionMode, prov, mode)
-				dec := agent.ApprovalDeny
-				if allow {
-					dec = agent.ApprovalAllowOnce
-				}
-				select {
-				case <-handleReady:
-					if handleRef != nil {
-						handleRef.ResolveApproval(apID, dec)
-					}
-				default:
-					go func() {
-						<-handleReady
-						if handleRef != nil {
-							handleRef.ResolveApproval(apID, dec)
-						}
-					}()
-				}
+				dispatchApproval(handleReady, &handleRef, apID, allow)
 			default:
 				outMu.Lock()
 				defer outMu.Unlock()
@@ -937,10 +963,7 @@ func NewUnattendedExecutor(cfg UnattendedExecutorConfig) AgentExecutor {
 					lastErr = goalFallback
 					outcome = agent.TurnFailed
 				case agent.EventError:
-					msg := strings.TrimSpace(ev.Err)
-					if msg == "" {
-						msg = strings.TrimSpace(ev.Text)
-					}
+					msg := eventErrorText(ev)
 					if msg != "" {
 						lastErr = msg
 					} else if lastErr == "" {
@@ -960,7 +983,7 @@ func NewUnattendedExecutor(cfg UnattendedExecutorConfig) AgentExecutor {
 			close(handleReady)
 			return "", err
 		}
-		handleRef = handle
+		handleRef.Store(handle)
 		close(handleReady)
 		defer handle.Cancel()
 

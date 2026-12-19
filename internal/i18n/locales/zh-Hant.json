@@ -1785,6 +1785,8 @@
   "bots.remote.emptyTitle": "{host} 上還沒有 Bot",
   "bots.remote.emptySubtitle": "在這裡建立的 Bot 會 24 小時常駐於遠端 cove-serve 主機運行，直接使用遠端本機 CLI、Git 倉庫與排程。",
   "bots.remote.runningOn": "執行於 {host}",
+  "bots.remote.reconnecting": "正在重新連線至 {host}…",
+  "bots.remote.syncError": "與 {host} 同步失敗：{err}",
   "bots.modal.browseFolder": "選擇本機資料夾...",
   "bots.modal.searchProjects": "搜尋專案...",
   "bots.apps.backToCatalog": "返回應用目錄",

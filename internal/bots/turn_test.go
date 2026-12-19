@@ -201,6 +201,8 @@ func TestIsSelfManagementCommand(t *testing.T) {
 		{"bot list", "cove bot list", true},
 		{"automations create", `  cove automations create --name "Daily" --trigger daily --prompt "hi"  `, true},
 		{"single trailing stderr redirect", "cove automations list 2>&1", true},
+		{"tab trailing stderr redirect", "cove automations list\t2>&1", true},
+		{"attached redirect suffix rejected", "cove bot list foo2>&1", false},
 		{"double trailing stderr redirect rejected", "cove automations list 2>&1 2>&1", false},
 		{"wrong prefix", "rm -rf /", false},
 		{"bare cove", "cove version", false},
@@ -217,8 +219,8 @@ func TestIsSelfManagementCommand(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := IsSafeSelfManagementCommand(tc.cmd); got != tc.want {
-				t.Errorf("IsSafeSelfManagementCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+			if got := IsSelfManagementCommand(tc.cmd); got != tc.want {
+				t.Errorf("IsSelfManagementCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
 			}
 		})
 	}
@@ -346,6 +348,65 @@ func TestTurnRegistry(t *testing.T) {
 		}
 		if reg.HasRun("b") {
 			t.Errorf("expected no remaining runs after CancelAll")
+		}
+	})
+
+	t.Run("ActiveRunKeys, CancelPrefix, and CancelMatching", func(t *testing.T) {
+		reg := NewTurnRegistry()
+		if keys := reg.ActiveRunKeys(); len(keys) != 0 {
+			t.Fatalf("empty ActiveRunKeys() = %v, want empty", keys)
+		}
+		var mu sync.Mutex
+		var cancelled []string
+		add := func(k string) {
+			reg.RegisterRun(k, func() {
+				// Confirm cancel runs outside the registry lock by querying HasRun.
+				_ = reg.HasRun(k)
+				mu.Lock()
+				cancelled = append(cancelled, k)
+				mu.Unlock()
+			})
+		}
+		add("chat:b1:c2")
+		add("chat:b1:c1")
+		add("chat:b2:c1")
+		add("wk:w1")
+		add("grp:g1:b1")
+
+		wantKeys := []string{"chat:b1:c1", "chat:b1:c2", "chat:b2:c1", "grp:g1:b1", "wk:w1"}
+		gotKeys := reg.ActiveRunKeys()
+		if strings.Join(gotKeys, ",") != strings.Join(wantKeys, ",") {
+			t.Fatalf("ActiveRunKeys() = %v, want %v", gotKeys, wantKeys)
+		}
+
+		if n := reg.CancelPrefix(""); n != 0 {
+			t.Fatalf("CancelPrefix(\"\") = %d, want 0", n)
+		}
+		if n := reg.CancelPrefix("chat:b1:"); n != 2 {
+			t.Fatalf("CancelPrefix(chat:b1:) = %d, want 2", n)
+		}
+		if reg.HasRun("chat:b1:c1") || reg.HasRun("chat:b1:c2") {
+			t.Errorf("expected chat:b1:* runs removed")
+		}
+		if !reg.HasRun("chat:b2:c1") || !reg.HasRun("grp:g1:b1") || !reg.HasRun("wk:w1") {
+			t.Errorf("unrelated runs should remain active: %v", reg.ActiveRunKeys())
+		}
+
+		if n := reg.CancelMatching(""); n != 0 {
+			t.Fatalf("CancelMatching(\"\") = %d, want 0", n)
+		}
+		if n := reg.CancelMatching("w1"); n != 1 {
+			t.Fatalf("CancelMatching(w1) = %d, want 1", n)
+		}
+		if reg.HasRun("wk:w1") {
+			t.Errorf("expected wk:w1 removed")
+		}
+
+		mu.Lock()
+		gotCancelled := append([]string(nil), cancelled...)
+		mu.Unlock()
+		if len(gotCancelled) != 3 {
+			t.Fatalf("cancelled = %v, want 3 entries", gotCancelled)
 		}
 	})
 
@@ -658,6 +719,114 @@ func TestRunInteractiveTurn(t *testing.T) {
 		}
 	})
 
+	t.Run("empty EventError sets msg.Failed and skips memory side effects", func(t *testing.T) {
+		mgr, b, chatID := newTestTurnManager(t, "Ask for approval")
+		mgr.SetExecutor(func(context.Context, *Bot, string, string) (string, error) { return "", nil })
+		var final BotMessage
+		var doneFailed bool
+		runner := &scriptRunner{
+			startFn: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					onEvent(agent.Event{Kind: agent.EventText, Text: "<remember>Do not persist</remember>"})
+					onEvent(agent.Event{Kind: agent.EventError})
+					onEvent(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			},
+		}
+
+		RunInteractiveTurn(context.Background(), InteractiveTurnConfig{
+			Runner:  runner,
+			Manager: mgr,
+			BotID:   b.ID,
+			ChatID:  chatID,
+			OnDone: func(m BotMessage, failed bool) {
+				final = m
+				doneFailed = failed
+			},
+		})
+
+		if !doneFailed || !final.Failed {
+			t.Fatalf("expected doneFailed=true and final.Failed=true on empty EventError, got doneFailed=%v final.Failed=%v", doneFailed, final.Failed)
+		}
+		for _, m := range mgr.BotByID(b.ID).Memories {
+			if m.ID != "mem-init" {
+				t.Errorf("expected no memories extracted after empty EventError, got %+v", m)
+			}
+		}
+		mgr.mu.Lock()
+		_, distilled := mgr.lastDistillAt[b.ID+":"+chatID]
+		mgr.mu.Unlock()
+		if distilled {
+			t.Errorf("expected no auto-distill after empty EventError")
+		}
+	})
+
+	t.Run("clean EventTurnCompleted followed by failing EventDone skips memory, sidecars, and distill", func(t *testing.T) {
+		mgr, b, chatID := newTestTurnManager(t, "Ask for approval")
+		mgr.SetExecutor(func(context.Context, *Bot, string, string) (string, error) { return "", nil })
+		if err := mgr.Store().QueuePendingOffer(b.Slug, PendingConnectorOffer{
+			ChatID: chatID,
+			Kind:   ConnectorGitHub,
+			Reason: "test sidecar sync skipped",
+		}); err != nil {
+			t.Fatalf("QueuePendingOffer: %v", err)
+		}
+		var final BotMessage
+		var doneFailed bool
+		var doneCount atomic.Int32
+		runner := &scriptRunner{
+			startFn: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					onEvent(agent.Event{Kind: agent.EventText, Text: "All done.\n<remember>Never save this</remember>"})
+					onEvent(agent.Event{Kind: agent.EventTurnCompleted})
+					onEvent(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			},
+		}
+
+		RunInteractiveTurn(context.Background(), InteractiveTurnConfig{
+			Runner:  runner,
+			Manager: mgr,
+			BotID:   b.ID,
+			ChatID:  chatID,
+			OnDone: func(m BotMessage, failed bool) {
+				doneCount.Add(1)
+				final = m
+				doneFailed = failed
+			},
+		})
+
+		if doneCount.Load() != 1 {
+			t.Fatalf("OnDone called %d times, want 1", doneCount.Load())
+		}
+		if !doneFailed || !final.Failed {
+			t.Fatalf("expected failed=true, got doneFailed=%v final.Failed=%v", doneFailed, final.Failed)
+		}
+		if !strings.Contains(final.Text, "<remember>Never save this</remember>") {
+			t.Errorf("expected memory tag untouched when turn failed, got %q", final.Text)
+		}
+		for _, m := range mgr.BotByID(b.ID).Memories {
+			if m.ID != "mem-init" {
+				t.Errorf("expected no memories extracted, got %+v", m)
+			}
+		}
+		if pending := mgr.Store().DrainPendingOffers(b.Slug); len(pending) != 1 {
+			t.Errorf("expected queued pending offer untouched (SyncAllSidecars skipped), got %+v", pending)
+		}
+		mgr.mu.Lock()
+		_, distilled := mgr.lastDistillAt[b.ID+":"+chatID]
+		mgr.mu.Unlock()
+		if distilled {
+			t.Errorf("expected no auto-distill when EventDone failed")
+		}
+	})
+
 	t.Run("handleReady guards approvals emitted synchronously inside Start", func(t *testing.T) {
 		reg := NewTurnRegistry()
 		resolved := make(chan map[string]agent.ApprovalDecision, 1)
@@ -868,6 +1037,41 @@ func TestRunInteractiveTurn(t *testing.T) {
 			t.Errorf("final.Text = %q", final.Text)
 		}
 	})
+}
+
+func TestBotMessageApplyTurnSnapshot(t *testing.T) {
+	var nilMsg *BotMessage
+	nilMsg.ApplyTurnSnapshot(BotMessage{Text: "safe"})
+
+	dst := BotMessage{ID: "m-1", Kind: "assistant", BotID: "b-1", Streaming: true}
+	src := BotMessage{
+		ID:         "ignored",
+		Text:       "done text",
+		Thinking:   "thought",
+		Tools:      []string{"Shell: ls"},
+		ToolCalls:  []BotToolCall{{ID: "t1", Done: true}},
+		Worklog:    []BotWorklogItem{{Kind: "text", Text: "step"}},
+		Streaming:  false,
+		Failed:     true,
+		DurationMS: 420,
+	}
+	dst.ApplyTurnSnapshot(src)
+	src.Tools[0] = "mutated"
+	if dst.ID != "m-1" || dst.BotID != "b-1" || dst.Kind != "assistant" {
+		t.Errorf("unrelated identity fields overwritten: %+v", dst)
+	}
+	if dst.Text != "done text" || dst.Thinking != "thought" || dst.Streaming || !dst.Failed || dst.DurationMS != 420 {
+		t.Errorf("unexpected scalar fields after ApplyTurnSnapshot: %+v", dst)
+	}
+	if len(dst.Tools) != 1 || dst.Tools[0] != "Shell: ls" {
+		t.Errorf("Tools not cloned/copied properly: %+v", dst.Tools)
+	}
+	if len(dst.ToolCalls) != 1 || dst.ToolCalls[0].ID != "t1" || !dst.ToolCalls[0].Done {
+		t.Errorf("ToolCalls not copied properly: %+v", dst.ToolCalls)
+	}
+	if len(dst.Worklog) != 1 || dst.Worklog[0].Text != "step" {
+		t.Errorf("Worklog not copied properly: %+v", dst.Worklog)
+	}
 }
 
 func TestStartInteractiveTurn(t *testing.T) {

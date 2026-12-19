@@ -36,17 +36,6 @@ func (a *App) cancelBotRun(key string) {
 	}
 }
 
-func applyBotMessageSnapshot(dst *bots.BotMessage, src bots.BotMessage) {
-	dst.Text = src.Text
-	dst.Thinking = src.Thinking
-	dst.Tools = src.Tools
-	dst.ToolCalls = src.ToolCalls
-	dst.Worklog = src.Worklog
-	dst.Streaming = src.Streaming
-	dst.Failed = src.Failed
-	dst.DurationMS = src.DurationMS
-}
-
 func (a *App) runBotStream(
 	runKey, botID, chatID, msgID, permMode string,
 	req agent.RunRequest,
@@ -171,7 +160,7 @@ func (a *App) runBotStream(
 				lastTextLen = len(snap.Text)
 				textMu.Unlock()
 				onUpdate(func(m *bots.BotMessage) {
-					applyBotMessageSnapshot(m, snap)
+					m.ApplyTurnSnapshot(snap)
 				}, !snap.Streaming)
 			},
 			OnDone: func(_ bots.BotMessage, failed bool) {
@@ -699,7 +688,7 @@ func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
 		// policy immediately so blocking PreToolUse hooks never hang.
 		prov := agent.ParseProvider(b.Provider)
 		mode := bots.ParsePermissionMode(prov, b.PermissionMode)
-		allow := bots.IsSafeSelfManagementCommand(ev.Command) || bots.AutoAllowsApprovals(b.PermissionMode, prov, mode)
+		allow := bots.IsSelfManagementCommand(ev.Command) || bots.AutoAllowsApprovals(b.PermissionMode, prov, mode)
 		resolveHook(allow)
 		return
 	}

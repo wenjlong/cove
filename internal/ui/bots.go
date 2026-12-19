@@ -729,16 +729,14 @@ func (a *App) confirmDeleteBotOrGroup() {
 
 	switch kind {
 	case "bot":
+		st.runs.CancelPrefix(a.botRunKey(botViewChat, id+":"))
 		if b := mgr.BotByID(id); b != nil {
-			for _, ch := range b.Chats {
-				st.runs.CancelRun(a.botRunKey(botViewChat, b.ID+":"+ch.ID))
-			}
 			for _, w := range b.Workers {
 				st.runs.CancelRun(a.botRunKey(botViewWorker, w.ID))
 			}
-			for _, g := range mgr.Groups() {
-				st.runs.CancelRun(a.botRunKey(botViewGroup, g.ID+":"+b.ID))
-			}
+		}
+		for _, g := range mgr.Groups() {
+			st.runs.CancelRun(a.botRunKey(botViewGroup, g.ID+":"+id))
 		}
 		if err := mgr.DeleteBot(id); err != nil {
 			a.showToast(err.Error())
@@ -770,9 +768,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 		a.markBots()
 		a.showToast(a.tf("bots.toastBotDeleted", map[string]any{"name": name}))
 	case "group":
-		for _, b := range mgr.Bots() {
-			st.runs.CancelRun(a.botRunKey(botViewGroup, id+":"+b.ID))
-		}
+		st.runs.CancelPrefix(a.botRunKey(botViewGroup, id+":"))
 		if err := mgr.DeleteGroup(id); err != nil {
 			a.showToast(err.Error())
 			return

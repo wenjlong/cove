@@ -385,9 +385,8 @@ type Message struct {
 	outcome            agent.TurnOutcome
 	lastError          string
 	backgroundRun      *config.SavedAgentRun
-	textStream         agent.TextStream
+	stream             agent.TurnStream
 	timelineRecorded   bool
-	textBlocks         agent.TextBlocks
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
 	mdDisplayWorktree  string
 	mdDisplayStreaming bool

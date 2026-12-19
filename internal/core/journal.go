@@ -158,8 +158,7 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 	if steer := frame.Steered; steer != nil {
 		th.Messages[len(th.Messages)-1].IsStreaming = false
 		th.Messages = append(th.Messages, Message{ID: "msg-u-" + steer.ID, Role: "user", Text: steer.Text}, Message{ID: "msg-a-" + steer.ID, Role: "assistant", IsStreaming: true})
-		run.textBlocks = agent.TextBlocks{}
-		run.textStream = agent.TextStream{}
+		run.stream.Reset()
 		return
 	}
 	if frame.ApprovalID != "" {

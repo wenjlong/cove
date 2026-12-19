@@ -581,7 +581,6 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 
 	var mu sync.Mutex
 	var streamTracker BotStreamTracker
-	var thinkBuf agent.TextBuffer
 	var textLen int
 	var lastStatus string
 	var sawTerminal, failed bool
@@ -643,14 +642,13 @@ func RunInteractiveTurn(ctx context.Context, cfg InteractiveTurnConfig) {
 
 		case agent.EventThinking:
 			mu.Lock()
-			if !thinkBuf.Apply(ev) {
-				mu.Unlock()
-				return
+			changed := streamTracker.ApplyThinking(&msg, ev)
+			var snap BotMessage
+			if changed {
+				snap = cloneBotMessage(msg)
 			}
-			streamTracker.ApplyThinking(&msg, ev)
-			snap := cloneBotMessage(msg)
 			mu.Unlock()
-			if cfg.OnUpdate != nil {
+			if changed && cfg.OnUpdate != nil {
 				cfg.OnUpdate(snap)
 			}
 

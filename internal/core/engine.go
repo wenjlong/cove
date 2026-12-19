@@ -57,14 +57,13 @@ type queuedMessage struct {
 }
 
 type activeRun struct {
-	journal    *config.SavedAgentRun
-	messageID  string
-	cancel     context.CancelFunc
-	handle     *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
-	outcome    agent.TurnOutcome
-	startedAt  time.Time
-	textBlocks agent.TextBlocks
-	textStream agent.TextStream
+	journal   *config.SavedAgentRun
+	messageID string
+	cancel    context.CancelFunc
+	handle    *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+	outcome   agent.TurnOutcome
+	startedAt time.Time
+	stream    agent.TurnStream
 }
 
 func (r *activeRun) stop() {
@@ -1467,10 +1466,9 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			}
 		}
 	case agent.EventThinking:
-		if txt := strings.TrimSpace(ev.Text); txt != "" || ev.ReplaceBlock {
-			run.applyReasoning(msg, ev)
+		if run.applyReasoning(msg, ev) {
 			pubKind = "message.thinking"
-			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": txt}
+			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": strings.TrimSpace(ev.Text)}
 		}
 	case agent.EventText:
 		run.applyText(msg, ev)

@@ -594,88 +594,47 @@ func (m *BotMessage) AppendThinking(delta string) {
 // ReplaceBlock correction such as Pi snapshots) to both Worklog and legacy
 // Thinking, reporting whether the worklog changed.
 func (m *BotMessage) ApplyThinking(ev agent.Event) bool {
+	var stream agent.TurnStream
+	return m.applyThinkingWith(&stream, ev)
+}
+
+func (m *BotMessage) applyThinkingWith(stream *agent.TurnStream, ev agent.Event) bool {
 	if ev.Text == "" && !ev.ReplaceBlock {
 		return false
 	}
-	if ev.BlockID == "" && ev.ReplaceBlock {
-		// Unkeyed replacement resets all accumulated thinking segments while
-		// preserving any recorded tool calls in place.
-		if len(m.Worklog) == 0 && len(m.ToolCalls) > 0 {
-			m.seedWorklogFromLegacy()
-		}
-		m.Worklog = slices.DeleteFunc(m.Worklog, func(item BotWorklogItem) bool {
-			return item.Kind == WorklogKindThinking
-		})
-		if ev.Text != "" {
-			m.Worklog = append(m.Worklog, BotWorklogItem{
-				Kind:       WorklogKindThinking,
-				Text:       ev.Text,
-				TextOffset: len(m.Text),
-			})
-		}
-		if len(m.Worklog) == 0 {
-			m.Worklog = nil
-		}
-		m.syncThinkingFromWorklog()
-		return true
-	}
-
 	if len(m.Worklog) == 0 && (strings.TrimSpace(m.Thinking) != "" || len(m.ToolCalls) > 0) {
 		m.seedWorklogFromLegacy()
 	}
-
-	if ev.BlockID != "" {
-		// Update an existing keyed thinking block in place so late provider
-		// snapshot corrections stay at their original chronological position.
-		for i := range m.Worklog {
-			if m.Worklog[i].Kind == WorklogKindThinking && m.Worklog[i].BlockID == ev.BlockID {
-				if ev.ReplaceBlock {
-					if ev.Text == "" {
-						m.Worklog = slices.Delete(m.Worklog, i, i+1)
-						if len(m.Worklog) == 0 {
-							m.Worklog = nil
-						}
-					} else {
-						m.Worklog[i].Text = ev.Text
-					}
-				} else {
-					m.Worklog[i].Text += ev.Text
-				}
-				m.syncThinkingFromWorklog()
-				return true
+	changed := stream.ApplyReasoning(len(m.Text), ev, agent.ReasoningOps{
+		Count: func() int { return len(m.Worklog) },
+		Item: func(i int) agent.ReasoningItem {
+			it := m.Worklog[i]
+			return agent.ReasoningItem{
+				IsReasoning: it.Kind == WorklogKindThinking,
+				BlockID:     it.BlockID,
+				Text:        it.Text,
+				TextOffset:  it.TextOffset,
 			}
-		}
-		if ev.Text == "" {
-			return false
-		}
-		m.Worklog = append(m.Worklog, BotWorklogItem{
-			Kind:       WorklogKindThinking,
-			BlockID:    ev.BlockID,
-			Text:       ev.Text,
-			TextOffset: len(m.Text),
-		})
-		m.syncThinkingFromWorklog()
-		return true
-	}
-
-	if len(m.Worklog) > 0 {
-		last := &m.Worklog[len(m.Worklog)-1]
-		// Only coalesce consecutive unkeyed thinking chunks when no assistant
-		// prose was emitted between them; otherwise start a new segment at the
-		// updated TextOffset so the timeline preserves interleaving.
-		if last.Kind == WorklogKindThinking && last.BlockID == "" && last.TextOffset == len(m.Text) {
-			last.Text += ev.Text
-			m.syncThinkingFromWorklog()
-			return true
-		}
-	}
-	m.Worklog = append(m.Worklog, BotWorklogItem{
-		Kind:       WorklogKindThinking,
-		Text:       ev.Text,
-		TextOffset: len(m.Text),
+		},
+		Set:    func(i int, text string) { m.Worklog[i].Text = text },
+		Delete: func(i int) { m.Worklog = slices.Delete(m.Worklog, i, i+1) },
+		Insert: func(insertAt int, blockID, afterBlock string, textOffset int, text string) {
+			m.Worklog = slices.Insert(m.Worklog, insertAt, BotWorklogItem{
+				Kind:       WorklogKindThinking,
+				BlockID:    blockID,
+				Text:       text,
+				TextOffset: textOffset,
+				afterBlock: afterBlock,
+			})
+		},
 	})
-	m.syncThinkingFromWorklog()
-	return true
+	if len(m.Worklog) == 0 {
+		m.Worklog = nil
+	}
+	if changed {
+		m.syncThinkingFromWorklog()
+	}
+	return changed
 }
 
 // ApplyToolStart records or updates a tool execution in the message worklog.
@@ -684,6 +643,17 @@ func (m *BotMessage) ApplyThinking(ev agent.Event) bool {
 // place instead of appending duplicates. When syncDisplay is true, Tools is
 // updated in lockstep with ToolCalls.
 func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) {
+	m.applyToolStart(ev, syncDisplay, displayFn, func(item BotWorklogItem) {
+		m.Worklog = append(m.Worklog, item)
+	})
+}
+
+func (m *BotMessage) applyToolStart(
+	ev agent.Event,
+	syncDisplay bool,
+	displayFn func(label, cmd string) string,
+	insertWorklog func(item BotWorklogItem),
+) {
 	if ev.ToolID != "" {
 		if idx := m.findToolCallIndex(ev.ToolID, false); idx >= 0 {
 			mergeBotToolMetadata(&m.ToolCalls[idx], ev)
@@ -717,7 +687,7 @@ func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn 
 		Summary: strings.TrimSpace(ev.ToolSummary),
 	}
 	m.ToolCalls = append(m.ToolCalls, tc)
-	m.Worklog = append(m.Worklog, BotWorklogItem{
+	insertWorklog(BotWorklogItem{
 		Kind:       WorklogKindTool,
 		BlockID:    ev.BlockID,
 		ToolIndex:  idx,
@@ -879,12 +849,16 @@ func (m BotMessage) ResolvedWorklog() []BotWorklogEntry {
 }
 
 // BotStreamTracker maintains transient text-block and stream-delta state for a
-// live BotMessage turn so TextOffset stays exact across append-only deltas,
-// keyed ReplaceBlock snapshots (e.g. Pi), and interleaved tool/thinking runs.
+// live BotMessage turn by delegating to agent.TurnStream so TextOffset stays
+// exact across append-only deltas, keyed ReplaceBlock snapshots (e.g. Pi),
+// sorted BlockID insertion, and interleaved tool/reasoning runs.
 type BotStreamTracker struct {
-	textStream agent.TextStream
-	textBlocks agent.TextBlocks
-	usedBlocks bool
+	stream agent.TurnStream
+}
+
+// Reset clears all transient text, block, and keyed-mode state.
+func (t *BotStreamTracker) Reset() {
+	t.stream.Reset()
 }
 
 // ApplyText incorporates an EventText into m.Text while preserving paragraph
@@ -894,79 +868,43 @@ func (t *BotStreamTracker) ApplyText(m *BotMessage, ev agent.Event) bool {
 		return false
 	}
 	prev := m.Text
-	switch {
-	case ev.BlockID == "" && ev.ReplaceBlock:
-		t.textBlocks = nil
-		t.usedBlocks = false
-		m.Text = ev.Text
-		for i := range m.Worklog {
-			if m.Worklog[i].TextOffset > len(m.Text) {
-				m.Worklog[i].TextOffset = len(m.Text)
-			}
+	m.Text = t.stream.ApplyText(m.Text, ev, len(m.Worklog), func(i int) (string, string, *int) {
+		kind := "tool"
+		if m.Worklog[i].Kind == WorklogKindThinking {
+			kind = "reasoning"
 		}
-	case ev.BlockID != "" || t.usedBlocks:
-		t.usedBlocks = true
-		m.Text = t.textBlocks.Apply(m.Text, ev)
-		for i := range m.Worklog {
-			anchor := m.Worklog[i].afterBlock
-			if anchor == "" {
-				anchor = m.Worklog[i].BlockID
-			}
-			if anchor != "" {
-				m.Worklog[i].TextOffset = t.textBlocks.EndAt(anchor)
-			}
+		anchor := m.Worklog[i].afterBlock
+		if anchor == "" {
+			anchor = m.Worklog[i].BlockID
 		}
-	default:
-		m.Text = t.textStream.Append(m.Text, ev, len(m.Worklog), func(i int) (string, *int) {
-			kind := "tool"
-			if m.Worklog[i].Kind == WorklogKindThinking {
-				kind = "reasoning"
-			}
-			return kind, &m.Worklog[i].TextOffset
-		})
-	}
+		return kind, anchor, &m.Worklog[i].TextOffset
+	})
 	return m.Text != prev
 }
 
-// ApplyThinking applies ev to m and anchors any newly appended thinking block
-// to the current provider text-block boundary when keyed blocks are in use.
+// ApplyThinking applies ev to m and anchors/orders any newly inserted Reasoning
+// Block at the current provider text-block boundary.
 func (t *BotStreamTracker) ApplyThinking(m *BotMessage, ev agent.Event) bool {
 	if m == nil {
 		return false
 	}
-	prevLen := len(m.Worklog)
-	changed := m.ApplyThinking(ev)
-	if changed && len(m.Worklog) > prevLen {
-		t.anchorWorklogItem(&m.Worklog[len(m.Worklog)-1], ev.BlockID)
-	}
-	return changed
+	return m.applyThinkingWith(&t.stream, ev)
 }
 
-// ApplyToolStart records a tool call on m and anchors any newly appended tool
-// entry to the current provider text-block boundary when keyed blocks are used.
+// ApplyToolStart records a tool call on m and inserts any new Worklog entry in
+// provider BlockID order anchored to the current text-block boundary.
 func (t *BotStreamTracker) ApplyToolStart(m *BotMessage, ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) {
 	if m == nil {
 		return
 	}
-	prevLen := len(m.Worklog)
-	m.ApplyToolStart(ev, syncDisplay, displayFn)
-	if len(m.Worklog) > prevLen {
-		t.anchorWorklogItem(&m.Worklog[len(m.Worklog)-1], ev.BlockID)
-	}
-}
-
-func (t *BotStreamTracker) anchorWorklogItem(item *BotWorklogItem, blockID string) {
-	if !t.usedBlocks {
-		return
-	}
-	anchor := blockID
-	if anchor == "" {
-		anchor = t.textBlocks.LastID()
-	}
-	if anchor != "" {
-		item.afterBlock = anchor
-		item.TextOffset = t.textBlocks.EndAt(anchor)
-	}
+	m.applyToolStart(ev, syncDisplay, displayFn, func(item BotWorklogItem) {
+		afterBlock, offset, insertAt := t.stream.AnchorActivity(len(m.Text), item.BlockID, len(m.Worklog), func(i int) string {
+			return m.Worklog[i].BlockID
+		})
+		item.afterBlock = afterBlock
+		item.TextOffset = offset
+		m.Worklog = slices.Insert(m.Worklog, insertAt, item)
+	})
 }
 
 // BotWorker links an isolated Git worktree execution to a Bot and one of its chats.

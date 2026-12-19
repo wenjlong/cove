@@ -11,62 +11,52 @@ import (
 
 func (r *activeRun) appendActivity(m *Message, tool ToolCall) {
 	m.timelineRecorded = true
-	tool.TextOffset = len(m.Text)
-	tool.afterBlock = r.textBlocks.LastID()
-	if tool.blockID != "" {
-		tool.afterBlock = tool.blockID
-		tool.TextOffset = r.textBlocks.EndAt(tool.blockID)
-		// Snapshot corrections may report reasoning after a later tool preview.
-		// Keep provider content order when both anchor to the same text boundary.
-		if i := slices.IndexFunc(m.Tools, func(existing ToolCall) bool {
-			return existing.blockID > tool.blockID
-		}); i >= 0 {
-			m.Tools = slices.Insert(m.Tools, i, tool)
-			return
-		}
-	}
-	m.Tools = append(m.Tools, tool)
+	afterBlock, offset, insertAt := r.stream.AnchorActivity(len(m.Text), tool.blockID, len(m.Tools), func(i int) string {
+		return m.Tools[i].blockID
+	})
+	tool.afterBlock = afterBlock
+	tool.TextOffset = offset
+	m.Tools = slices.Insert(m.Tools, insertAt, tool)
 }
 
 func (r *activeRun) applyText(m *Message, ev agent.Event) {
-	if ev.BlockID != "" {
-		m.Text = r.textBlocks.Apply(m.Text, ev)
-		for i := range m.Tools {
-			if anchor := m.Tools[i].afterBlock; anchor != "" {
-				m.Tools[i].TextOffset = r.textBlocks.EndAt(anchor)
-			}
-		}
-		return
-	}
-	m.Text = r.textStream.Append(m.Text, ev, len(m.Tools), func(i int) (string, *int) {
-		return m.Tools[i].Kind, &m.Tools[i].TextOffset
+	m.Text = r.stream.ApplyText(m.Text, ev, len(m.Tools), func(i int) (string, string, *int) {
+		return m.Tools[i].Kind, m.Tools[i].afterBlock, &m.Tools[i].TextOffset
 	})
 }
 
-func (r *activeRun) applyReasoning(m *Message, ev agent.Event) {
-	index := -1
-	if ev.BlockID != "" {
-		index = slices.IndexFunc(m.Tools, func(tool ToolCall) bool {
-			return tool.Kind == "reasoning" && tool.blockID == ev.BlockID
-		})
-	} else if n := len(m.Tools); n > 0 && m.Tools[n-1].Kind == "reasoning" && m.Tools[n-1].TextOffset == len(m.Text) {
-		index = n - 1
-	}
-	if index < 0 {
-		if strings.TrimSpace(ev.Text) == "" {
-			return
-		}
-		id := ev.BlockID
-		if id == "" {
-			id = "reasoning-" + randomHex(6)
-		}
-		r.appendActivity(m, ToolCall{ID: id, Kind: "reasoning", Output: ev.Text, blockID: ev.BlockID})
-	} else if ev.ReplaceBlock && ev.Text == "" {
-		m.Tools = slices.Delete(m.Tools, index, index+1)
-	} else if ev.ReplaceBlock {
-		m.Tools[index].Output = ev.Text
-	} else {
-		m.Tools[index].Output += ev.Text
+func (r *activeRun) applyReasoning(m *Message, ev agent.Event) bool {
+	changed := r.stream.ApplyReasoning(len(m.Text), ev, agent.ReasoningOps{
+		Count: func() int { return len(m.Tools) },
+		Item: func(i int) agent.ReasoningItem {
+			tool := m.Tools[i]
+			return agent.ReasoningItem{
+				IsReasoning: tool.Kind == "reasoning",
+				BlockID:     tool.blockID,
+				Text:        tool.Output,
+				TextOffset:  tool.TextOffset,
+			}
+		},
+		Set:    func(i int, text string) { m.Tools[i].Output = text },
+		Delete: func(i int) { m.Tools = slices.Delete(m.Tools, i, i+1) },
+		Insert: func(insertAt int, blockID, afterBlock string, textOffset int, text string) {
+			m.timelineRecorded = true
+			id := blockID
+			if id == "" {
+				id = "reasoning-" + randomHex(6)
+			}
+			m.Tools = slices.Insert(m.Tools, insertAt, ToolCall{
+				ID:         id,
+				Kind:       "reasoning",
+				Output:     text,
+				blockID:    blockID,
+				afterBlock: afterBlock,
+				TextOffset: textOffset,
+			})
+		},
+	})
+	if !changed {
+		return false
 	}
 	m.ReasoningSteps = nil
 	for _, tool := range m.Tools {
@@ -82,6 +72,7 @@ func (r *activeRun) applyReasoning(m *Message, ev agent.Event) {
 		}
 		m.ReasoningDuration = fmt.Sprintf("%ds", seconds)
 	}
+	return true
 }
 
 func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {

@@ -8,61 +8,80 @@ import (
 	"cove/internal/agent"
 )
 
-func (m *Message) applyTextBlock(ev agent.Event) {
-	m.Text = m.textBlocks.Apply(m.Text, ev)
+func (m *Message) applyText(ev agent.Event) {
+	var items []*ToolCallItem
 	if m.Tools != nil {
-		for _, item := range m.Tools.Items {
-			if item.afterBlock != "" {
-				item.textOffset = m.textBlocks.EndAt(item.afterBlock)
-			}
-		}
+		items = m.Tools.Items
 	}
+	m.Text = m.stream.ApplyText(m.Text, ev, len(items), func(i int) (string, string, *int) {
+		return items[i].Kind, items[i].afterBlock, &items[i].textOffset
+	})
 }
 
 func (m *Message) appendActivity(item *ToolCallItem) {
 	m.timelineRecorded = true
-	if item.blockID != "" {
-		item.afterBlock = item.blockID
-		item.textOffset = m.textBlocks.EndAt(item.blockID)
-	} else {
-		item.textOffset = len(m.Text)
-		item.afterBlock = m.textBlocks.LastID()
-	}
-	if item.blockID != "" {
-		// A Pi snapshot can fill in a block after a later tool preview. Insert
-		// it in content order so equal text offsets also survive a reload.
-		if i := slices.IndexFunc(m.Tools.Items, func(existing *ToolCallItem) bool {
-			return existing.blockID > item.blockID
-		}); i >= 0 {
-			m.Tools.Items = slices.Insert(m.Tools.Items, i, item)
-			return
-		}
-	}
-	m.Tools.Items = append(m.Tools.Items, item)
+	afterBlock, offset, insertAt := m.stream.AnchorActivity(len(m.Text), item.blockID, len(m.Tools.Items), func(i int) string {
+		return m.Tools.Items[i].blockID
+	})
+	item.afterBlock = afterBlock
+	item.textOffset = offset
+	m.Tools.Items = slices.Insert(m.Tools.Items, insertAt, item)
 }
 
-func (a *App) applyThinkingBlock(th *Thread, msg *Message, ev agent.Event) {
-	if msg.Tools == nil {
-		msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
+func (a *App) applyThinking(th *Thread, msg *Message, ev agent.Event) bool {
+	itemCount := func() int {
+		if msg.Tools == nil {
+			return 0
+		}
+		return len(msg.Tools.Items)
 	}
-	items := msg.Tools.Items
-	index := slices.IndexFunc(items, func(item *ToolCallItem) bool { return item.ID == ev.BlockID })
-	if index < 0 {
-		msg.appendActivity(&ToolCallItem{ID: ev.BlockID, Kind: "reasoning", Detail: ev.Text, blockID: ev.BlockID})
-	} else if ev.ReplaceBlock && ev.Text == "" {
-		msg.Tools.Items = slices.Delete(items, index, index+1)
-	} else if ev.ReplaceBlock {
-		items[index].Detail = ev.Text
-	} else {
-		items[index].Detail += ev.Text
+	changed := msg.stream.ApplyReasoning(len(msg.Text), ev, agent.ReasoningOps{
+		Count: itemCount,
+		Item: func(i int) agent.ReasoningItem {
+			it := msg.Tools.Items[i]
+			return agent.ReasoningItem{
+				IsReasoning: it.Kind == "reasoning",
+				BlockID:     it.blockID,
+				Text:        it.Detail,
+				TextOffset:  it.textOffset,
+			}
+		},
+		Set:    func(i int, text string) { msg.Tools.Items[i].Detail = text },
+		Delete: func(i int) { msg.Tools.Items = slices.Delete(msg.Tools.Items, i, i+1) },
+		Insert: func(insertAt int, blockID, afterBlock string, textOffset int, text string) {
+			if msg.Tools == nil {
+				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
+			}
+			msg.timelineRecorded = true
+			id := blockID
+			label := ""
+			if id == "" {
+				id = a.nextID("rs")
+				label = "Reasoning"
+			}
+			msg.Tools.Items = slices.Insert(msg.Tools.Items, insertAt, &ToolCallItem{
+				ID:         id,
+				Kind:       "reasoning",
+				Label:      label,
+				Detail:     text,
+				blockID:    blockID,
+				afterBlock: afterBlock,
+				textOffset: textOffset,
+			})
+		},
+	})
+	if !changed {
+		return false
 	}
 	if msg.Reasoning == nil {
 		msg.Reasoning = &ReasoningBlock{ID: a.nextID("rs"), Duration: "1s"}
 	}
 	msg.Reasoning.Steps = msg.Reasoning.Steps[:0]
-	for _, item := range msg.Tools.Items {
-		if item.Kind == "reasoning" {
-			msg.Reasoning.Steps = append(msg.Reasoning.Steps, item.Detail)
+	if msg.Tools != nil {
+		for _, item := range msg.Tools.Items {
+			if item.Kind == "reasoning" {
+				msg.Reasoning.Steps = append(msg.Reasoning.Steps, item.Detail)
+			}
 		}
 	}
 	if len(msg.Reasoning.Steps) == 0 {
@@ -70,6 +89,7 @@ func (a *App) applyThinkingBlock(th *Thread, msg *Message, ev agent.Event) {
 	} else if !th.StartedAt.IsZero() {
 		msg.Reasoning.Duration = fmt.Sprintf("%ds", max(1, int(time.Since(th.StartedAt).Seconds())))
 	}
+	return true
 }
 
 // A collapsed worker must not hide failures, interruptions or orphaned

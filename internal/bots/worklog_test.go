@@ -297,3 +297,37 @@ func TestBotStreamTrackerKeyedBlockReanchorsOffsets(t *testing.T) {
 		t.Fatalf("tc-1 TextOffset = %d, want %d (text=%q)", entries[0].TextOffset, wantOffset, m.Text)
 	}
 }
+
+func TestBotStreamTrackerOrdersKeyedBlocksAndEarlyToolAnchors(t *testing.T) {
+	var m BotMessage
+	var tracker BotStreamTracker
+
+	// Keyed tool arrives before any keyed text block.
+	tracker.ApplyToolStart(&m, agent.Event{
+		Kind:      agent.EventToolStart,
+		BlockID:   "b-030",
+		ToolID:    "tc-1",
+		ToolLabel: "Run check",
+	}, false, nil)
+	tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, BlockID: "b-010", Text: "Intro."})
+	// Late keyed reasoning snapshot between b-010 and b-030 must sort before tc-1
+	// while keeping tc-1's ToolIndex pointing at ToolCalls[0].
+	if !tracker.ApplyThinking(&m, agent.Event{Kind: agent.EventThinking, BlockID: "b-020", Text: "Interim thought."}) {
+		t.Fatal("expected keyed reasoning to apply")
+	}
+	if tracker.ApplyThinking(&m, agent.Event{Kind: agent.EventThinking, BlockID: "b-020", Text: "Interim thought.", ReplaceBlock: true}) {
+		t.Fatal("expected identical keyed reasoning snapshot to report changed=false")
+	}
+
+	entries := m.ResolvedWorklog()
+	if len(entries) != 2 {
+		t.Fatalf("len(entries) = %d, want 2: %+v", len(entries), entries)
+	}
+	wantOffset := len("Intro.")
+	if entries[0].Kind != WorklogKindThinking || entries[0].BlockID != "b-020" || entries[0].TextOffset != wantOffset {
+		t.Fatalf("entries[0] = %+v, want reasoning b-020 at offset %d", entries[0], wantOffset)
+	}
+	if entries[1].Kind != WorklogKindTool || entries[1].BlockID != "b-030" || entries[1].Tool.ID != "tc-1" || entries[1].TextOffset != wantOffset {
+		t.Fatalf("entries[1] = %+v, want tool b-030 (tc-1) at offset %d", entries[1], wantOffset)
+	}
+}

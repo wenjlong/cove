@@ -1289,65 +1289,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventThinking:
-		if ev.BlockID != "" {
-			a.applyThinkingBlock(th, msg, ev)
-			return
-		}
-		if strings.TrimSpace(ev.Text) == "" {
-			return
-		}
-		if msg.Reasoning == nil {
-			msg.Reasoning = &ReasoningBlock{
-				ID:       a.nextID("rs"),
-				Duration: "1s",
-				Open:     false,
-			}
-		}
-		// Coalesce streaming thinking chunks cleanly while preserving distinct
-		// reasoning phases interleaved between tool calls in chronological order.
-		if msg.Tools == nil {
-			msg.Tools = &ToolCallGroup{
-				ID:   a.nextID("tg"),
-				Open: true,
-			}
-		}
-		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" && msg.Tools.Items[n-1].textOffset == len(msg.Text) {
-			last := msg.Tools.Items[n-1]
-			// Always concatenate contiguous streaming thinking chunks verbatim;
-			// separate reasoning phases after tool calls create a new item below.
-			last.Detail += ev.Text
-			if len(msg.Reasoning.Steps) > 0 {
-				msg.Reasoning.Steps[len(msg.Reasoning.Steps)-1] = last.Detail
-			} else {
-				msg.Reasoning.Steps = append(msg.Reasoning.Steps, last.Detail)
-			}
-		} else {
-			msg.appendActivity(&ToolCallItem{
-				ID:     a.nextID("rs"),
-				Kind:   "reasoning",
-				Label:  "Reasoning",
-				Detail: ev.Text,
-				Open:   false,
-			})
-			msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
-		}
-		if !th.StartedAt.IsZero() {
-			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
-			msg.Reasoning.Duration = fmt.Sprintf("%ds", sec)
-		}
+		a.applyThinking(th, msg, ev)
 
 	case agent.EventText:
-		if ev.BlockID != "" {
-			msg.applyTextBlock(ev)
-			return
-		}
-		var items []*ToolCallItem
-		if msg.Tools != nil {
-			items = msg.Tools.Items
-		}
-		msg.Text = msg.textStream.Append(msg.Text, ev, len(items), func(i int) (string, *int) {
-			return items[i].Kind, &items[i].textOffset
-		})
+		msg.applyText(ev)
 
 	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
 		var target *ToolCallItem
@@ -1827,7 +1772,7 @@ func (m *Message) clearAgentRequests() {
 }
 
 func (m *Message) finishOutput() {
-	m.textBlocks = nil
+	m.stream.Reset()
 	m.ThinkingLive = false
 	m.completeActivity()
 	m.WorkOpen = false

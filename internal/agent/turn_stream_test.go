@@ -1,0 +1,192 @@
+package agent
+
+import (
+	"slices"
+	"testing"
+)
+
+type fakeActivity struct {
+	kind       string
+	blockID    string
+	afterBlock string
+	offset     int
+	text       string
+}
+
+func (f *fakeActivity) isReasoning() bool { return f.kind == "reasoning" }
+
+type fakeTurn struct {
+	stream TurnStream
+	text   string
+	items  []fakeActivity
+}
+
+func (t *fakeTurn) applyText(ev Event) {
+	t.text = t.stream.ApplyText(t.text, ev, len(t.items), func(i int) (string, string, *int) {
+		return t.items[i].kind, t.items[i].afterBlock, &t.items[i].offset
+	})
+}
+
+func (t *fakeTurn) appendTool(blockID, label string) {
+	after, offset, idx := t.stream.AnchorActivity(len(t.text), blockID, len(t.items), func(i int) string {
+		return t.items[i].blockID
+	})
+	t.items = slices.Insert(t.items, idx, fakeActivity{
+		kind:       "tool",
+		blockID:    blockID,
+		afterBlock: after,
+		offset:     offset,
+		text:       label,
+	})
+}
+
+func (t *fakeTurn) applyReasoning(ev Event) bool {
+	return t.stream.ApplyReasoning(len(t.text), ev, ReasoningOps{
+		Count: func() int { return len(t.items) },
+		Item: func(i int) ReasoningItem {
+			it := t.items[i]
+			return ReasoningItem{
+				IsReasoning: it.isReasoning(),
+				BlockID:     it.blockID,
+				Text:        it.text,
+				TextOffset:  it.offset,
+			}
+		},
+		Set:    func(i int, text string) { t.items[i].text = text },
+		Delete: func(i int) { t.items = slices.Delete(t.items, i, i+1) },
+		Insert: func(insertAt int, blockID, afterBlock string, textOffset int, text string) {
+			t.items = slices.Insert(t.items, insertAt, fakeActivity{
+				kind:       "reasoning",
+				blockID:    blockID,
+				afterBlock: afterBlock,
+				offset:     textOffset,
+				text:       text,
+			})
+		},
+	})
+}
+
+func TestTurnStreamEarlyKeyedActivityReanchorsAndOrders(t *testing.T) {
+	var turn fakeTurn
+	turn.appendTool("b-030", "late tool")
+	if !turn.stream.UsedBlocks() {
+		t.Fatal("expected keyed activity to enable usedBlocks")
+	}
+	if turn.items[0].afterBlock != "b-030" || turn.items[0].offset != 0 {
+		t.Fatalf("unexpected early anchor: %+v", turn.items[0])
+	}
+
+	turn.applyText(Event{Kind: EventText, BlockID: "b-010", Text: "First paragraph."})
+	if want := len("First paragraph."); turn.items[0].offset != want {
+		t.Fatalf("expected early keyed tool to re-anchor to %d, got %d", want, turn.items[0].offset)
+	}
+
+	turn.applyReasoning(Event{Kind: EventThinking, BlockID: "b-020", Text: "Mid reasoning."})
+	if len(turn.items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(turn.items))
+	}
+	if turn.items[0].blockID != "b-020" || turn.items[1].blockID != "b-030" {
+		t.Fatalf("expected sorted block order [b-020 b-030], got %+v", turn.items)
+	}
+	if want := len("First paragraph."); turn.items[0].offset != want || turn.items[1].offset != want {
+		t.Fatalf("expected both activities anchored at %d, got %+v", want, turn.items)
+	}
+
+	// Expanding b-010 shifts both anchored items.
+	turn.applyText(Event{Kind: EventText, BlockID: "b-010", Text: "Expanded first paragraph.", ReplaceBlock: true})
+	if want := len("Expanded first paragraph."); turn.items[0].offset != want || turn.items[1].offset != want {
+		t.Fatalf("expected re-anchor to %d, got %+v", want, turn.items)
+	}
+}
+
+func TestTurnStreamUnkeyedReplaceBlockAndReset(t *testing.T) {
+	var turn fakeTurn
+	turn.applyText(Event{Kind: EventText, BlockID: "b-010", Text: "Long initial text block."})
+	turn.appendTool("b-020", "tool")
+	if turn.items[0].offset != len("Long initial text block.") {
+		t.Fatalf("unexpected initial offset: %d", turn.items[0].offset)
+	}
+
+	turn.applyText(Event{Kind: EventText, Text: "Short", ReplaceBlock: true})
+	if turn.stream.UsedBlocks() {
+		t.Fatal("expected unkeyed ReplaceBlock to clear usedBlocks")
+	}
+	if turn.text != "Short" {
+		t.Fatalf("text = %q, want %q", turn.text, "Short")
+	}
+	if turn.items[0].offset != len("Short") {
+		t.Fatalf("expected offset clamped to %d, got %d", len("Short"), turn.items[0].offset)
+	}
+
+	// Subsequent unkeyed text routes through TextStream, separating prose across
+	// the clamped tool anchor with a paragraph break.
+	turn.applyText(Event{Kind: EventText, Text: "tail"})
+	if turn.text != "Short\n\ntail" {
+		t.Fatalf("text = %q, want %q", turn.text, "Short\n\ntail")
+	}
+
+	turn.stream.Reset()
+	if turn.stream.UsedBlocks() {
+		t.Fatal("expected Reset to clear usedBlocks")
+	}
+}
+
+func TestTurnStreamApplyReasoningRules(t *testing.T) {
+	var turn fakeTurn
+
+	// Blank new reasoning is ignored.
+	if turn.applyReasoning(Event{Kind: EventThinking, Text: "   "}) {
+		t.Fatal("expected whitespace-only unkeyed reasoning to be ignored")
+	}
+	if turn.applyReasoning(Event{Kind: EventThinking, BlockID: "b-010", Text: "   ", ReplaceBlock: true}) {
+		t.Fatal("expected whitespace-only keyed reasoning insert to be ignored")
+	}
+	if len(turn.items) != 0 {
+		t.Fatalf("expected no items, got %+v", turn.items)
+	}
+
+	// Keyed tool with same blockID must not collide with keyed reasoning matching.
+	turn.appendTool("b-010", "tool-1")
+	if !turn.applyReasoning(Event{Kind: EventThinking, BlockID: "b-010", Text: "Thought 1"}) {
+		t.Fatal("expected keyed reasoning to insert separately from tool")
+	}
+	if len(turn.items) != 2 {
+		t.Fatalf("expected 2 items, got %+v", turn.items)
+	}
+
+	// Identical keyed ReplaceBlock is a no-op.
+	if turn.applyReasoning(Event{Kind: EventThinking, BlockID: "b-010", Text: "Thought 1", ReplaceBlock: true}) {
+		t.Fatal("expected identical keyed ReplaceBlock to report changed=false")
+	}
+
+	// Unkeyed delta must NOT coalesce into a keyed trailing reasoning block.
+	if !turn.applyReasoning(Event{Kind: EventThinking, Text: "Unkeyed delta"}) {
+		t.Fatal("expected unkeyed delta to create a new reasoning item")
+	}
+	if len(turn.items) != 3 || turn.items[2].blockID != "" || turn.items[2].text != "Unkeyed delta" {
+		t.Fatalf("expected separate unkeyed item, got %+v", turn.items)
+	}
+
+	// Unkeyed ReplaceBlock clears all reasoning blocks while keeping tools.
+	if !turn.applyReasoning(Event{Kind: EventThinking, Text: "Consolidated thought", ReplaceBlock: true}) {
+		t.Fatal("expected unkeyed ReplaceBlock to replace reasoning blocks")
+	}
+	if len(turn.items) != 2 || turn.items[0].kind != "tool" || turn.items[1].kind != "reasoning" || turn.items[1].text != "Consolidated thought" {
+		t.Fatalf("unexpected items after unkeyed ReplaceBlock: %+v", turn.items)
+	}
+	// Repeating the same unkeyed ReplaceBlock is a no-op.
+	if turn.applyReasoning(Event{Kind: EventThinking, Text: "Consolidated thought", ReplaceBlock: true}) {
+		t.Fatal("expected duplicate unkeyed ReplaceBlock to report changed=false")
+	}
+
+	// Empty unkeyed ReplaceBlock deletes remaining reasoning blocks while keeping tools.
+	if !turn.applyReasoning(Event{Kind: EventThinking, Text: "", ReplaceBlock: true}) {
+		t.Fatal("expected empty unkeyed ReplaceBlock to delete reasoning")
+	}
+	if len(turn.items) != 1 || turn.items[0].kind != "tool" {
+		t.Fatalf("expected only tool to remain, got %+v", turn.items)
+	}
+	if turn.applyReasoning(Event{Kind: EventThinking, Text: "", ReplaceBlock: true}) {
+		t.Fatal("expected second empty unkeyed ReplaceBlock to report changed=false")
+	}
+}

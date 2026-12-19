@@ -106,6 +106,8 @@ type remoteWorkspace struct {
 	writeCount              int
 	downloadingFiles        map[string]bool
 	bots                    *remoteBotsState
+	botsHost                *remoteBotHost
+	botsUI                  *botsUIState
 }
 
 func (a *App) remoteWorkspace() *remoteWorkspace {

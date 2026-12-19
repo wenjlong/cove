@@ -103,11 +103,12 @@ type botsUIState struct {
 	newUserDraft      *ui.Signal[string]
 
 	// Live Git Diff view state for Bot Inspector Diff tab.
-	diffWorkerID string
-	diffFiles    []*DiffFile
-	diffSelected int
-	diffLayout   *ui.Signal[int] // 0 Unified, 1 Split
-	diffLoading  bool
+	diffWorkerID   string
+	diffFiles      []*DiffFile
+	diffSelected   int
+	diffLayout     *ui.Signal[int] // 0 Unified, 1 Split
+	diffLoading    bool
+	diffRequestSeq int
 
 	// Per-transcript persistent ScrollState and snap-to-bottom flags so streaming
 	// chunks never reset scroll position back to the top.
@@ -118,6 +119,9 @@ type botsUIState struct {
 	// P0/P1 UI state: collapsible worklog, per-chat unread dots, composer attachments.
 	expandedWorklog     map[string]bool
 	unreadChats         map[string]int
+	unreadSeeded        bool
+	lastChatMsgIDs      map[string]string
+	lastChatMsgCounts   map[string]int
 	composerAttachments []Attachment
 	tidyBusy            bool
 	distillDismissed    map[string]time.Time

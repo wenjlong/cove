@@ -1785,6 +1785,8 @@
   "bots.remote.emptyTitle": "No Bots on {host} yet",
   "bots.remote.emptySubtitle": "Bots you create here run 24/7 on the remote cove-serve machine with its local CLIs, Git repos, and schedules.",
   "bots.remote.runningOn": "Running on {host}",
+  "bots.remote.reconnecting": "Reconnecting to {host}…",
+  "bots.remote.syncError": "Sync failed on {host}: {err}",
   "bots.modal.browseFolder": "Choose local folder...",
   "bots.modal.searchProjects": "Search projects...",
   "bots.apps.backToCatalog": "Back to apps",

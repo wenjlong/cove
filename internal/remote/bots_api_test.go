@@ -834,7 +834,7 @@ func TestRemoteBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testin
 				}
 
 				h := newBotsHub(mgr, r)
-				prov := parseResidentBotProvider(b.Provider)
+				prov := agent.ParseProvider(b.Provider)
 				req := agent.RunRequest{
 					Provider: prov,
 					Mode:     bots.ParsePermissionMode(prov, b.PermissionMode),
@@ -970,8 +970,8 @@ func TestParseResidentBotProvider(t *testing.T) {
 		{"Cline", agent.ProviderCline},
 	}
 	for _, tc := range cases {
-		if got := parseResidentBotProvider(tc.raw); got != tc.want {
-			t.Errorf("parseResidentBotProvider(%q) = %q, want %q", tc.raw, got, tc.want)
+		if got := agent.ParseProvider(tc.raw); got != tc.want {
+			t.Errorf("agent.ParseProvider(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 
@@ -651,7 +652,7 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 }
 
 func (a *App) botDistillTargetDisplay(provStr, modelID string) string {
-	prov := Provider(parseBotProvider(provStr))
+	prov := Provider(agent.ParseProvider(provStr))
 	return a.botAgentModelDisplay(prov, strings.TrimSpace(modelID), "")
 }
 
@@ -764,7 +765,7 @@ func (a *App) renderBotDistillSettingsAndStatus(
 		return
 	}
 	effProvStr, effModel, _, _ := b.EffectiveDistillTarget()
-	effProv := Provider(parseBotProvider(effProvStr))
+	effProv := Provider(agent.ParseProvider(effProvStr))
 	effLabel := a.botDistillTargetDisplay(effProvStr, effModel)
 	isFollow := strings.TrimSpace(b.DistillProvider) == "" && strings.TrimSpace(b.DistillModel) == ""
 

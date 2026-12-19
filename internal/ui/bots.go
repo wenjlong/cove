@@ -56,7 +56,7 @@ type botQuestions struct {
 type botsUIState struct {
 	goals botGoalEditor
 	mgr   *bots.Manager
-	runs  botActiveRuns
+	runs  *bots.TurnRegistry
 	// Live replies belong to the originating message and must never enter persisted bot history.
 	questions map[string]*botQuestions
 
@@ -251,6 +251,7 @@ func (a *App) ensureBotsCollapsed() *ui.Signal[bool] {
 func (a *App) ensureBotsState() *botsUIState {
 	if a.bots == nil {
 		a.bots = &botsUIState{
+			runs:                  bots.NewTurnRegistry(),
 			questions:             make(map[string]*botQuestions),
 			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
@@ -728,7 +729,17 @@ func (a *App) confirmDeleteBotOrGroup() {
 
 	switch kind {
 	case "bot":
-		st.runs.cancelMatching(id)
+		if b := mgr.BotByID(id); b != nil {
+			for _, ch := range b.Chats {
+				st.runs.CancelRun(a.botRunKey(botViewChat, b.ID+":"+ch.ID))
+			}
+			for _, w := range b.Workers {
+				st.runs.CancelRun(a.botRunKey(botViewWorker, w.ID))
+			}
+			for _, g := range mgr.Groups() {
+				st.runs.CancelRun(a.botRunKey(botViewGroup, g.ID+":"+b.ID))
+			}
+		}
 		if err := mgr.DeleteBot(id); err != nil {
 			a.showToast(err.Error())
 			return
@@ -759,7 +770,9 @@ func (a *App) confirmDeleteBotOrGroup() {
 		a.markBots()
 		a.showToast(a.tf("bots.toastBotDeleted", map[string]any{"name": name}))
 	case "group":
-		st.runs.cancelMatching(id)
+		for _, b := range mgr.Bots() {
+			st.runs.CancelRun(a.botRunKey(botViewGroup, id+":"+b.ID))
+		}
 		if err := mgr.DeleteGroup(id); err != nil {
 			a.showToast(err.Error())
 			return
@@ -1659,7 +1672,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 				}
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
-				botProv := Provider(parseBotProvider(curBot.Provider))
+				botProv := Provider(agent.ParseProvider(curBot.Provider))
 				modelMeta := a.botAgentModelDisplay(botProv, curBot.Model, curBot.Effort)
 				var agentBtn ui.Element
 				agentBtn = ui.ButtonBase().Key("bots-subhdr-agent").Label(modelMeta).Style(
@@ -1822,7 +1835,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 							// Left controls: Agent/Model picker + Permission mode + Attach + Worker/Schedule icon actions
 							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1)).Children(func() {
-								botProv := Provider(parseBotProvider(curBot.Provider))
+								botProv := Provider(agent.ParseProvider(curBot.Provider))
 								modelLbl := a.composerModelLabel(botProv, curBot.Model, curBot.Effort, false)
 								modelWrap := ui.Box().Key("bots-comp-mdl-" + curBot.ID)
 								modelWrap.Children(func() {

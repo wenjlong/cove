@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/core"
@@ -2182,7 +2183,7 @@ func (r *remoteWorkspace) renderRemotePermPopover(pal components.Palette, rb *re
 			rb.permPickBotID = ""
 			bumpSig(rb.rev)
 		}
-		prov := parseBotProvider(b.Provider)
+		prov := agent.ParseProvider(b.Provider)
 		workerID := ""
 		if rb.viewKind == botViewWorker {
 			workerID = rb.activeWkID

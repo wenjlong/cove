@@ -112,7 +112,7 @@ func checkBotInspectorResize(t *testing.T, a *App, tt *ui.Tester, tab *ui.Signal
 	if a.remoteWorkspace() == nil {
 		b := a.activeBot()
 		avatar, hasAvatar := tt.Find(a.t("bots.avatar.title"))
-		model, hasModel := tt.Find(a.botAgentModelDisplay(Provider(parseBotProvider(b.Provider)), b.Model, b.Effort))
+		model, hasModel := tt.Find(a.botAgentModelDisplay(Provider(agent.ParseProvider(b.Provider)), b.Model, b.Effort))
 		if !hasAvatar || !hasModel || model.X < avatar.X+avatar.W+8*zoom {
 			t.Fatalf("model button crowds bot header: avatar %v, model %v", avatar, model)
 		}
@@ -1950,7 +1950,7 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 			if !bots.IsCLIConnector(googleConn) || strings.Join(gotBins, ",") != "gws,gog,gcloud" {
 				t.Fatalf("expected Google connector enabled in CLI mode with gws,gog,gcloud, got %+v (bins=%v)", googleConn, gotBins)
 			}
-			prompt := buildBotTurnPrompt(updated, tc.locale, "check my inbox", true)
+			prompt := bots.BuildTurnPrompt(updated, "check my inbox", bots.TurnPromptOptions{Locale: tc.locale, IsFirstTurn: true, InputLabel: "User message:"})
 			for _, want := range []string{"<connected_cli_tools>", "`gws`", "`gog`", "`gcloud`"} {
 				if !strings.Contains(prompt, want) {
 					t.Fatalf("expected first-turn prompt to inject %s, got %q", want, prompt)
@@ -3454,10 +3454,10 @@ func TestAutomationModalSilentToggleAndPromptDocs(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Verify buildBotTurnPrompt advertises --silent so agents can configure it autonomously.
-			turnPrompt := buildBotTurnPrompt(bot, tc.locale, "create a quiet monitor", true)
+			// Verify bots.BuildTurnPrompt advertises --silent so agents can configure it autonomously.
+			turnPrompt := bots.BuildTurnPrompt(bot, "create a quiet monitor", bots.TurnPromptOptions{Locale: tc.locale, IsFirstTurn: true, InputLabel: "User message:"})
 			if !strings.Contains(turnPrompt, "--silent") {
-				t.Fatalf("buildBotTurnPrompt missing --silent CLI flag documentation")
+				t.Fatalf("bots.BuildTurnPrompt missing --silent CLI flag documentation")
 			}
 
 			a.setActivePage("bots")

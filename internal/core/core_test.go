@@ -1680,3 +1680,64 @@ func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
 		t.Fatalf("queued follow-up should stay paused after goal fallback, starts = %d", starts)
 	}
 }
+
+func TestDeleteThreadRemovesSiblingViaSymlinkedWorktreePath(t *testing.T) {
+	realBase := t.TempDir()
+	linkBase := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realBase, linkBase); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	repoDir := filepath.Join(realBase, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	run("commit", "--allow-empty", "-m", "initial")
+
+	engine, err := NewEngine(Options{
+		PrefsPath:            filepath.Join(t.TempDir(), "prefs.json"),
+		DisableDefaultRunner: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	engine.SyncHostPrefs(filepath.Join(linkBase, "worktrees"), false, nil, nil, "en")
+
+	repo, err := engine.RegisterRepo(t.Context(), repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.CreateThread(t.Context(), CreateThreadInput{
+		RepoName:      repo.Name,
+		Provider:      "codex",
+		WorkspaceMode: "worktree",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := engine.CreateThread(t.Context(), CreateThreadInput{
+		RepoName:      repo.Name,
+		Provider:      "codex",
+		WorkspaceMode: "existing",
+		WorktreePath:  first.WorktreePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.DeleteThread(t.Context(), first.ID, true, true); err != nil {
+		t.Fatalf("DeleteThread: %v", err)
+	}
+	if _, err := engine.ThreadByID(second.ID); err == nil {
+		t.Fatalf("expected sibling thread %s (%q) to be deleted with shared worktree %q", second.ID, second.WorktreePath, first.WorktreePath)
+	}
+}

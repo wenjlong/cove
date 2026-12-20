@@ -175,7 +175,9 @@ func (m *Manager) ScheduleAutoDistill(botID, chatID string) {
 	resolvedID := bot.ID
 	m.mu.Unlock()
 
+	m.bgWG.Add(1)
 	go func() {
+		defer m.bgWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		_, _, _ = m.DistillChatMemories(ctx, resolvedID, chatID)

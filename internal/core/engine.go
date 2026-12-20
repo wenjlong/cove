@@ -1390,6 +1390,19 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 	return updated, nil
 }
 
+func canonicalWorktreePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	// Resolve symlinks (e.g. macOS /var -> /private/var) so paths returned by
+	// git.CreateWorktree and git rev-parse compare equal.
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
 // DeleteThread deletes threadID from the workspace and removes its persisted
 // transcript file (and optionally its isolated Git worktree when removeWorktree is true).
 func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree, discardIgnored bool) error {
@@ -1402,7 +1415,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 		e.mu.Unlock()
 		return ErrThreadNotFound
 	}
-	path := filepath.Clean(th.WorktreePath)
+	path := canonicalWorktreePath(th.WorktreePath)
 	if e.removingWorktrees[path] {
 		e.mu.Unlock()
 		return ErrWorktreeBusy
@@ -1423,7 +1436,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 			return ErrInvalidFilePath
 		}
 		for _, other := range e.threads {
-			if other.RepoID == th.RepoID && filepath.Clean(other.WorktreePath) == path && (other.Workspace == "" || other.Workspace == "worktree") {
+			if other.RepoID == th.RepoID && canonicalWorktreePath(other.WorktreePath) == path && (other.Workspace == "" || other.Workspace == "worktree") {
 				if e.activeRuns[other.ID] != nil {
 					e.mu.Unlock()
 					return ErrWorktreeBusy

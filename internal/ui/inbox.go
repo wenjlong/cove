@@ -448,7 +448,15 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 			return
 		}
 		if item.botID != "" {
-			a.openBotChat(item.botID, item.botChatID)
+			if item.remoteHost.URL != "" {
+				a.switchHost(item.remoteHost)
+				a.openBotChatOnHost(a.activeBotHost(), item.botID, item.botChatID)
+			} else {
+				a.openBotChatOnHost(a.localBotHost(), item.botID, item.botChatID)
+				if a.remoteWorkspace() != nil {
+					a.switchHost(remote.Host{})
+				}
+			}
 			return
 		}
 		if item.thread == nil {

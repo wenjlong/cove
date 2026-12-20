@@ -1,7 +1,6 @@
 package coveui
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -49,9 +48,10 @@ func (a *App) renderBotSplit(content func(), current func() *bots.Bot, inspector
 }
 
 func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	botID := b.ID
-	inspScroll := a.botScrollState("insp:" + botID)
+	inspScroll := a.botScrollStateForHost(host, "insp:"+botID)
 	ui.Watch(st.inspectorTab.Get, func(tab, prev int) {
 		if tab != prev {
 			inspScroll.ScrollTo(0, 0)
@@ -65,15 +65,15 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 		// 5-Tab Segmented Bar
 		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
 			ui.DynamicOn(func() string {
-				a.sig.botsRev.Get()
+				watchBotHost(host)
 				needsCount := 0
-				if cur := st.mgr.BotByID(botID); cur != nil {
+				if cur := host.botByID(botID); cur != nil {
 					needsCount = botNeedsCount(cur)
 				}
 				return fmt.Sprintf("%s:%d", a.sig.locale.Get(), needsCount)
 			}, func(_ string) {
 				needsCount := 0
-				if cur := st.mgr.BotByID(botID); cur != nil {
+				if cur := host.botByID(botID); cur != nil {
 					needsCount = botNeedsCount(cur)
 				}
 				homeLbl := a.t("bots.insp.home")
@@ -91,7 +91,7 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 		})
 
 		// Tab Body — keep the outer ScrollView stably mounted and TrackScroll-backed
-		// so botsRev refreshes preserve the user's reading position.
+		// so revision refreshes preserve the user's reading position.
 		ui.ScrollView().Key("bot-insp-scroll-"+botID).TrackScroll(inspScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 				ui.DynamicOn(func() string {
@@ -102,9 +102,8 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 						return
 					}
 					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
-						// A resident refresh replaces the bot snapshot while the inspector stays mounted.
-						cur := st.mgr.BotByID(botID)
+						watchBotHost(host)
+						cur := host.botByID(botID)
 						if cur == nil {
 							return
 						}
@@ -128,20 +127,28 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 			s.Width(s.Fill), s.Padding(8, 14), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			dir := st.mgr.Store().BotDir(b.Slug)
-			ui.Text(shortenLocalDisplayPath(dir, "")).Tooltip(dir).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
-			ui.DynamicOn(a.sig.locale.Get, func(_ string) {
-				components.SecondaryButton(pal, a.t("bots.simulateShort"), nil).Key("insp-foot-sim").OnClick(func() {
-					a.openSimInboundModal()
+			if host.isRemote() {
+				label := a.tf("bots.remote.runningOn", map[string]any{"host": host.hostLabel()})
+				ui.Text(label).Tooltip(host.hostID()).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+			} else {
+				dir := host.markdownWorkdir(b)
+				ui.Text(shortenLocalDisplayPath(dir, "")).Tooltip(dir).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+			}
+			if _, ok := host.(botSimulateHost); ok {
+				ui.DynamicOn(a.sig.locale.Get, func(_ string) {
+					components.SecondaryButton(pal, a.t("bots.simulateShort"), nil).Key("insp-foot-sim").OnClick(func() {
+						a.openSimInboundModal()
+					})
 				})
-			})
+			}
 		})
 	})
 }
 
 func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
+	reassignHost, canReassign := host.(botItemReassignHost)
 
 	var needs, waiting, inProg, closed []bots.BotItem
 	for _, it := range b.Items {
@@ -175,27 +182,31 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 						components.Badge(pal.WarningBg, pal.Warning, fmt.Sprintf("#%d · %s", it.Num, a.botItemKindLabel(it.Kind)))
-						// Reassign actions: transfer to another Bot (wake handoff) or Me.
-						ui.Row().Style(s.Gap(4)).Children(func() {
-							for _, other := range mgr.Bots() {
-								if other.ID == b.ID {
-									continue
-								}
-								targetID := other.ID
-								targetName := other.Name
-								components.GhostButton(pal, "→ "+targetName, nil, pal.TextMuted, false).Key("reassign-" + it.ID + "-" + targetID).OnClick(func() {
-									woke, err := mgr.ReassignItem(b.ID, it.ID, targetID)
-									if err == nil && woke {
-										a.showToast(a.tf("bots.toastReassignedBot", map[string]any{"num": it.Num, "bot": targetName}))
+						if canReassign {
+							// Reassign actions: transfer to another Bot (wake handoff) or Me.
+							ui.Row().Style(s.Gap(4)).Children(func() {
+								for _, other := range host.bots() {
+									if other.ID == b.ID {
+										continue
 									}
+									targetID := other.ID
+									targetName := other.Name
+									components.GhostButton(pal, "→ "+targetName, nil, pal.TextMuted, false).Key("reassign-" + it.ID + "-" + targetID).OnClick(func() {
+										woke, err := reassignHost.reassignItem(b.ID, it.ID, targetID)
+										if err == nil && woke {
+											a.showToast(a.tf("bots.toastReassignedBot", map[string]any{"num": it.Num, "bot": targetName}))
+										}
+										markBotHost(host)
+									})
+									break
+								}
+								components.GhostButton(pal, "→ "+a.t("bots.meLabel"), nil, pal.TextMuted, false).Key("reassign-me-" + it.ID).OnClick(func() {
+									_, _ = reassignHost.reassignItem(b.ID, it.ID, "Me")
+									a.showToast(a.tf("bots.toastReassignedMe", map[string]any{"num": it.Num}))
+									markBotHost(host)
 								})
-								break
-							}
-							components.GhostButton(pal, "→ "+a.t("bots.meLabel"), nil, pal.TextMuted, false).Key("reassign-me-" + it.ID).OnClick(func() {
-								_, _ = mgr.ReassignItem(b.ID, it.ID, "Me")
-								a.showToast(a.tf("bots.toastReassignedMe", map[string]any{"num": it.Num}))
 							})
-						})
+						}
 					})
 					ui.Text(it.Title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 					if it.Origin != "" {
@@ -207,11 +218,11 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 							key := fmt.Sprintf("insp-resolve-%s-%d", it.ID, idx)
 							if idx == 0 {
 								components.PrimaryButton(pal, choice, nil).Key(key).OnClick(func() {
-									a.resolveBotItem(b, it, choice)
+									host.resolveItem(b.ID, it.ID, choice, nil)
 								})
 							} else {
 								components.SecondaryButton(pal, choice, nil).Key(key).OnClick(func() {
-									a.resolveBotItem(b, it, choice)
+									host.resolveItem(b.ID, it.ID, choice, nil)
 								})
 							}
 						}
@@ -243,7 +254,7 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 			}
 			components.GhostButton(pal, lbl, nil, pal.TextMuted, false).Key("insp-toggle-closed").OnClick(func() {
 				st.showClosed = !st.showClosed
-				a.markBots()
+				markBotHost(host)
 			})
 		}
 	})
@@ -262,20 +273,8 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 	if st.viewKind == botViewChat {
 		draft = st.composerDraft
 	}
-	a.renderBotGoals(pal, b, mgr.GoalBoards()[b.ID], mgr.Bots(), &st.goals, draft, a.markBots, func(change bots.GoalChange, ok func()) {
-		go func() {
-			err := mgr.ChangeGoal(b.ID, change)
-			a.postOnUI(func() {
-				if err != nil {
-					a.showToast(err.Error())
-					return
-				}
-				if ok != nil {
-					ok()
-				}
-				a.markBots()
-			})
-		}()
+	a.renderBotGoals(pal, b, host.goalBoard(b.ID), host.bots(), &st.goals, draft, func() { markBotHost(host) }, func(change bots.GoalChange, ok func()) {
+		host.changeGoal(b.ID, change, ok)
 	})
 
 	// AUTOMATIONS (New + Edit + Switch + Run Now)
@@ -319,11 +318,12 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 								a.openAutomationModal(&cp)
 							})
 							components.GhostButton(pal, a.t("bots.insp.runNow"), nil, pal.TextSecondary, false).Key("au-run-" + au.ID).OnClick(func() {
-								_, _ = mgr.RunAutomation(b.ID, au.ID, true)
-								a.showToast(a.tf("bots.toastRunNow", map[string]any{"title": au.Title}))
+								host.runAutomation(b.ID, au.ID, func() {
+									a.showToast(a.tf("bots.toastRunNow", map[string]any{"title": au.Title}))
+								})
 							})
 							components.Switch(pal, "au-sw-"+au.ID, onSig, au.Title, func(bool) {
-								_, _ = mgr.ToggleAutomation(b.ID, au.ID)
+								host.toggleAutomation(b.ID, au.ID, nil)
 							})
 						})
 					})
@@ -363,7 +363,8 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 }
 
 func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
-	mgr := a.ensureBotsManager()
+	host := a.activeBotHost()
+	rotHost, canRotate := host.(botWebhookRotateHost)
 	metaByKind := map[bots.ConnectorKind]bots.ConnectorMeta{}
 	for _, m := range bots.ConnectorCatalog() {
 		metaByKind[m.Kind] = m
@@ -412,27 +413,18 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 					})
 					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 						components.Switch(pal, "conn-sw-"+cKey, swSig, name, func(on bool) {
-							prev := c.Enabled
 							c.Enabled = on
-							if _, err := mgr.ConfigureConnector(b.ID, c, ""); err != nil {
-								c.Enabled = prev
-								swSig.Set(prev)
-								a.showToast(err.Error())
-								a.markBots()
-							}
+							host.configureConnector(b.ID, c, "", nil)
 						})
 						components.IconButton(pal, a.t("bots.apps.edit")+" "+name, icons.edit, false).Key("conn-edit-" + cKey).Tooltip(a.t("bots.apps.edit")).OnClick(func() {
 							a.openEditConnectorModal(b, c)
 						})
 						components.IconButton(pal, a.t("bots.apps.disconnect")+" "+name, icons.trash, false).Key("conn-rm-" + cKey).Tooltip(a.t("bots.apps.disconnect")).OnClick(func() {
-							if err := mgr.RemoveConnectorByID(b.ID, c.Kind, c.ID); err != nil {
-								a.showToast(err.Error())
-								a.markBots()
-							}
+							host.removeConnectorByID(b.ID, c.Kind, c.ID, nil)
 						})
 					})
 				})
-				if state := mgr.Connectors().State(b, c); state != "" {
+				if state := host.connectorState(b.ID, c); state != "" {
 					color := pal.TextMuted
 					switch state {
 					case "connected":
@@ -456,13 +448,16 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 							a.copyText(c.Target)
 							a.showToast(a.t("bots.toastWebhookCopied"))
 						})
-						components.GhostButton(pal, a.t("bots.rotateKey"), icons.refresh, pal.TextSecondary, false).Key("wh-rot-" + c.HookID).OnClick(func() {
-							if _, err := mgr.RotateWebhookSecret(b.ID); err != nil {
-								a.showToast(err.Error())
-							} else {
-								a.showToast(a.t("bots.toastKeyRotated"))
-							}
-						})
+						if canRotate {
+							components.GhostButton(pal, a.t("bots.rotateKey"), icons.refresh, pal.TextSecondary, false).Key("wh-rot-" + c.HookID).OnClick(func() {
+								if _, err := rotHost.rotateWebhookSecret(b.ID); err != nil {
+									a.showToast(err.Error())
+								} else {
+									a.showToast(a.t("bots.toastKeyRotated"))
+								}
+								markBotHost(host)
+							})
+						}
 					})
 				}
 			})
@@ -471,74 +466,101 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 }
 
 func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
+	agentsHost, canAgentsMD := host.(botAgentsMDHost)
+	abilitiesHost, canAbilities := host.(botAbilitiesHost)
 
-	components.CompactSegmented(pal, st.memoryFileTab, "SOUL", "MEMORY", "HEARTBEAT", "AGENTS", "JSON")
+	tabIDs := []int{botMemSoul, botMemMemory, botMemHeartbeat}
+	tabLabels := []string{"SOUL", "MEMORY", "HEARTBEAT"}
+	if canAgentsMD {
+		tabIDs = append(tabIDs, botMemAgents)
+		tabLabels = append(tabLabels, "AGENTS")
+	}
+	tabIDs = append(tabIDs, botMemJSON)
+	tabLabels = append(tabLabels, "JSON")
 
-	// Mount file editors outside botsRev so chat streaming and resident refreshes
+	curTab := st.memoryFileTab.Peek()
+	segIdx := slices.Index(tabIDs, curTab)
+	if segIdx < 0 {
+		segIdx = 0
+		st.memoryFileTab.Set(tabIDs[0])
+	}
+	segSig := ui.NewSignal(segIdx)
+	ui.Watch(st.memoryFileTab.Get, func(tab, _ int) {
+		if idx := slices.Index(tabIDs, tab); idx >= 0 && segSig.Peek() != idx {
+			segSig.Set(idx)
+		}
+	})
+	ui.Watch(segSig.Get, func(idx, prev int) {
+		if idx != prev && idx >= 0 && idx < len(tabIDs) && st.memoryFileTab.Peek() != tabIDs[idx] {
+			st.memoryFileTab.Set(tabIDs[idx])
+		}
+	})
+	components.CompactSegmented(pal, segSig, tabLabels...)
+
+	// Mount file editors outside host.rev() so chat streaming and refreshes
 	// never remount SOUL.md / HEARTBEAT.md / AGENTS.md / bot.json or reset their scroll.
 	ui.DynamicOn(st.memoryFileTab.Get, func(tab int) {
 		switch tab {
 		case botMemSoul, botMemHeartbeat:
-			key, name, draft, update := "soul-editor-", "SOUL.md", st.soulDraft, mgr.UpdateSoul
+			key, name, draft := "soul-editor-", "SOUL.md", st.soulDraft
+			update := func(val string, done func()) {
+				host.updateSoul(botID, val, done)
+			}
 			storedFn := func() string {
-				a.sig.botsRev.Get()
-				if cur := mgr.BotByID(botID); cur != nil {
+				watchBotHost(host)
+				if cur := host.botByID(botID); cur != nil {
 					return cur.Soul
 				}
 				return ""
 			}
 			if tab == botMemHeartbeat {
-				key, name, draft, update = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft, mgr.UpdateHeartbeat
+				key, name, draft = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft
+				update = func(val string, done func()) {
+					host.updateHeartbeat(botID, val, done)
+				}
 				storedFn = func() string {
-					a.sig.botsRev.Get()
-					if cur := mgr.BotByID(botID); cur != nil {
+					watchBotHost(host)
+					if cur := host.botByID(botID); cur != nil {
 						return cur.Heartbeat
 					}
 					return ""
 				}
 			}
-			a.renderBotReactiveFile(pal, key+botID, name, draft, storedFn, func(value string, done func()) {
-				if err := update(botID, value); err != nil {
-					a.showToast(err.Error())
-					return
-				}
-				done()
-			})
+			a.renderBotReactiveFile(pal, key+botID, name, draft, storedFn, update)
 		case botMemMemory:
 			entriesMemo := ui.NewMemoFunc(func() []bots.MemoryEntry {
-				a.sig.botsRev.Get()
-				return mgr.MemoryEntries(botID)
+				watchBotHost(host)
+				return host.memoryEntries(botID)
 			}, slices.Equal)
 			ui.Dynamic(func() {
 				a.renderBotMemories(pal, &st.memory, botID, entriesMemo.Get(), func(change memoryChange, done func(error)) {
-					go func() {
-						var err error
-						switch {
-						case change.forget:
-							err = mgr.ForgetMemory(botID, change.ID)
-						case change.ID != "":
-							err = mgr.UpdateMemory(botID, change.ID, change.Fact)
-						default:
-							_, err = mgr.AddMemory(botID, change.Fact)
-						}
-						a.postOnUI(func() { done(err) })
-					}()
+					switch {
+					case change.forget:
+						host.forgetMemory(botID, change.ID, func() { done(nil) })
+					case change.ID != "":
+						host.updateMemory(botID, change.ID, change.Fact, func() { done(nil) })
+					default:
+						host.addMemory(botID, change.Fact, func(bots.MemoryEntry) { done(nil) })
+					}
 				})
 			})
 		case botMemAgents:
+			if !canAgentsMD {
+				return
+			}
 			a.renderBotReactiveFile(pal, "agents-view-"+botID, "AGENTS.md", nil, func() string {
-				a.sig.botsRev.Get()
-				if cur := mgr.BotByID(botID); cur != nil {
-					return bots.RenderManagedAgentsMD(cur, mgr.Store().BotDir(cur.Slug))
+				watchBotHost(host)
+				if cur := host.botByID(botID); cur != nil {
+					return agentsHost.renderAgentsMD(cur)
 				}
 				return ""
 			}, nil)
 		default:
 			a.renderBotReactiveFile(pal, "json-view-"+botID, "bot.json", nil, func() string {
-				a.sig.botsRev.Get()
-				if cur := mgr.BotByID(botID); cur != nil {
+				watchBotHost(host)
+				if cur := host.botByID(botID); cur != nil {
 					raw, _ := json.MarshalIndent(cur, "", "  ")
 					return string(raw)
 				}
@@ -547,44 +569,53 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 		}
 	})
 
-	// Abilities (SKILL.md)
-	ui.Dynamic(func() {
-		a.sig.botsRev.Get()
-		b := mgr.BotByID(botID)
-		if b == nil {
-			return
-		}
-		ui.Text(a.tf("bots.insp.abilities", map[string]any{"count": len(b.Abilities)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-		if len(b.Abilities) > 0 {
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, abItem := range b.Abilities {
-					ab := abItem
-					components.RemovableChip(pal, "rm-ab-"+b.ID+"-"+ab, ab, icons.closeX).OnClick(func() {
-						_ = mgr.RemoveAbility(b.ID, ab)
-						a.showToast(a.tf("bots.toastAbilityRemoved", map[string]any{"name": ab}))
-					})
-				}
-			})
-		}
-	})
-	ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		components.TextField(pal, "add-ab-input", st.newAbilityDraft, a.t("bots.addAbilityPlaceholder")).Style(s.Grow(1))
-		components.SecondaryButton(pal, a.t("bots.add"), nil).Key("add-ab-btn").OnClick(func() {
-			name := strings.TrimSpace(st.newAbilityDraft.Peek())
-			if name == "" {
+	// Abilities (SKILL.md) — hidden when host lacks botAbilitiesHost.
+	if canAbilities {
+		ui.Dynamic(func() {
+			watchBotHost(host)
+			b := host.botByID(botID)
+			if b == nil {
 				return
 			}
-			st.newAbilityDraft.Set("")
-			if err := mgr.AddAbility(botID, name, ""); err == nil {
-				a.showToast(a.tf("bots.toastAbilityAdded", map[string]any{"name": name}))
+			ui.Text(a.tf("bots.insp.abilities", map[string]any{"count": len(b.Abilities)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+			if len(b.Abilities) > 0 {
+				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+					for _, abItem := range b.Abilities {
+						ab := abItem
+						components.RemovableChip(pal, "rm-ab-"+b.ID+"-"+ab, ab, icons.closeX).OnClick(func() {
+							if err := abilitiesHost.removeAbility(b.ID, ab); err != nil {
+								a.showToast(err.Error())
+							} else {
+								a.showToast(a.tf("bots.toastAbilityRemoved", map[string]any{"name": ab}))
+							}
+							markBotHost(host)
+						})
+					}
+				})
 			}
 		})
-	})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			components.TextField(pal, "add-ab-input", st.newAbilityDraft, a.t("bots.addAbilityPlaceholder")).Style(s.Grow(1))
+			components.SecondaryButton(pal, a.t("bots.add"), nil).Key("add-ab-btn").OnClick(func() {
+				name := strings.TrimSpace(st.newAbilityDraft.Peek())
+				if name == "" {
+					return
+				}
+				st.newAbilityDraft.Set("")
+				if err := abilitiesHost.addAbility(botID, name, ""); err == nil {
+					a.showToast(a.tf("bots.toastAbilityAdded", map[string]any{"name": name}))
+				} else {
+					a.showToast(err.Error())
+				}
+				markBotHost(host)
+			})
+		})
+	}
 
 	// Upkeep switches + Tidy buttons
 	ui.Dynamic(func() {
-		a.sig.botsRev.Get()
-		b := mgr.BotByID(botID)
+		watchBotHost(host)
+		b := host.botByID(botID)
 		if b == nil {
 			return
 		}
@@ -594,16 +625,22 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 		components.Card(pal).Style(s.Padding(4, 12)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
 				components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
-					components.Switch(pal, "sw-automem-"+b.ID, autoMemSig, a.t("bots.autoMemoryTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "auto_memory") })
+					components.Switch(pal, "sw-automem-"+b.ID, autoMemSig, a.t("bots.autoMemoryTitle"), func(bool) {
+						host.toggleUpkeep(b.ID, "auto_memory", nil)
+					})
 				})
-				a.renderBotDistillSettingsAndStatus(pal, "bots-", b, mgr.DistillStatus(b.ID), func(prov, model string) {
-					_ = mgr.SetDistillModel(b.ID, prov, model)
+				a.renderBotDistillSettingsAndStatus(pal, "bots-", b, host.distillStatus(b.ID), func(prov, model string) {
+					host.setDistillModel(b.ID, prov, model, nil)
 				})
 				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
-					components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "tidy_up") })
+					components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) {
+						host.toggleUpkeep(b.ID, "tidy_up", nil)
+					})
 				})
 				components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
-					components.Switch(pal, "sw-look-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "look_around") })
+					components.Switch(pal, "sw-look-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) {
+						host.toggleUpkeep(b.ID, "look_around", nil)
+					})
 				})
 			})
 		})
@@ -615,37 +652,31 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 				})
 			} else {
 				components.SecondaryButton(pal, a.t("bots.runTidyUp"), nil).Key("btn-run-tidy").OnClick(func() {
-					if a.Runner == nil {
-						removed, _ := mgr.TidyUpBotMemory(b.ID)
-						a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": removed}))
+					if !host.isRemote() && a.Runner == nil {
+						if mgr := a.ensureBotsManager(); mgr != nil {
+							removed, _ := mgr.TidyUpBotMemory(b.ID)
+							a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": removed}))
+							markBotHost(host)
+						}
 						return
 					}
 					st.tidyBusy = true
-					a.markBots()
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-						defer cancel()
-						res, err := mgr.TidyUpBotMemoryWithContext(ctx, botID)
-						a.postOnUI(func() {
-							st.tidyBusy = false
-							if err != nil {
-								a.showToast(err.Error())
-							} else if res.UsedLLM {
-								a.showToast(a.tf("bots.toastTidySemantic", map[string]any{"before": res.BeforeCount, "after": res.AfterCount}))
-							} else {
-								a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": res.Removed}))
-							}
-							a.markBots()
-						})
-					}()
+					markBotHost(host)
+					host.tidyUpMemory(botID, func(res bots.TidyUpResult) {
+						st.tidyBusy = false
+						if res.UsedLLM {
+							a.showToast(a.tf("bots.toastTidySemantic", map[string]any{"before": res.BeforeCount, "after": res.AfterCount}))
+						} else {
+							a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": res.Removed}))
+						}
+						markBotHost(host)
+					})
 				})
 			}
 			components.GhostButton(pal, a.t("bots.undoTidyUp"), nil, pal.TextSecondary, false).Key("btn-undo-tidy").OnClick(func() {
-				if err := mgr.UndoTidyUp(b.ID); err != nil {
-					a.showToast(a.t("bots.toastNoUndo"))
-				} else {
+				host.undoTidyUp(b.ID, func() {
 					a.showToast(a.t("bots.toastUndoDone"))
-				}
+				})
 			})
 		})
 	})
@@ -834,21 +865,22 @@ func (a *App) renderBotDistillSettingsAndStatus(
 }
 
 func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 
 	// Who can ask + Keep only me
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(a.t("bots.insp.whoCanAsk")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 		components.GhostButton(pal, a.t("bots.keepOnlyMe"), nil, pal.Danger, false).Key("btn-keep-only-me").OnClick(func() {
-			_, _ = mgr.KeepOnlyOwner(b.ID)
-			a.showToast(a.t("bots.toastKeepOnlyMe"))
+			host.keepOnlyOwner(b.ID, func(int) {
+				a.showToast(a.t("bots.toastKeepOnlyMe"))
+			})
 		})
 	})
 	components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			for _, u := range b.WhoCanAsk {
-				ui.Row().Key("who-"+u.Channel+"-"+u.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			for i, u := range b.WhoCanAsk {
+				ui.Row().Key(fmt.Sprintf("who-%d-%s-%s", i, u.Channel, u.ID)).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 					ui.Text(a.botSenderLabel(u.Name)+" · "+u.Source).Style(s.FontSize(12), s.TextColor(pal.Text))
 					if strings.EqualFold(u.Role, "owner") {
 						components.Badge(pal.SuccessBg, pal.Success, a.botRoleLabel(u.Role))
@@ -865,7 +897,7 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 						return
 					}
 					st.newUserDraft.Set("")
-					_ = mgr.AddAllowedUser(b.ID, bots.AllowedUser{Name: name, Role: "Member", Source: "Channels"})
+					host.addAllowedUser(b.ID, bots.AllowedUser{Name: name, Role: "Member", Source: "Channels"}, nil)
 				})
 			})
 			components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
@@ -874,7 +906,7 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 		})
 	})
 
-	// What it can reach (with live toggleable Authorized Repositories)
+	// What it can reach (with live toggleable Authorized Repositories on both local and remote)
 	ui.Text(a.t("bots.insp.whatCanReach")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 	components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
@@ -895,20 +927,32 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 				if enabled {
 					next = append(next, ref)
 				}
-				_ = mgr.SetAllowedRepos(b.ID, next)
+				host.setAllowedRepos(b.ID, next, nil)
 			}
-			browse := func() {
-				a.pickBotRepoFolder(func(ref string) { setProject(ref, true) })
+			hostRepos := host.repos()
+			seen := make(map[string]bool, len(hostRepos))
+			var repoNames []string
+			for _, rn := range hostRepos {
+				if rn != "" && !seen[rn] {
+					seen[rn] = true
+					repoNames = append(repoNames, rn)
+				}
 			}
-			if len(a.Repos) > 0 {
+			for _, rn := range b.AllowedRepos {
+				if rn != "" && !seen[rn] {
+					seen[rn] = true
+					repoNames = append(repoNames, rn)
+				}
+			}
+			if len(repoNames) > 0 {
 				ui.Text(a.t("bots.reachReposToggleHint")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 				allowedSet := map[string]bool{}
 				for _, rn := range b.AllowedRepos {
 					allowedSet[rn] = true
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-					for _, repoItem := range a.localBotProjects(b.AllowedRepos) {
-						rName := repoItem.Name
+					for _, rn := range repoNames {
+						rName := rn
 						on := allowedSet[rName]
 						btn := ui.ButtonBase().Key("bot-repo-tog-"+b.ID+"-"+rName).Label("@"+rName).Tooltip(rName).Style(
 							s.Padding(4, 9), s.Radius(components.RadiusPill), s.BorderWidth(1),
@@ -928,10 +972,16 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 							ui.Text(botProjectLabel(rName)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						})
 					}
-					components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-" + b.ID).OnClick(browse)
+					if !host.isRemote() {
+						components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-" + b.ID).OnClick(func() {
+							a.pickBotRepoFolder(func(ref string) { setProject(ref, true) })
+						})
+					}
 				})
-			} else {
-				components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-empty-" + b.ID).OnClick(browse)
+			} else if !host.isRemote() {
+				components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-empty-" + b.ID).OnClick(func() {
+					a.pickBotRepoFolder(func(ref string) { setProject(ref, true) })
+				})
 			}
 			ui.Text(a.t("bots.reachSecrets")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
 			ui.Text(a.t("bots.reachFence")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
@@ -962,7 +1012,7 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 			})
 			components.SettingRow(pal, a.t("bots.pauseTitle"), a.t("bots.pauseDesc"), func() {
 				components.Switch(pal, "bot-pause-sw-"+b.ID, pauseSig, a.t("bots.pauseTitle"), func(bool) {
-					_, _ = mgr.TogglePause(b.ID)
+					host.togglePause(b.ID, nil)
 				})
 			})
 		})
@@ -982,7 +1032,10 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 }
 
 func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
+	prHost, canPushPR := host.(botWorkerPRHost)
+	_, canMoveWorker := host.(botMoveWorkerHost)
 	if len(b.Workers) == 0 {
 		components.Inset(pal).Style(s.Padding(14)).Children(func() {
 			ui.Text(a.t("bots.insp.noDiff")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -995,6 +1048,9 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 			w = wk
 			break
 		}
+	}
+	if st.diffWorkerID != w.ID && !st.diffLoading {
+		requestBotWorkerDiff(host, st, b.ID, w.ID, false, func() { markBotHost(host) })
 	}
 
 	// Header + actions
@@ -1014,16 +1070,20 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 					ui.Text(fmt.Sprintf("+%d -%d (%d)", added, deleted, count)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success))
 				})
 				components.GhostButton(pal, a.t("bots.diff.refresh"), icons.refresh, pal.TextSecondary, false).Key("insp-diff-refresh").OnClick(func() {
-					a.refreshBotWorkerDiffsAsync(b, w)
+					requestBotWorkerDiff(host, st, b.ID, w.ID, true, func() { markBotHost(host) })
 				})
 			})
 			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				components.PrimaryButton(pal, a.t("bots.diff.pushPR"), icons.pullRequest).Key("insp-diff-push").OnClick(func() {
-					a.pushBotWorkerPRAsync(b, w, false)
-				})
-				components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("insp-diff-move").OnClick(func() {
-					a.openMoveWorktreeModal(b.ID, w.ID)
-				})
+				if canPushPR {
+					components.PrimaryButton(pal, a.t("bots.diff.pushPR"), icons.pullRequest).Key("insp-diff-push").OnClick(func() {
+						prHost.pushWorkerPR(b, w, false)
+					})
+				}
+				if canMoveWorker {
+					components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("insp-diff-move").OnClick(func() {
+						a.openMoveWorktreeModal(b.ID, w.ID)
+					})
+				}
 				components.GhostButton(pal, a.t("bots.stepIn"), nil, pal.TextSecondary, false).Key("insp-diff-step").OnClick(func() {
 					a.openBotWorker(b.ID, w.ID)
 				})
@@ -1069,7 +1129,7 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 				s.Padding(4, 8), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer), s.Gap(5), s.Align(s.Center),
 			).OnClick(func() {
 				st.diffSelected = i
-				a.markBots()
+				markBotHost(host)
 			})
 			if cur {
 				btn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
@@ -1088,27 +1148,9 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 		sel = 0
 	}
 	df := files[sel]
-	if df != nil && df.PanelDiff != nil {
-		wantLayout := editor.DiffUnified
-		if st.diffLayout.Get() == 1 {
-			wantLayout = editor.DiffSplit
-		}
-		prev := df.PanelDiff
-		next := &editor.DiffState{
-			Old:             prev.Old,
-			New:             prev.New,
-			Layout:          wantLayout,
-			Inline:          prev.Inline,
-			Indicators:      prev.Indicators,
-			LineSelection:   prev.LineSelection,
-			Wrap:            prev.Wrap,
-			ExpandUnchanged: prev.ExpandUnchanged,
-			Font:            prev.Font,
-		}
-		next.Font.Family = pal.EffectiveMonoFont()
-		df.PanelDiff = next
+	if state := diffStateForFile(df, st.diffLayout.Get(), pal.EffectiveMonoFont()); state != nil {
 		components.Card(pal).Style(s.Width(s.Fill), s.Height(280), s.Overflow(s.Clip)).Children(func() {
-			editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))
+			editor.DiffView(state).Style(s.Width(s.Fill), s.Height(s.Fill))
 		})
 	}
 }

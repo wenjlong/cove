@@ -271,7 +271,7 @@ func TestRemoteBotWorklogInterleavedOrderAndBottomCollapse(t *testing.T) {
 				t.Fatalf("collapse remote worklog from bottom %q: %v", collapseLabel, err)
 			}
 			tt.Frame()
-			if r.bots.expandedWorklog[msg.ID] {
+			if r.botsUI.expandedWorklog[msg.ID] {
 				t.Fatal("expected remote worklog collapsed after clicking bottom collapse")
 			}
 			if _, stillCollapse := tt.Find(collapseLabel); tt.HasText("Remote thought one.") || stillCollapse {

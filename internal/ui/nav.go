@@ -264,8 +264,8 @@ func (a *App) renderNavRail(p components.Palette) {
 				railTips.Attach(btn, label, navRailTooltipPlacement)
 				if itemPage == "bots" {
 					botDot := ui.NewMemo(func() string {
-						if r := a.remoteWorkspace(); r != nil {
-							return r.botsDotTone()
+						if r := a.hosts.current.Get(); r != nil {
+							return a.botsDotToneForHost(r.ensureBotsHost())
 						}
 						return a.botsDotTone()
 					})

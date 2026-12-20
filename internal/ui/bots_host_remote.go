@@ -39,6 +39,40 @@ type remoteBotHost struct {
 	connecting bool
 }
 
+// remoteBotsCompat is a temporary compile shim kept solely so T1's untouched
+// internal/ui/bots_modals.go compiles cleanly before T2 merges. Remove after
+// T2 updates bots_modals.go to read host.agentCatalog()/host.repos() directly.
+type remoteBotsCompat struct {
+	snap        remote.BotsSnapshot
+	loaded      bool
+	activeBotID string
+	activeChat  string
+	viewKind    botViewKind
+}
+
+func (r *remoteWorkspace) ensureBots() *remoteBotsCompat {
+	h := r.ensureBotsHost()
+	if r.bots == nil {
+		r.bots = &remoteBotsCompat{}
+	}
+	r.bots.snap = h.snap
+	r.bots.loaded = h.loaded
+	return r.bots
+}
+
+func (r *remoteWorkspace) refreshBots() {
+	h := r.ensureBotsHost()
+	if r.bots != nil && r.bots.activeBotID != "" {
+		st := h.uiState()
+		st.activeBotID = r.bots.activeBotID
+		st.activeChat = r.bots.activeChat
+		st.viewKind = r.bots.viewKind
+		r.bots.activeBotID = ""
+		r.bots.activeChat = ""
+	}
+	h.refresh()
+}
+
 // ensureBotsHost lazily creates this remote workspace's isolated remoteBotHost
 // and per-host botsUIState.
 func (r *remoteWorkspace) ensureBotsHost() *remoteBotHost {
@@ -81,6 +115,13 @@ func (h *remoteBotHost) post(ctx context.Context, fn func()) {
 func (h *remoteBotHost) applySnapshot(snap remote.BotsSnapshot) {
 	st := h.uiState()
 	h.snap = snap
+	if h.rw != nil {
+		if h.rw.bots == nil {
+			h.rw.bots = &remoteBotsCompat{}
+		}
+		h.rw.bots.snap = snap
+		h.rw.bots.loaded = h.loaded
+	}
 	if st == nil {
 		h.bump()
 		return

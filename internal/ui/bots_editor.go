@@ -68,7 +68,7 @@ func (a *App) renderBotEditorModal(pal components.Palette, st *botsUIState) {
 }
 
 func (a *App) renderBotEditor(pal components.Palette, e botEditor, expanded bool) {
-	st := a.ensureBotsState()
+	st := a.activeBotsState()
 	key := e.key
 	if expanded {
 		key += "-expanded"

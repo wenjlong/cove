@@ -1796,10 +1796,6 @@ func (a *App) ToggleDiffPanel() {
 		return
 	}
 	if a.activePage == "bots" {
-		if r := a.remoteWorkspace(); r != nil {
-			r.toggleBotsInspector()
-			return
-		}
 		a.toggleBotsInspector()
 		return
 	}
@@ -2232,6 +2228,9 @@ func (a *App) View() {
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if a.remoteWorkspace() != nil && !a.ShowSettings {
+			if a.activePage == "bots" && a.closeBotsTransientMenus() {
+				return
+			}
 			if a.LangPicker.Open {
 				a.LangPicker.Open = false
 				a.markOverlays()
@@ -2394,10 +2393,10 @@ func (a *App) View() {
 		if a.sig.showSettings.Get() {
 			return "settings"
 		}
-		if a.hosts.current.Get() != nil {
+		if rw := a.hosts.current.Get(); rw != nil {
 			switch a.sig.activePage.Get() {
 			case "bots":
-				return "remote-bots"
+				return "remote-bots:" + rw.host.URL
 			case "agents":
 				return "remote-agents"
 			case "inbox":
@@ -2426,11 +2425,6 @@ func (a *App) View() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 							ui.DynamicOn(pageKey, func(page string) {
 								switch page {
-								case "remote-bots":
-									if mode.remote != nil {
-										mode.remote.renderBots(activePal)
-									}
-									return
 								case "remote-agents":
 									if mode.remote != nil {
 										mode.remote.renderAgentsPage(activePal)
@@ -2447,6 +2441,10 @@ func (a *App) View() {
 									return
 								case "inbox":
 									a.renderInbox(activePal)
+									return
+								}
+								if strings.HasPrefix(page, "remote-bots:") {
+									a.renderBotsPage(activePal)
 									return
 								}
 								ui.Show(func() bool { return a.sig.sidebarHidden.Get() },

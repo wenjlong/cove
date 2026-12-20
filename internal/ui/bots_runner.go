@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -841,51 +840,11 @@ func (a *App) pushBotWorkerPRAsync(b *bots.Bot, wk bots.BotWorker, draft bool) {
 	}()
 }
 
-// refreshBotWorkerDiffsAsync loads real git.StatusAndDiffs for wk.WorktreePath off the UI thread.
+// refreshBotWorkerDiffsAsync loads real git.StatusAndDiffs for wk.WorktreePath
+// off the UI thread using the shared monotonic diffRequestSeq guard.
 func (a *App) refreshBotWorkerDiffsAsync(b *bots.Bot, wk bots.BotWorker) {
-	st := a.ensureBotsState()
-	st.diffWorkerID = wk.ID
-	wtPath := expandHome(wk.WorktreePath)
-	if strings.TrimSpace(wtPath) == "" {
-		st.diffFiles = nil
-		st.diffLoading = false
-		a.markBots()
+	if b == nil {
 		return
 	}
-	if _, err := os.Stat(wtPath); err != nil {
-		st.diffFiles = nil
-		st.diffLoading = false
-		a.markBots()
-		return
-	}
-	st.diffLoading = true
-	a.markBots()
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		changes, err := git.StatusAndDiffs(ctx, wtPath, "")
-		var files []*DiffFile
-		if err == nil {
-			for _, fc := range changes {
-				name := fc.Name
-				if name == "" {
-					name = filepath.Base(fc.Path)
-				}
-				df := newDiffFile(name, fc.Path, fc.ChangeKind, fc.OldContent, fc.NewContent)
-				files = append(files, df)
-			}
-		}
-		a.postOnUI(func() {
-			if st.diffWorkerID != wk.ID {
-				return
-			}
-			st.diffFiles = files
-			st.diffLoading = false
-			if st.diffSelected >= len(files) {
-				st.diffSelected = 0
-			}
-			a.markBots()
-		})
-	}()
+	requestBotWorkerDiff(a.localBotHost(), a.ensureBotsState(), b.ID, wk.ID, true, a.markBots)
 }

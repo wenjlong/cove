@@ -324,7 +324,7 @@ func TestRemoteBotWorklogHoverStableDuringStreaming(t *testing.T) {
 			}
 
 			for step := 1; step <= 5; step++ {
-				msg := &r.bots.snap.Bots[0].Chats[0].Messages[0]
+				msg := &r.botsHost.snap.Bots[0].Chats[0].Messages[0]
 				msg.Thinking += fmt.Sprintf("\nRemote step %d...", step)
 				if step == 2 {
 					msg.ToolCalls = append(msg.ToolCalls, bots.BotToolCall{
@@ -337,7 +337,7 @@ func TestRemoteBotWorklogHoverStableDuringStreaming(t *testing.T) {
 				if step >= 3 {
 					msg.Text += fmt.Sprintf("Remote delta %d. ", step)
 				}
-				bumpSig(r.bots.rev)
+				bumpSig(r.botsHost.rev())
 				tt.Frame()
 
 				curSummary := app.t("chat.usingToolOne")
@@ -359,7 +359,7 @@ func TestRemoteBotWorklogHoverStableDuringStreaming(t *testing.T) {
 				t.Fatalf("expand remote streaming worklog: %v", err)
 			}
 			tt.Frame()
-			if !r.bots.expandedWorklog["rmsg-hover-1"] || !tt.HasText("go test ./...") {
+			if !r.botsUI.expandedWorklog["rmsg-hover-1"] || !tt.HasText("go test ./...") {
 				t.Fatalf("expected remote worklog to expand while streaming, texts=%q", tt.Texts())
 			}
 		})

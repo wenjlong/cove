@@ -443,17 +443,48 @@ func (a *App) localBotHost() botHost {
 	return &localBotHost{app: a}
 }
 
-// activeBotHost returns the active botHost. In T1 this always returns the
-// local host so remote_bots.go continues running untouched; T3 switches this
-// to prefer r.ensureBotsHost() when viewing a remote host.
+// activeBotHost returns the active botHost, preferring the current remote
+// workspace when viewing a remote host.
 func (a *App) activeBotHost() botHost {
+	if r := a.remoteWorkspace(); r != nil {
+		return r.ensureBotsHost()
+	}
 	return a.localBotHost()
 }
 
-// activeBotsState returns the active host's botsUIState. In T1 this always
-// returns the local state; T3 switches this to prefer r.botsUI on remote hosts.
+// activeBotsState returns the active host's isolated botsUIState.
 func (a *App) activeBotsState() *botsUIState {
+	if r := a.remoteWorkspace(); r != nil {
+		r.ensureBotsHost()
+		return r.botsUI
+	}
 	return a.ensureBotsState()
+}
+
+// botsStateForHost returns the isolated botsUIState owned by host.
+func (a *App) botsStateForHost(host botHost) *botsUIState {
+	if rh, ok := host.(*remoteBotHost); ok && rh != nil {
+		return rh.uiState()
+	}
+	return a.ensureBotsState()
+}
+
+func watchBotHost(host botHost) {
+	if host == nil {
+		return
+	}
+	if r := host.rev(); r != nil {
+		r.Get()
+	}
+}
+
+func markBotHost(host botHost) {
+	if host == nil {
+		return
+	}
+	if r := host.rev(); r != nil {
+		bumpSig(r)
+	}
 }
 
 // botHostForURL resolves the botHost matching url ("" for local).

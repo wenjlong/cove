@@ -105,7 +105,7 @@ type remoteWorkspace struct {
 	refreshing, dirty, full bool
 	writeCount              int
 	downloadingFiles        map[string]bool
-	bots                    *remoteBotsState
+	bots                    *remoteBotsCompat
 	botsHost                *remoteBotHost
 	botsUI                  *botsUIState
 }
@@ -225,7 +225,7 @@ func (a *App) ensureRemoteSession(h remote.Host) *remoteWorkspace {
 		r.problem = ""
 		r.ctx, r.cancel = context.WithCancel(a.lifecycleContext())
 		go r.connect(r.ctx, h)
-		go r.connectBots(r.ctx, h)
+		go r.ensureBotsHost().connect(r.ctx, h)
 	}
 	return r
 }
@@ -619,9 +619,8 @@ func (r *remoteWorkspace) applySnapshot(s core.Snapshot) {
 		r.tabs = []string{r.active}
 		bumpSig(r.layout)
 	}
-	if (catalogChanged || firstStart) && r.bots != nil {
-		r.syncRemoteBotCreateProvider()
-		bumpSig(r.bots.rev)
+	if (catalogChanged || firstStart) && r.botsHost != nil {
+		bumpSig(r.botsHost.rev())
 	}
 	valid := func(id string) bool {
 		return id == "" || slices.ContainsFunc(s.Threads, func(th core.Thread) bool { return th.ID == id })

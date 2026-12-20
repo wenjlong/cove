@@ -497,6 +497,7 @@ func TestRemoteBotsApprovalsInAskMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer mgr.WaitBackgroundRuns()
 	auth, err := NewAuthStore("")
 	if err != nil {
 		t.Fatal(err)
@@ -571,6 +572,16 @@ func TestRemoteBotsApprovalsInAskMode(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for external approval resolution")
+	}
+	// Wait for the streamed turn to finish persisting and release its run slot
+	// before t.TempDir() removes guard-bot/.
+	runKey := "chat:" + b.ID + ":" + b.Chats[0].ID
+	finishDeadline := time.Now().Add(3 * time.Second)
+	for srv.bots.registry.HasRun(runKey) {
+		if time.Now().After(finishDeadline) {
+			t.Fatalf("timed out waiting for bot turn %s to finish", runKey)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

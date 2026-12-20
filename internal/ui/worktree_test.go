@@ -244,7 +244,8 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 		thread.IsDemo, thread.Status = false, StatusReady
 		thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
 		thread.Messages, thread.Files = nil, nil
-		app.repoByID(thread.RepoID).Path = root
+		repo := app.repoByID(thread.RepoID)
+		repo.IsDemo, repo.Path = false, root
 		app.ShowDiff = true
 		sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
 		app.Threads = append(app.Threads, sibling)
@@ -271,7 +272,10 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			result := make(chan error, 1)
 			go func() { result <- eng.DeleteThread(t.Context(), thread.ID, true, discardIgnored) }()
 			frameUntil(t, tester, "remote worktree removal", func() bool { return len(result) > 0 })
-			return <-result
+			err := <-result
+			// Drain the workspace.updated UI callback posted before DeleteThread returned.
+			tester.Frame()
+			return err
 		}
 		if err := deleteThread(false); !errors.Is(err, git.ErrWorktreeDirty) {
 			t.Fatalf("wanted a dirty worktree error, got %v", err)

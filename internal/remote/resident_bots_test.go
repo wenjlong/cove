@@ -346,6 +346,11 @@ func TestResidentDesktopCrossProcessBotApprovals(t *testing.T) {
 		},
 	})
 
+	// Wait for the server-side attach transition to finish installing the public
+	// handler so we verify 404 rather than racing the 503 switching window.
+	host.transition.Lock()
+	host.transition.Unlock()
+
 	// Public API must not expose the internal yamux approval bridge endpoint.
 	privReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/internal/bots/resolve-approval", bytes.NewBufferString(`{"item_id":"x","allow":true}`))
 	privReq.Header.Set("Authorization", "Bearer "+token)

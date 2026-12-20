@@ -200,3 +200,17 @@ COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 2. **Test behavior changes with `ui.NewTester`:** Exercise clicks, right-clicks (`tester.RightClick`), tab/pane transitions, and both Light (`ThemeMode = 1`) and Dark (`ThemeMode = 2`) themes.
 3. **Avoid brittle wall-clock waits:** Never sleep in tests; assert directly on state after `ui.Tester` input settles.
 4. **Verify before finishing:** Always run `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -v ./...`, and inspect rendered PNG frames whenever changing layout, spacing, overlays, or typography.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on `wenjlong/cove` (`gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Canonical defaults (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/domain.md`.

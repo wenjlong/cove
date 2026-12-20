@@ -10,6 +10,10 @@ Cove is a workspace for running and reviewing multiple AI coding agents in paral
 A persistent agent persona with its own identity, memories, authorized repositories, and schedules.
 _Avoid_: Assistant, persona
 
+**Bot Host**:
+The local workspace or a connected remote server that owns, stores, and executes a set of Bots.
+_Avoid_: Remote Bot, Bot backend
+
 **Bot Turn**:
 A single execution of a Bot against an underlying coding agent, from first-turn context assembly through approval checks and clean post-turn memory handling.
 _Avoid_: Bot run, bot stream, bot task
@@ -43,3 +47,17 @@ _Avoid_: Chunk, delta
 **Text Anchor**:
 The boundary in assistant prose where an Activity sits, adjusted whenever earlier Content Blocks change.
 _Avoid_: Cursor, byte index
+
+### Workspace
+
+**Workspace Host**:
+The active local desktop session or headless server that owns, persists, and serves repositories, threads, and turns to connected clients.
+_Avoid_: Backend, workspace daemon
+
+**Workspace Engine**:
+The single canonical runtime that owns workspace state, turn execution, queues, approvals, questions, and persistence for a Workspace Host.
+_Avoid_: Desktop runtime, headless engine, workspace adapter
+
+**Demo Fixture**:
+An ephemeral sample repository or thread shown during onboarding or previews that never enters persisted workspace state or remote sync.
+_Avoid_: Mock thread, seed workspace, demo repo

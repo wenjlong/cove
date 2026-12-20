@@ -312,11 +312,11 @@ func (h *localBotHost) loadWorkerDiff(botID, workerID string, onResult func(file
 		h.app.postOnUI(func() { onResult(nil, nil) })
 		return
 	}
-	if _, err := os.Stat(wtPath); err != nil {
-		h.app.postOnUI(func() { onResult(nil, nil) })
-		return
-	}
 	go func() {
+		if _, err := os.Stat(wtPath); err != nil {
+			h.app.postOnUI(func() { onResult(nil, nil) })
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		changes, err := git.StatusAndDiffs(ctx, wtPath, "")

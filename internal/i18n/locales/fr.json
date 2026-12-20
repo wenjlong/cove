@@ -1786,6 +1786,7 @@
   "bots.remote.emptySubtitle": "Les Bots créés ici tournent 24h/24 sur le serveur cove-serve distant avec ses CLI, dépôts et automatisations.",
   "bots.remote.runningOn": "Exécution sur {host}",
   "bots.remote.reconnecting": "Reconnexion à {host}…",
+  "bots.remote.reconnectingError": "Reconnexion à {host}… ({err})",
   "bots.remote.syncError": "Échec de la synchronisation sur {host} : {err}",
   "bots.modal.browseFolder": "Choisir un dossier local...",
   "bots.modal.searchProjects": "Rechercher des projets...",

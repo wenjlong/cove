@@ -243,7 +243,7 @@ func newContractEnv(t *testing.T, isRemote, dark bool, locale string, withSeed b
 	app.hosts.saved = append(app.hosts.saved, host)
 	app.switchHost(host)
 	app.setActivePage("bots")
-	frameUntil(t, tt, "remote bots host loaded", func() bool {
+	frameUntil(t, tt, "remote Bot Host loaded", func() bool {
 		r := app.remoteWorkspace()
 		return r != nil && r.botsHost != nil && r.botsHost.loaded && !r.botsHost.reconnecting
 	})
@@ -312,7 +312,7 @@ func TestBotsHostContractDualAdapterFlow(t *testing.T) {
 			st := a.activeBotsState()
 
 			// 1. Initial snapshot must NOT create an unread storm.
-			if got := a.botsDotTone(); got == "unread" {
+			if got := a.botsDotToneForHost(host); got == "unread" {
 				t.Fatalf("unexpected unread nav dot after initial snapshot")
 			}
 			if len(st.unreadChats) != 0 {
@@ -524,6 +524,291 @@ func TestBotsHostContractDualAdapterFlow(t *testing.T) {
 				t.Fatalf("expected Escape to dismiss permission popover (open=%v id=%q)", st.permPickerOpen, st.permPickerBotID)
 			}
 		})
+	}
+}
+
+func TestBotsHostContractManualNonMCPConnector(t *testing.T) {
+	for _, isRemote := range []bool{false, true} {
+		mode := "local"
+		if isRemote {
+			mode = "remote"
+		}
+		t.Run(mode, func(t *testing.T) {
+			env := newContractEnv(t, isRemote, false, "en", true)
+			defer env.closeFn()
+			a, tt := env.app, env.tester
+			st := a.activeBotsState()
+			st.activeBotID = env.botA.ID
+
+			a.openAddConnectorModal()
+			tt.Frame()
+
+			ghName := a.botConnectorName(bots.ConnectorGitHub)
+			openBtn := a.t("bots.apps.addBtn") + " " + ghName
+			if !isRemote {
+				openBtn = a.t("bots.apps.signInBtn") + " " + ghName
+			}
+			if err := tt.Click(openBtn); err != nil {
+				t.Fatalf("%s: open GitHub connector form (%q): %v", mode, openBtn, err)
+			}
+			tt.Frame()
+
+			// On local hosts GitHub defaults to CLI sign-in; expand manual fields first.
+			if !isRemote {
+				advLabel := a.t("bots.apps.advancedToggleCLI")
+				if err := tt.Click(advLabel); err != nil {
+					t.Fatalf("local: toggle manual connector fields (%q): %v", advLabel, err)
+				}
+				tt.Frame()
+				st.connectorMode.Set(0)
+				tt.Frame()
+			}
+
+			const ghURL = "https://api.githubcopilot.com/mcp/"
+			st.connectorURL.Set(ghURL)
+			st.connectorToken.Set("ghp_contract_token")
+			tt.Frame()
+
+			if err := tt.Click(a.t("bots.apps.connectSave")); err != nil {
+				t.Fatalf("%s: save manual GitHub connector: %v", mode, err)
+			}
+			frameUntil(t, tt, mode+" GitHub connector saved", func() bool {
+				b := env.mgr.BotByID(env.botA.ID)
+				if b == nil {
+					return false
+				}
+				for _, c := range b.Connectors {
+					if c.Kind == bots.ConnectorGitHub && c.Enabled && c.Target == ghURL {
+						return true
+					}
+				}
+				return false
+			})
+		})
+	}
+}
+
+type gatedDiffAdapter struct {
+	botHost
+	mu    sync.Mutex
+	calls []func([]*DiffFile, error)
+}
+
+func (g *gatedDiffAdapter) loadWorkerDiff(_, _ string, onResult func(files []*DiffFile, err error)) {
+	g.mu.Lock()
+	g.calls = append(g.calls, onResult)
+	g.mu.Unlock()
+}
+
+func TestBotsHostContractStaleAsyncDiffDiscardAndWorkerPriority(t *testing.T) {
+	for _, isRemote := range []bool{false, true} {
+		mode := "local"
+		if isRemote {
+			mode = "remote"
+		}
+		t.Run(mode, func(t *testing.T) {
+			env := newContractEnv(t, isRemote, false, "en", true)
+			defer env.closeFn()
+			a := env.app
+			base := a.activeBotHost()
+			st := a.activeBotsState()
+			adapter := &gatedDiffAdapter{botHost: base}
+
+			notifies := 0
+			notify := func() { notifies++ }
+
+			// Request 1 starts for wk1, then Request 2 supersedes it for wk2 while still in flight.
+			requestBotWorkerDiff(adapter, st, env.botA.ID, "wk1", false, notify)
+			requestBotWorkerDiff(adapter, st, env.botA.ID, "wk2", false, notify)
+			if st.diffWorkerID != "wk2" || !st.diffLoading {
+				t.Fatalf("%s: expected in-flight request for wk2, got worker=%q loading=%v", mode, st.diffWorkerID, st.diffLoading)
+			}
+
+			newer := []*DiffFile{newDiffFile("wk2.go", "wk2.go", "M", "a\n", "b\n")}
+			older := []*DiffFile{newDiffFile("wk1.go", "wk1.go", "M", "x\n", "y\n")}
+
+			// Newer response finishes first.
+			adapter.calls[1](newer, nil)
+			if st.diffLoading || len(st.diffFiles) != 1 || st.diffFiles[0].Path != "wk2.go" {
+				t.Fatalf("%s: expected wk2 diff applied, got loading=%v files=%+v", mode, st.diffLoading, st.diffFiles)
+			}
+			// Stale out-of-order response arrives late and must be discarded.
+			adapter.calls[0](older, nil)
+			if len(st.diffFiles) != 1 || st.diffFiles[0].Path != "wk2.go" {
+				t.Fatalf("%s: stale wk1 response overwrote wk2 diff: %+v", mode, st.diffFiles)
+			}
+			if notifies != 1 {
+				t.Fatalf("%s: expected exactly 1 notify (stale discarded), got %d", mode, notifies)
+			}
+		})
+	}
+	// Also verify renderBotInspDiff prioritizes activeWkID over diffWorkerID and
+	// supersedes an in-flight diff load when switching workers.
+	t.Run("inspector-priority-and-supersede", func(t *testing.T) {
+		env := newContractEnv(t, false, false, "en", true)
+		defer env.closeFn()
+		a, tt := env.app, env.tester
+		b := env.mgr.BotByID(env.botA.ID)
+		b.Workers = []bots.BotWorker{
+			{ID: "wk1", RepoName: "acme/alpha", Branch: "feat/one"},
+			{ID: "wk2", RepoName: "acme/alpha", Branch: "feat/two"},
+		}
+		st := a.activeBotsState()
+		st.activeBotID = b.ID
+		st.inspectorOpen = true
+		st.inspectorTab.Set(botInspDiff)
+		st.diffWorkerID = "wk1"
+		st.diffLoading = true
+		st.diffRequestSeq = 5
+		st.activeWkID = "wk2"
+		markBotHost(a.activeBotHost())
+		tt.Frame()
+		if st.diffWorkerID != "wk2" || st.diffRequestSeq <= 5 {
+			t.Fatalf("expected activeWkID wk2 to supersede in-flight wk1 load, got worker=%q seq=%d", st.diffWorkerID, st.diffRequestSeq)
+		}
+	})
+}
+
+func TestBotsHostContractCrossHostCreateBotModal(t *testing.T) {
+	app, tt := newHeadlessApp(false, "en")
+	app.EnabledAgents = map[Provider]bool{ProviderClaude: true}
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}}
+	localMgr, err := bots.NewManager(filepath.Join(t.TempDir(), "local-bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.InitBotsManager(localMgr)
+
+	hostARelease := make(chan struct{})
+	hostAEntered := make(chan struct{}, 1)
+	var hostAGate sync.Once
+	defer hostAGate.Do(func() { close(hostARelease) })
+
+	makeStubServer := func(name string, agentID string, gate chan struct{}, entered chan struct{}) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/bots/snapshot":
+				if entered != nil {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+				}
+				if gate != nil {
+					select {
+					case <-gate:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(remote.BotsSnapshot{
+					HostName: name,
+					Repos:    []string{strings.ToLower(name) + "/repo"},
+					Agents: []core.AgentInfo{{
+						ID:        agentID,
+						Installed: true,
+						Enabled:   true,
+					}},
+				})
+			case "/api/v1/bots/events":
+				w.Header().Set("Content-Type", "text/event-stream")
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	srvA := makeStubServer("HostA", "codex", hostARelease, hostAEntered)
+	defer srvA.Close()
+	srvB := makeStubServer("HostB", "claude", nil, nil)
+	defer srvB.Close()
+	// Close app before httptest servers so active SSE connections disconnect immediately.
+	defer app.Close()
+
+	hostA := remote.Host{URL: srvA.URL, Name: "HostA"}
+	hostB := remote.Host{URL: srvB.URL, Name: "HostB"}
+	app.hosts.saved = []remote.Host{hostA, hostB}
+
+	// Open Create Bot modal while local host is active: defaults to local ("").
+	app.setActivePage("bots")
+	tt.Frame()
+	app.openCreateBotModal()
+	tt.Frame()
+	st := app.activeBotsState()
+	if st.createHostURL != "" {
+		t.Fatalf("expected Create Bot modal to default to active local host, got %q", st.createHostURL)
+	}
+
+	// Switch target host to HostA (slow metadata fetch), then immediately switch to HostB (fast).
+	app.selectCreateBotHost(st, &hostA)
+	select {
+	case <-hostAEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for HostA metadata request")
+	}
+	app.selectCreateBotHost(st, &hostB)
+	frameUntil(t, tt, "HostB metadata loaded", func() bool {
+		return st.createHostURL == hostB.URL && st.createRemoteAgentsLoaded && st.createProv == "claude"
+	})
+
+	// Release slow HostA response: stale response guard must discard it so HostB stays selected.
+	hostAGate.Do(func() { close(hostARelease) })
+	tt.Frame()
+	// Give postOnUI a chance to drain any queued callback deterministically.
+	frameUntil(t, tt, "HostB remains intact after stale HostA response", func() bool {
+		return st.createHostURL == hostB.URL && st.createProv == "claude" && len(st.createRemoteRepos) == 1 && st.createRemoteRepos[0].Name == "hostb/repo"
+	})
+	st.createOpen.Set(false)
+
+	// When HostB is the active host, reopening Create Bot defaults to HostB.
+	app.switchHost(hostB)
+	app.setActivePage("bots")
+	frameUntil(t, tt, "HostB active Bot Host loaded", func() bool {
+		r := app.remoteWorkspace()
+		return r != nil && r.botsHost != nil && r.botsHost.status().loaded
+	})
+	app.openCreateBotModal()
+	tt.Frame()
+	remST := app.activeBotsState()
+	if remST.createHostURL != hostB.URL {
+		t.Fatalf("expected Create Bot modal to default to active remote host %q, got %q", hostB.URL, remST.createHostURL)
+	}
+}
+
+func TestBotsHostContractRemoteMarkdownIsolation(t *testing.T) {
+	env := newContractEnv(t, true, false, "en", true)
+	defer env.closeFn()
+	host := env.app.activeBotHost()
+	if !host.isRemote() {
+		t.Fatal("expected remote Bot Host")
+	}
+	secretFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if wd := host.markdownWorkdir(env.botA); wd != "" {
+		t.Fatalf("remote Bot Host markdownWorkdir must be empty, got %q", wd)
+	}
+	opts := host.markdownOptions(env.app, &Thread{WorktreePath: filepath.Dir(secretFile)})
+	if opts == nil {
+		t.Fatal("expected non-nil markdown options")
+	}
+	if opts.LoadImage != nil || opts.Block != nil || opts.HTML != nil || opts.CodeLink != nil || opts.Resolve != nil || opts.Preview != nil || opts.LinkIcon != nil {
+		t.Fatalf("remote Bot Host markdownOptions leaked local FS/workspace handlers: %+v", opts)
+	}
+	if opts.OnLink != nil {
+		// Ensure relative and file:// links do not trigger local editor/file preview state.
+		beforeFile := env.app.PreviewFile
+		opts.OnLink("secret.txt")
+		opts.OnLink("file://" + secretFile)
+		if env.app.PreviewFile != beforeFile {
+			t.Fatalf("remote markdown OnLink unexpectedly resolved local file: %+v", env.app.PreviewFile)
+		}
 	}
 }
 

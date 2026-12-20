@@ -143,7 +143,7 @@ func StatusPill[T ui.StringValue](bg, fg s.Color, icon *ui.SVG, spinning bool, l
 		} else if icon != nil {
 			ui.Icon(icon).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(12), s.TextColor(fg))
 		}
-		txtAttrs := []s.Attr{s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(fg), s.SingleLine(true)}
+		txtAttrs := []s.Attr{s.FontSize(12), s.FontWeight(WeightMedium), s.FontFeatures(TabularNums), s.TextColor(fg), s.SingleLine(true)}
 		if spinning {
 			txtAttrs = append(txtAttrs, s.Opacity(LivePulseOpacity()))
 		}

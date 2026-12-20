@@ -1271,8 +1271,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	}()
 	wasMonitoring := th.monitoringTasks()
 	if !th.StartedAt.IsZero() {
-		d := time.Since(th.StartedAt).Round(time.Second)
-		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
+		th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
 	}
 
 	if msg.retry != nil {

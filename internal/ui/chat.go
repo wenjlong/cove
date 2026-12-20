@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"cove/internal/agent"
@@ -940,13 +941,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					case StatusWaiting:
 						components.StatusPill(pal.WarningBg, pal.Warning, icons.hand, false, a.t("status.waiting"))
 					case StatusRunning:
-						components.StatusPill(pal.SurfaceMuted, pal.TextMuted, nil, true, func() string {
-							if compact {
-								return a.t("status.running")
-							}
-							a.trackChat(&t.outputRev)
-							return a.tf("status.runningElapsed", map[string]any{"elapsed": t.Elapsed})
-						})
+						a.renderRunningStatusPill(pal, t, compact)
 					default:
 						components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
 					}
@@ -1028,6 +1023,69 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 				}
 			})
 		})
+}
+
+func formatRunningElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d / time.Second)
+	return fmt.Sprintf("%dm %02ds", sec/60, sec%60)
+}
+
+func (a *App) renderRunningStatusPill(pal components.Palette, t *Thread, compact bool) {
+	if compact {
+		components.StatusPill(pal.SurfaceMuted, pal.TextMuted, nil, true, a.t("status.running"))
+		return
+	}
+	c := ui.Current()
+	elapsedSig := ui.NewSignal("")
+	ui.Watch(func() time.Time {
+		a.trackChat(&t.turnRev)
+		return t.StartedAt
+	}, func(startedAt, _ time.Time) {
+		if startedAt.IsZero() {
+			elapsedSig.Set("")
+			return
+		}
+		// Anchor wall-clock StartedAt to the UI clock so live ticks stay accurate
+		// across tab switches and resumed background runs while advancing
+		// deterministically under ui.Tester.Advance without wall-clock sleeps.
+		baseElapsed := max(0, time.Since(startedAt))
+		anchorUI := c.Now()
+		var cancel func()
+		stopped := false
+		var tick func()
+		tick = func() {
+			if stopped || t.Status != StatusRunning {
+				return
+			}
+			elapsed := baseElapsed + max(0, c.Now().Sub(anchorUI))
+			elapsedSig.Set(formatRunningElapsed(elapsed))
+			// Align each tick to the next whole-second boundary to avoid drift.
+			delay := time.Second - (elapsed % time.Second)
+			if delay <= 0 {
+				delay = time.Second
+			}
+			cancel = c.After(delay, tick)
+		}
+		tick()
+		ui.OnCleanup(func() {
+			stopped = true
+			if cancel != nil {
+				cancel()
+				cancel = nil
+			}
+		})
+	})
+
+	components.StatusPill(pal.SurfaceMuted, pal.TextMuted, nil, true, func() string {
+		if live := elapsedSig.Get(); live != "" {
+			return a.tf("status.runningElapsed", map[string]any{"elapsed": live})
+		}
+		a.trackChat(&t.outputRev)
+		return a.tf("status.runningElapsed", map[string]any{"elapsed": t.Elapsed})
+	})
 }
 
 func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {

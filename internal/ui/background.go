@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -80,6 +81,9 @@ func (a *App) ResumeBackgroundRuns() {
 				continue
 			}
 			th.StartedAt = msg.backgroundRun.StartedAt
+			if !th.StartedAt.IsZero() {
+				th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
+			}
 			run := a.attachBackgroundRun(th, msg)
 			_ = json.Unmarshal(msg.backgroundRun.Request, &run.request)
 			run.started.Store(true)

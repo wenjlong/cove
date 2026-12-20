@@ -2232,3 +2232,87 @@ func TestHideHookOutputSettingSwitchPersists(t *testing.T) {
 		t.Fatalf("expected HideHookOutput cleared after re-enabling, got %+v err=%v", saved, err)
 	}
 }
+
+func TestRunningStatusPillElapsedTicksLive(t *testing.T) {
+	for _, themeMode := range []int{1, 2} {
+		name := "light"
+		if themeMode == 2 {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, tester := newHeadlessApp(false, "en")
+			defer a.Close()
+			a.ThemeMode = themeMode
+			a.ShowDiff = false
+
+			th := a.activeThread()
+			th.IsDemo = false
+			th.Status = StatusRunning
+			// Leave th.Elapsed intentionally stale to prove the pill computes live
+			// elapsed time from StartedAt rather than waiting for an agent event.
+			th.Elapsed = ""
+			th.StartedAt = time.Now().Add(-12*time.Minute - 9*time.Second)
+			a.Sync()
+			tester.Frame()
+
+			if !tester.HasText("Running · 12m 09s") {
+				t.Fatalf("expected initial live elapsed pill 'Running · 12m 09s', texts=%q", tester.Texts())
+			}
+
+			// Advance virtual UI clock without emitting any agent events.
+			tester.Advance(time.Second)
+			if !tester.HasText("Running · 12m 10s") {
+				t.Fatalf("expected elapsed pill to tick to 'Running · 12m 10s', texts=%q", tester.Texts())
+			}
+
+			tester.Advance(2 * time.Second)
+			if !tester.HasText("Running · 12m 12s") {
+				t.Fatalf("expected elapsed pill to tick to 'Running · 12m 12s', texts=%q", tester.Texts())
+			}
+
+			// Starting a fresh turn while staying StatusRunning resets and resumes ticking.
+			th.StartedAt = time.Now()
+			th.Elapsed = "0m 00s"
+			a.syncThreadTurn(th)
+			tester.Frame()
+			if !tester.HasText("Running · 0m 00s") {
+				t.Fatalf("expected restarted turn to reset pill to 'Running · 0m 00s', texts=%q", tester.Texts())
+			}
+			tester.Advance(time.Second)
+			if !tester.HasText("Running · 0m 01s") {
+				t.Fatalf("expected restarted turn pill to tick to 'Running · 0m 01s', texts=%q", tester.Texts())
+			}
+
+			// Compact mode omits the elapsed counter cleanly.
+			a.ShowDiff = true
+			a.Sync()
+			tester.Frame()
+			if tester.HasText("Running ·") {
+				t.Fatalf("expected compact status pill to omit elapsed counter, texts=%q", tester.Texts())
+			}
+			a.ShowDiff = false
+			a.Sync()
+			tester.Frame()
+
+			// Finishing the turn stops ticking and switches back to Ready.
+			th.Status = StatusReady
+			a.syncThreadTurn(th)
+			tester.Frame()
+			tester.Advance(2 * time.Second)
+			if tester.HasText("Running ·") || !tester.HasText("Ready") {
+				t.Fatalf("expected finished turn to show Ready without running pill, texts=%q", tester.Texts())
+			}
+
+			// Static demo threads without StartedAt keep their fixed Elapsed label.
+			th.Status = StatusRunning
+			th.StartedAt = time.Time{}
+			th.Elapsed = "1m 54s"
+			a.syncThreadTurn(th)
+			tester.Frame()
+			tester.Advance(2 * time.Second)
+			if !tester.HasText("Running · 1m 54s") {
+				t.Fatalf("expected static Elapsed fallback 'Running · 1m 54s' without StartedAt, texts=%q", tester.Texts())
+			}
+		})
+	}
+}

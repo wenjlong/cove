@@ -219,6 +219,7 @@
   "chat.workedFor": "{duration} 동안 작업함",
   "chat.reasoning": "추론",
   "chat.stop": "중지",
+  "chat.stopping": "중지 중…",
   "chat.thoughtFor": "{duration} 동안 생각함",
   "chat.usedTools": "도구 {count}개 사용",
   "chat.usedToolOne": "도구 1개 사용",

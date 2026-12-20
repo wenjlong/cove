@@ -297,23 +297,27 @@ func startCodexAppServerWithArgs(
 	var cancelOnce sync.Once
 	cancelAll := func() {
 		cancelOnce.Do(func() {
+			cancelCtx()
 			stateMu.Lock()
 			tid := threadID
 			turnID := activeTurnID
 			stateMu.Unlock()
-			if tid != "" && turnID != "" {
-				_ = writeJSON(map[string]any{
-					"jsonrpc": "2.0",
-					"method":  "turn/interrupt",
-					"params": map[string]any{
-						"threadId": tid,
-						"turnId":   turnID,
-					},
-				})
-			}
-			closeStdin()
-			cancelCtx()
-			_ = cmd.kill()
+			// Run stdin interrupt and kill off the caller goroutine so Cancel()
+			// never blocks the UI thread if the child's stdin pipe is full.
+			go func() {
+				if tid != "" && turnID != "" {
+					_ = writeJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "turn/interrupt",
+						"params": map[string]any{
+							"threadId": tid,
+							"turnId":   turnID,
+						},
+					})
+				}
+				_ = cmd.kill()
+				closeStdin()
+			}()
 		})
 	}
 
@@ -1467,6 +1471,11 @@ func startCodexAppServerWithArgs(
 			}
 		}()
 
+		if runCtx.Err() != nil {
+			// Kill before closeStdin() to unblock any stalled writeJSON and skip
+			// the 2s graceful post-turn shutdown window on explicit stop.
+			_ = cmd.kill()
+		}
 		closeStdin()
 		waitDone := make(chan error, 1)
 		go func() {

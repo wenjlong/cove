@@ -30,16 +30,18 @@ type backgroundRuntime struct {
 }
 
 type backgroundRun struct {
-	id       string
-	ctx      context.Context
-	done     chan struct{}
-	ready    chan struct{}
-	stop     atomic.Bool
-	started  atomic.Bool
-	restart  *QueuedMessage
-	steering map[string]QueuedMessage
-	actions  map[string]bool
-	request  agent.RunRequest
+	id          string
+	ctx         context.Context
+	startCtx    context.Context
+	cancelStart context.CancelFunc
+	done        chan struct{}
+	ready       chan struct{}
+	stop        atomic.Bool
+	started     atomic.Bool
+	restart     *QueuedMessage
+	steering    map[string]QueuedMessage
+	actions     map[string]bool
+	request     agent.RunRequest
 }
 
 // EnableBackgroundRuns connects eligible desktop chat turns to the local serve process.
@@ -95,8 +97,10 @@ func (a *App) ResumeBackgroundRuns() {
 }
 
 func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {
+	startCtx, cancelStart := context.WithCancel(a.background.ctx)
 	run := &backgroundRun{
 		id: msg.backgroundRun.ID, ctx: a.background.ctx,
+		startCtx: startCtx, cancelStart: cancelStart,
 		done: make(chan struct{}), ready: make(chan struct{}),
 		steering: make(map[string]QueuedMessage), actions: make(map[string]bool),
 	}
@@ -109,6 +113,9 @@ func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {
 	th.RunHandle = agent.NewRunHandle(func() {
 		if run.stop.Swap(true) {
 			return
+		}
+		if run.cancelStart != nil {
+			run.cancelStart()
 		}
 		go func() {
 			<-run.ready
@@ -146,13 +153,15 @@ func (a *App) launchBackgroundRun(th *Thread, msg *Message, req agent.RunRequest
 		if terminalDone != nil {
 			select {
 			case <-terminalDone:
-			case <-run.ctx.Done():
+			case <-run.startCtx.Done():
 			}
 		}
 		err := errors.Join(marshalErr, <-saved)
 		var baseline turnDiffBaseline
 		if err == nil && !run.stop.Load() && run.ctx.Err() == nil {
-			baseline = capture(run.ctx)
+			// Use run.startCtx so clicking Stop during diff snapshot capture
+			// aborts git immediately instead of delaying run.ready.
+			baseline = capture(run.startCtx)
 			if !run.stop.Load() && run.ctx.Err() == nil {
 				wireBaseline := remote.DesktopDiffBaseline(baseline)
 				err = a.background.client.Start(run.ctx, run.id, remote.DesktopRunRequest{
@@ -161,6 +170,7 @@ func (a *App) launchBackgroundRun(th *Thread, msg *Message, req agent.RunRequest
 				run.started.Store(err == nil || errors.Is(err, remote.ErrDesktopStartUnknown))
 			}
 		}
+		run.cancelStart()
 		close(run.ready)
 		if !run.started.Load() && run.stop.Load() {
 			a.runOnUI(func() {
@@ -179,6 +189,9 @@ func (a *App) launchBackgroundRun(th *Thread, msg *Message, req agent.RunRequest
 
 func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, baseline turnDiffBaseline, replay bool, startErr error) {
 	defer close(run.done)
+	if run.cancelStart != nil {
+		defer run.cancelStart()
+	}
 	emit := func(ev remote.DesktopEvent) {
 		a.postOnUI(func() {
 			if th.background != run || run.ctx.Err() != nil || a.threadByID(th.ID) != th {

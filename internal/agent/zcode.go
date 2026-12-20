@@ -181,19 +181,23 @@ func startZCodeAppServerWithArgs(
 	var cancelOnce sync.Once
 	cancelAll := func() {
 		cancelOnce.Do(func() {
+			cancelCtx()
 			sessionMu.Lock()
 			sid := sessionID
 			sessionMu.Unlock()
-			if sid != "" {
-				// `session/stop` is ZCode's out-of-band interrupt that bypasses its FIFO request queue.
-				_ = writeJSON(map[string]any{
-					"method": "session/stop",
-					"params": map[string]any{"sessionId": sid},
-				})
-			}
-			closeStdin()
-			cancelCtx()
-			_ = cmd.kill()
+			// Run stdin stop and kill off the caller goroutine so Cancel()
+			// never blocks the UI thread if the child's stdin pipe is full.
+			go func() {
+				if sid != "" {
+					// `session/stop` is ZCode's out-of-band interrupt that bypasses its FIFO request queue.
+					_ = writeJSON(map[string]any{
+						"method": "session/stop",
+						"params": map[string]any{"sessionId": sid},
+					})
+				}
+				_ = cmd.kill()
+				closeStdin()
+			}()
 		})
 	}
 
@@ -1165,6 +1169,9 @@ func startZCodeAppServerWithArgs(
 		}
 
 		// Terminate the persistent app-server cleanly once this turn finishes.
+		if runCtx.Err() != nil {
+			_ = cmd.kill()
+		}
 		closeStdin()
 		waitDone := make(chan error, 1)
 		go func() {

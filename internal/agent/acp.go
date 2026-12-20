@@ -435,19 +435,23 @@ func startACP(
 	var cancelOnce sync.Once
 	cancelAll := func() {
 		cancelOnce.Do(func() {
+			cancelCtx()
 			sessionMu.Lock()
 			sid := sessionID
 			sessionMu.Unlock()
-			if sid != "" {
-				_ = writeJSON(map[string]any{
-					"jsonrpc": "2.0",
-					"method":  "session/cancel",
-					"params":  map[string]any{"sessionId": sid},
-				})
-			}
-			closeStdin()
-			cancelCtx()
-			_ = cmd.kill()
+			// Run stdin cancel and kill off the caller goroutine so Cancel()
+			// never blocks the UI thread if the child's stdin pipe is full.
+			go func() {
+				if sid != "" {
+					_ = writeJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/cancel",
+						"params":  map[string]any{"sessionId": sid},
+					})
+				}
+				_ = cmd.kill()
+				closeStdin()
+			}()
 		})
 	}
 
@@ -1227,6 +1231,9 @@ func startACP(
 
 		// Signal clean EOF to the ACP server so it shuts down promptly after the
 		// turn, and force-kill its process group if it lingers beyond 2 seconds.
+		if runCtx.Err() != nil {
+			_ = cmd.kill()
+		}
 		closeStdin()
 		waitDone := make(chan error, 1)
 		go func() {

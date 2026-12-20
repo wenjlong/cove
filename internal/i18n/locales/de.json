@@ -219,6 +219,7 @@
   "chat.workedFor": "{duration} gearbeitet",
   "chat.reasoning": "Überlegung",
   "chat.stop": "Stoppen",
+  "chat.stopping": "Wird gestoppt…",
   "chat.thoughtFor": "{duration} nachgedacht",
   "chat.usedTools": "{count} Werkzeuge verwendet",
   "chat.usedToolOne": "1 Werkzeug verwendet",

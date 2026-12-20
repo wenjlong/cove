@@ -219,6 +219,7 @@
   "chat.workedFor": "Trabajó durante {duration}",
   "chat.reasoning": "Razonamiento",
   "chat.stop": "Detener",
+  "chat.stopping": "Deteniendo…",
   "chat.thoughtFor": "Pensó durante {duration}",
   "chat.usedTools": "Usó {count} herramientas",
   "chat.usedToolOne": "Usó 1 herramienta",

@@ -940,6 +940,11 @@ func runFixtureACPServer() {
 				}
 				os.Exit(0)
 			}
+			if scenario == "hang_ignore_eof" {
+				// Simulate a real ACP CLI that does not exit on stdin EOF while busy.
+				time.Sleep(10 * time.Second)
+				os.Exit(0)
+			}
 
 			var chosenOption string
 			for sc.Scan() {
@@ -1336,6 +1341,55 @@ func TestAntigravityACPResumeAndCancel(t *testing.T) {
 	defer mu.Unlock()
 	if resumedID != "existing-sess-9" {
 		t.Fatalf("expected resumed session id existing-sess-9, got %q", resumedID)
+	}
+}
+
+func TestACPPoolCancelDoesNotWaitForGracefulEOF(t *testing.T) {
+	wt := t.TempDir()
+	approvalCh := make(chan Event, 1)
+	var (
+		mu       sync.Mutex
+		doneEv   Event
+		haveDone bool
+	)
+	h := startPooledMockACP(t, "hang_ignore_eof", RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: wt,
+		Prompt:       "synthetic prompt",
+		Mode:         ModeAgyAuto,
+	}, func(ev Event) {
+		if ev.Kind == EventApproval {
+			approvalCh <- ev
+		}
+		if ev.Kind == EventDone {
+			mu.Lock()
+			doneEv = ev
+			haveDone = true
+			mu.Unlock()
+		}
+	})
+
+	select {
+	case <-approvalCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for EventApproval before cancel")
+	}
+
+	started := time.Now()
+	h.Cancel()
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Fatalf("Cancel blocked caller for %v", elapsed)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(600 * time.Millisecond):
+		t.Fatalf("pooled ACP run took >600ms to finish after Cancel (elapsed=%v)", time.Since(started))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !haveDone || doneEv.Outcome != TurnCancelled {
+		t.Fatalf("expected TurnCancelled done event, got haveDone=%v event=%+v", haveDone, doneEv)
 	}
 }
 

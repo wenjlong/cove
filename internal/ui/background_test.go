@@ -408,3 +408,143 @@ func TestPreventSleepSetting(t *testing.T) {
 		}
 	}
 }
+
+type slowCancelBackgroundClient struct {
+	cancelStarted chan struct{}
+	releaseDone   chan struct{}
+	actionErr     error
+	saved         chan struct{}
+}
+
+func (c *slowCancelBackgroundClient) Start(context.Context, string, remote.DesktopRunRequest) error {
+	return nil
+}
+
+func (c *slowCancelBackgroundClient) Watch(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+	select {
+	case <-c.releaseDone:
+		emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}})
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *slowCancelBackgroundClient) Action(_ context.Context, _ string, action remote.DesktopAction) error {
+	if action.Cancel {
+		select {
+		case c.cancelStarted <- struct{}{}:
+		default:
+		}
+		return c.actionErr
+	}
+	return nil
+}
+
+func (c *slowCancelBackgroundClient) Acknowledge(string) {
+	if c.saved != nil {
+		select {
+		case c.saved <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *slowCancelBackgroundClient) CloseThread(string) {}
+
+func TestStopBackgroundRunGivesImmediateFeedbackAndCancelsCapture(t *testing.T) {
+	t.Run("cancels pre-launch capture immediately", func(t *testing.T) {
+		app, tester := newHeadlessApp(false, "en")
+		app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+		client := &slowCancelBackgroundClient{
+			cancelStarted: make(chan struct{}, 1),
+			releaseDone:   make(chan struct{}),
+		}
+		app.EnableBackgroundRuns(client)
+		defer app.Close()
+
+		th := app.activeThread()
+		th.IsDemo = false
+		msg := &Message{ID: "mock-reply"}
+		th.Messages = []*Message{{ID: "mock-prompt", IsUser: true, Text: "Synthetic prompt"}, msg}
+
+		captureEntered := make(chan struct{})
+		captureCancelled := make(chan struct{})
+		app.launchBackgroundRun(th, msg, agent.RunRequest{ThreadID: th.ID, Prompt: "Synthetic prompt"}, nil, func(ctx context.Context) turnDiffBaseline {
+			close(captureEntered)
+			<-ctx.Done()
+			close(captureCancelled)
+			return turnDiffBaseline{}
+		})
+		app.Sync()
+		tester.Frame()
+
+		select {
+		case <-captureEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for capture to start")
+		}
+
+		if err := tester.Click(app.t("chat.stop")); err != nil {
+			t.Fatalf("click stop: %v", err)
+		}
+		select {
+		case <-captureCancelled:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("clicking stop did not cancel pre-launch capture promptly")
+		}
+		frameUntil(t, tester, "background run settles after pre-launch stop", func() bool {
+			return th.background == nil && th.RunHandle == nil && th.Status == StatusReady
+		})
+	})
+
+	t.Run("shows stopping immediately without full workspace rebuild", func(t *testing.T) {
+		for _, dark := range []bool{false, true} {
+			app, tester := newHeadlessApp(dark, "en")
+			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			client := &slowCancelBackgroundClient{
+				cancelStarted: make(chan struct{}, 1),
+				releaseDone:   make(chan struct{}),
+				saved:         make(chan struct{}, 1),
+			}
+			app.EnableBackgroundRuns(client)
+			defer app.Close()
+
+			th := app.activeThread()
+			th.IsDemo = false
+			msg := &Message{ID: "mock-reply", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
+			th.Messages = []*Message{{ID: "mock-prompt", IsUser: true, Text: "Synthetic prompt"}, msg}
+			run := app.attachBackgroundRun(th, msg)
+			run.started.Store(true)
+			close(run.ready)
+			go app.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, false, nil)
+			app.Sync()
+			tester.Frame()
+
+			chatRevBefore := app.sig.chatRev.Peek()
+			diffRevBefore := app.sig.diffRev.Peek()
+
+			if err := tester.Click(app.t("chat.stop")); err != nil {
+				t.Fatalf("click stop: %v", err)
+			}
+			if !tester.HasText(app.t("chat.stopping")) {
+				t.Fatalf("expected immediate %q feedback after clicking stop", app.t("chat.stopping"))
+			}
+			if app.sig.chatRev.Peek() != chatRevBefore || app.sig.diffRev.Peek() != diffRevBefore {
+				t.Fatalf("clicking stop triggered unnecessary global rebuild: chatRev %d->%d diffRev %d->%d",
+					chatRevBefore, app.sig.chatRev.Peek(), diffRevBefore, app.sig.diffRev.Peek())
+			}
+
+			select {
+			case <-client.cancelStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("cancel action was not sent to background service")
+			}
+
+			close(client.releaseDone)
+			frameUntil(t, tester, "background run completes after cancel", func() bool {
+				return th.background == nil && th.RunHandle == nil && th.Status == StatusReady
+			})
+		}
+	})
+}

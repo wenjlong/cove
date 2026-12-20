@@ -219,6 +219,7 @@
   "chat.workedFor": "處理了 {duration}",
   "chat.reasoning": "推論",
   "chat.stop": "停止",
+  "chat.stopping": "正在停止…",
   "chat.thoughtFor": "已思考 {duration}",
   "chat.usedTools": "使用了 {count} 個工具",
   "chat.usedToolOne": "使用了 1 個工具",

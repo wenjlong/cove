@@ -147,16 +147,20 @@ func startClaudeStreamWithArgs(
 	cancelAll := func() {
 		cancelOnce.Do(func() {
 			turnActive.Store(false)
-			_ = writeJSON(map[string]any{
-				"type":       "control_request",
-				"request_id": "cove-interrupt",
-				"request": map[string]any{
-					"subtype": "interrupt",
-				},
-			})
-			closeStdin()
 			cancelCtx()
-			_ = cmd.kill()
+			// Run stdin interrupt and kill off the caller goroutine so Cancel()
+			// never blocks the UI thread if the child's stdin pipe is full.
+			go func() {
+				_ = writeJSON(map[string]any{
+					"type":       "control_request",
+					"request_id": "cove-interrupt",
+					"request": map[string]any{
+						"subtype": "interrupt",
+					},
+				})
+				_ = cmd.kill()
+				closeStdin()
+			}()
 		})
 	}
 
@@ -471,6 +475,7 @@ func startClaudeStreamWithArgs(
 		case waitErr = <-closeStdinAfter:
 		case <-runCtx.Done():
 			_ = cmd.kill()
+			closeStdin()
 			waitErr = <-closeStdinAfter
 		}
 

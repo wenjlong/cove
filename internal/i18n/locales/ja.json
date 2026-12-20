@@ -219,6 +219,7 @@
   "chat.workedFor": "{duration} 作業しました",
   "chat.reasoning": "推論",
   "chat.stop": "停止",
+  "chat.stopping": "停止中…",
   "chat.thoughtFor": "{duration} 思考しました",
   "chat.usedTools": "{count} 個のツールを使用",
   "chat.usedToolOne": "1 個のツールを使用",

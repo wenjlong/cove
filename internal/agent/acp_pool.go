@@ -427,18 +427,35 @@ func (w *acpPersistentWorker) stopIdleTimer() {
 	}
 }
 
+func (w *acpPersistentWorker) closeStdin() {
+	w.stdinMu.Lock()
+	if !w.stdinClosed {
+		w.stdinClosed = true
+		_ = w.stdin.Close()
+	}
+	w.stdinMu.Unlock()
+}
+
+// kill terminates the process group immediately without waiting for close()'s
+// graceful EOF window. Calling cmd.kill() before closeStdin() ensures an
+// in-flight writeJSON blocked on a full stdin pipe unblocks with EPIPE first.
+func (w *acpPersistentWorker) kill() {
+	if w == nil {
+		return
+	}
+	w.stopIdleTimer()
+	_ = w.cmd.kill()
+	w.closeStdin()
+	w.exited.Store(true)
+}
+
 func (w *acpPersistentWorker) close() {
 	if w == nil {
 		return
 	}
 	w.closeOnce.Do(func() {
 		w.stopIdleTimer()
-		w.stdinMu.Lock()
-		if !w.stdinClosed {
-			w.stdinClosed = true
-			_ = w.stdin.Close()
-		}
-		w.stdinMu.Unlock()
+		w.closeStdin()
 		select {
 		case <-w.stdoutEOF:
 		case <-time.After(1500 * time.Millisecond):
@@ -528,16 +545,18 @@ func startACPWithPool(
 			if checkedIn.Load() {
 				return
 			}
-			if session := worker.session.Load(); session != nil {
-				_ = worker.writeJSON(map[string]any{
-					"jsonrpc": "2.0",
-					"method":  "session/cancel",
-					"params":  map[string]any{"sessionId": session.SessionID},
-				})
-			}
-			// Close the worker off the caller goroutine so clicking Stop on the
-			// UI thread never blocks waiting up to 1.5s for stdout EOF.
-			go worker.close()
+			// Send best-effort session/cancel and terminate off the caller
+			// goroutine so Cancel() never blocks the UI thread on stdin I/O.
+			go func() {
+				if session := worker.session.Load(); session != nil {
+					_ = worker.writeJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/cancel",
+						"params":  map[string]any{"sessionId": session.SessionID},
+					})
+				}
+				worker.kill()
+			}()
 		})
 	}
 
@@ -967,6 +986,11 @@ func startACPWithPool(
 		if pooled && runCtx.Err() == nil && turnErr == nil && doneEvent.Outcome == "" && worker.alive() && stopWatch() {
 			checkedIn.Store(true)
 			pool.checkin(req.ThreadID, worker)
+		} else if runCtx.Err() != nil {
+			stopWatch()
+			// Explicit stop must not block handle.Done() on close()'s 1.5s
+			// graceful EOF wait, which stalls background-run cancellation in UI.
+			worker.kill()
 		} else {
 			stopWatch()
 			worker.close()

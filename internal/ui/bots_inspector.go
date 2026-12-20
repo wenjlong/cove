@@ -1043,13 +1043,25 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 		return
 	}
 	w := b.Workers[0]
-	for _, wk := range b.Workers {
-		if wk.ID == st.activeWkID || wk.ID == st.diffWorkerID {
-			w = wk
-			break
+	foundW := false
+	if st.activeWkID != "" {
+		for _, wk := range b.Workers {
+			if wk.ID == st.activeWkID {
+				w = wk
+				foundW = true
+				break
+			}
 		}
 	}
-	if st.diffWorkerID != w.ID && !st.diffLoading {
+	if !foundW && st.diffWorkerID != "" {
+		for _, wk := range b.Workers {
+			if wk.ID == st.diffWorkerID {
+				w = wk
+				break
+			}
+		}
+	}
+	if st.diffWorkerID != w.ID {
 		requestBotWorkerDiff(host, st, b.ID, w.ID, false, func() { markBotHost(host) })
 	}
 

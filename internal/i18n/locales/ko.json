@@ -1786,6 +1786,7 @@
   "bots.remote.emptySubtitle": "여기서 만든 Bot은 원격 cove-serve에서 상시 실행되며 해당 머신의 CLI, Git 저장소 및 스케줄을 사용합니다.",
   "bots.remote.runningOn": "{host}에서 실행 중",
   "bots.remote.reconnecting": "{host}에 다시 연결하는 중…",
+  "bots.remote.reconnectingError": "{host}에 다시 연결하는 중… ({err})",
   "bots.remote.syncError": "{host} 동기화 실패: {err}",
   "bots.modal.browseFolder": "로컬 폴더 선택...",
   "bots.modal.searchProjects": "프로젝트 검색...",

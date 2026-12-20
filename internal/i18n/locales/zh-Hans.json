@@ -1786,6 +1786,7 @@
   "bots.remote.emptySubtitle": "在这里创建的 Bot 会 24 小时常驻在远端 cove-serve 主机上运行，直接使用远端本机 CLI、Git 仓库和定时调度。",
   "bots.remote.runningOn": "运行于 {host}",
   "bots.remote.reconnecting": "正在重新连接 {host}…",
+  "bots.remote.reconnectingError": "正在重新连接 {host}…（{err}）",
   "bots.remote.syncError": "与 {host} 同步失败：{err}",
   "bots.modal.browseFolder": "选择本地文件夹...",
   "bots.modal.searchProjects": "搜索项目...",

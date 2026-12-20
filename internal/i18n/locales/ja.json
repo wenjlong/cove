@@ -1786,6 +1786,7 @@
   "bots.remote.emptySubtitle": "ここで作成した Bot はリモート cove-serve 上で常駐し、そのマシンの CLI・Git・スケジュールで動作します。",
   "bots.remote.runningOn": "{host} で実行中",
   "bots.remote.reconnecting": "{host} に再接続しています…",
+  "bots.remote.reconnectingError": "{host} に再接続しています…（{err}）",
   "bots.remote.syncError": "{host} との同期に失敗しました: {err}",
   "bots.modal.browseFolder": "ローカルフォルダを選択...",
   "bots.modal.searchProjects": "プロジェクトを検索...",

@@ -851,26 +851,38 @@ func (a *App) renderBotsPage(pal components.Palette) {
 				s.Background(pal.Background), s.Radius(14, 0, 0, 0),
 				s.BorderWidth(1, 1, 0, 1), s.BorderColor(pal.BorderSubtle),
 			).Children(func() {
-				// Page title + New menu trigger
-				ui.Row().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+				// Page title + New menu trigger (remote badge sits cleanly on its own sub-row so "Bots" is never crushed in the 260px sidebar).
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 16), s.Gap(6), s.NoShrink(true)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 						ui.Text(a.t("bots.title")).Style(
 							s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
-							s.TextColor(pal.Text), s.SingleLine(true),
+							s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 						)
-						if host.isRemote() {
-							components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("bots.remote.hostBadge", map[string]any{"host": host.hostLabel()}))
-						}
+						var newBtn ui.Element
+						newBtn = components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("bots-new-menu-btn").OnClick(func() {
+							if b := newBtn.Bounds(); b.W > 0 {
+								st.newMenuAnchor = b
+							}
+							st.ctxMenuKind = ""
+							st.newMenuOpen = !st.newMenuOpen
+							markBotHost(host)
+						})
 					})
-					var newBtn ui.Element
-					newBtn = components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("bots-new-menu-btn").OnClick(func() {
-						if b := newBtn.Bounds(); b.W > 0 {
-							st.newMenuAnchor = b
-						}
-						st.ctxMenuKind = ""
-						st.newMenuOpen = !st.newMenuOpen
-						markBotHost(host)
-					})
+					if host.isRemote() {
+						ui.Row().Key("bots-remote-host-badge-row").Style(s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+							ui.Box().Style(
+								s.Padding(2, 7),
+								s.Radius(components.RadiusPill),
+								s.Background(pal.SurfaceMuted),
+								s.MinWidth(0),
+							).Children(func() {
+								ui.Text(a.tf("bots.remote.hostBadge", map[string]any{"host": host.hostLabel()})).Style(
+									s.FontSize(11), s.FontWeight(components.WeightMedium), s.FontFeatures(components.TabularNums),
+									s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0),
+								)
+							})
+						})
+					}
 				})
 
 				// Search + Filter segmented bar
@@ -998,7 +1010,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 				}
 				msg := a.tf("bots.remote.syncError", map[string]any{"host": host.hostLabel(), "err": status.errText})
 				if status.reconnecting {
-					msg = a.tf("bots.remote.reconnecting", map[string]any{"host": host.hostLabel()}) + " · " + status.errText
+					msg = a.tf("bots.remote.reconnectingError", map[string]any{"host": host.hostLabel(), "err": status.errText})
 				}
 				ui.Row().Key("bots-remote-error-banner").Style(
 					s.Width(s.Fill), s.Padding(7, 16), s.Background(pal.WarningBg),

@@ -13,6 +13,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 func (a *App) botRunKey(kind botViewKind, id string) string {
@@ -45,6 +46,10 @@ func (a *App) runBotStream(
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 	st := a.ensureBotsState()
+	mgr := a.ensureBotsManager()
+	// Snapshot locale on the UI thread; reading uiCtx.Locale() from the stream
+	// goroutine races MyGo's single-threaded reactive runtime.
+	locale := a.lang()
 	gen := st.runs.RegisterRun(runKey, cancel)
 	questions := &botQuestions{}
 	a.markBots()
@@ -98,7 +103,7 @@ func (a *App) runBotStream(
 
 		bots.RunInteractiveTurn(ctx, bots.InteractiveTurnConfig{
 			Runner:            a.Runner,
-			Manager:           a.ensureBotsManager(),
+			Manager:           mgr,
 			RunKey:            runKey,
 			BotID:             botID,
 			ChatID:            chatID,
@@ -169,14 +174,14 @@ func (a *App) runBotStream(
 			},
 			Text: bots.TurnTextResolver{
 				FormatStatus: func(key string, args map[string]any) string {
-					return a.tf(key, args)
+					return i18n.Tf(locale, key, args)
 				},
-				Stopped:     func() string { return a.t("bots.runStopped") },
-				EmptyOutput: func() string { return a.t("bots.runEmptyOutput") },
+				Stopped:     func() string { return i18n.T(locale, "bots.runStopped") },
+				EmptyOutput: func() string { return i18n.T(locale, "bots.runEmptyOutput") },
 				StartFailed: func(provider agent.Provider, err error) string {
-					return a.tf("bots.runStartFailed", map[string]any{"provider": string(provider), "err": err.Error()})
+					return i18n.Tf(locale, "bots.runStartFailed", map[string]any{"provider": string(provider), "err": err.Error()})
 				},
-				GoalTUIOnly: func() string { return a.t("goal.tuiOnly") },
+				GoalTUIOnly: func() string { return i18n.T(locale, "goal.tuiOnly") },
 			},
 		})
 	}()
@@ -487,10 +492,13 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 // heartbeats, and Inbound connector events when running in the desktop app.
 func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 	return func(ctx context.Context, b *bots.Bot, prompt, workDir string) (string, error) {
+		// Unattended runs execute off the UI thread; use currentLocaleTag rather
+		// than lang()/uiCtx.Locale() to avoid touching MyGo's reactive graph.
+		locale := a.currentLocaleTag()
 		return bots.NewUnattendedExecutor(bots.UnattendedExecutorConfig{
 			Runner:  a.Runner,
 			Manager: a.ensureBotsManager(),
-			Locale:  a.lang(),
+			Locale:  locale,
 			DefaultModel: func(prov agent.Provider) string {
 				if a.DefaultModels != nil {
 					return a.DefaultModels[Provider(prov)]
@@ -503,7 +511,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 				}
 				return ""
 			},
-			GoalTUIOnly: func() string { return a.t("goal.tuiOnly") },
+			GoalTUIOnly: func() string { return i18n.T(locale, "goal.tuiOnly") },
 		})(ctx, b, prompt, workDir)
 	}
 }
@@ -629,7 +637,9 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 	streamKey := "stream:" + ev.ApprovalID
 	st := a.ensureBotsState()
 	st.runs.RegisterApproval(streamKey, resolve)
-	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
+	// OnApproval runs on the stream goroutine; avoid reactive uiCtx.Locale().
+	locale := a.currentLocaleTag()
+	promptTitle := i18n.Tf(locale, "bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
 		Title:          promptTitle,
@@ -638,7 +648,7 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 		HookApprovalID: streamKey,
 		ChatID:         chatID,
 		WorkerID:       workerID,
-		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
+		Suggestions:    []string{i18n.T(locale, "bots.hook.allow"), i18n.T(locale, "bots.hook.deny")},
 	})
 	if err != nil {
 		st.runs.ResolveApproval(streamKey, false)

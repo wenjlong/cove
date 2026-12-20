@@ -262,7 +262,7 @@ type App struct {
 
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast    string
-	lastLocale      string
+	lastLocale      atomic.Value
 	pendingTabDrop  *tabDropAction
 	chatAreaBounds  ui.Rect
 	rootEl          ui.Element
@@ -2200,9 +2200,7 @@ func (a *App) View() {
 	a.uiCtx = c
 	a.testMu.Unlock()
 	a.windowActive = c.WindowActive()
-	if loc := strings.TrimSpace(c.Locale()); loc != "" {
-		a.lastLocale = i18n.Normalize(loc)
-	}
+	a.setLastLocale(c.Locale())
 	a.ensureSignals()
 	// Push current App fields into signals before binding effects so a View()
 	// remount (e.g. on system locale change) never overwrites App fields with
@@ -2400,9 +2398,7 @@ func (a *App) View() {
 		loc := a.sig.locale.Get()
 		// Read c.Locale() so window locale changes (e.g. Tester.SetLocale) re-render localized text.
 		winLoc := c.Locale()
-		if trimmed := strings.TrimSpace(winLoc); trimmed != "" {
-			a.lastLocale = i18n.Normalize(trimmed)
-		}
+		a.setLastLocale(winLoc)
 		return screen{a.hosts.current.Get(), a.sig.showOnboarding.Get(), loc, winLoc}
 	}
 

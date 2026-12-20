@@ -508,6 +508,19 @@ func (a *App) postOnUI(fn func()) {
 	fn()
 }
 
+func (a *App) setLastLocale(tag string) {
+	if trimmed := strings.TrimSpace(tag); trimmed != "" {
+		a.lastLocale.Store(i18n.Normalize(trimmed))
+	}
+}
+
+func (a *App) loadLastLocale() string {
+	if v, ok := a.lastLocale.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (a *App) currentLocaleTag() string {
 	if a.LocaleOverride != "" {
 		return i18n.Normalize(a.LocaleOverride)
@@ -515,8 +528,8 @@ func (a *App) currentLocaleTag() string {
 	if a.Win != nil {
 		return i18n.Normalize(mygo.App.Locale())
 	}
-	if a.lastLocale != "" {
-		return a.lastLocale
+	if loc := a.loadLastLocale(); loc != "" {
+		return loc
 	}
 	return "en"
 }

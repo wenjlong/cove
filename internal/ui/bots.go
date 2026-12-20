@@ -248,8 +248,7 @@ var botPermissionModes = []string{
 }
 
 func (a *App) ensureBotsCollapsed() *ui.Signal[bool] {
-	st := a.ensureBotsState()
-	return st.collapsed
+	return a.activeBotsState().collapsed
 }
 
 func (a *App) ensureBotsState() *botsUIState {
@@ -472,19 +471,25 @@ func (a *App) syncActiveBotSelection() {
 	}
 }
 
-func (a *App) activeBot() *bots.Bot {
-	mgr := a.ensureBotsManager()
-	if mgr == nil {
+func (a *App) activeBotForHost(host botHost) *bots.Bot {
+	if host == nil {
 		return nil
 	}
-	if b := mgr.BotByID(a.bots.activeBotID); b != nil {
-		return b
+	st := a.botsStateForHost(host)
+	if st != nil {
+		if b := host.botByID(st.activeBotID); b != nil {
+			return b
+		}
 	}
-	list := mgr.Bots()
+	list := host.bots()
 	if len(list) == 0 {
 		return nil
 	}
 	return list[0]
+}
+
+func (a *App) activeBot() *bots.Bot {
+	return a.activeBotForHost(a.activeBotHost())
 }
 
 func botNeedsCount(b *bots.Bot) int {
@@ -518,33 +523,46 @@ func (a *App) totalBotUnread() int {
 	return n
 }
 
-func (a *App) botsDotTone() string {
-	a.sig.botsRev.Get()
-	if a.totalBotNeeds() > 0 {
+func (a *App) botsDotToneForHost(host botHost) string {
+	if host == nil {
+		return ""
+	}
+	watchBotHost(host)
+	if len(host.needsYouItems()) > 0 {
 		return "warning"
 	}
-	if a.totalBotUnread() > 0 {
-		return "unread"
+	if st := a.botsStateForHost(host); st != nil {
+		for _, c := range st.unreadChats {
+			if c > 0 {
+				return "unread"
+			}
+		}
 	}
 	return ""
 }
 
+func (a *App) botsDotTone() string {
+	return a.botsDotToneForHost(a.localBotHost())
+}
+
 func (a *App) openBotChat(botID, chatID string) {
-	st := a.ensureBotsState()
+	a.openBotChatOnHost(a.activeBotHost(), botID, chatID)
+}
+
+func (a *App) openBotChatOnHost(host botHost, botID, chatID string) {
+	st := a.botsStateForHost(host)
 	st.viewKind = botViewChat
 	st.activeBotID = botID
 	st.activeChat = chatID
 	st.newMenuOpen = false
-	if st.mgr != nil {
-		if b := st.mgr.BotByID(botID); b != nil {
-			if chatID == "" && len(b.Chats) > 0 {
-				st.activeChat = b.Chats[0].ID
-			}
-			st.soulDraftBot = b.ID
-			st.soulDraft.Set(b.Soul)
-			st.heartbeatDraftBot = b.ID
-			st.heartbeatDraft.Set(b.Heartbeat)
+	if b := host.botByID(botID); b != nil {
+		if chatID == "" && len(b.Chats) > 0 {
+			st.activeChat = b.Chats[0].ID
 		}
+		st.soulDraftBot = b.ID
+		st.soulDraft.Set(b.Soul)
+		st.heartbeatDraftBot = b.ID
+		st.heartbeatDraft.Set(b.Heartbeat)
 	}
 	if st.unreadChats != nil && st.activeChat != "" {
 		delete(st.unreadChats, botID+":"+st.activeChat)
@@ -552,13 +570,14 @@ func (a *App) openBotChat(botID, chatID string) {
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
-		a.markBots()
+		markBotHost(host)
 		a.markSidebar()
 	}
 }
 
 func (a *App) openBotWorker(botID, workerID string) {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	st.viewKind = botViewWorker
 	st.activeBotID = botID
 	st.activeWkID = workerID
@@ -566,66 +585,70 @@ func (a *App) openBotWorker(botID, workerID string) {
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
-		a.markBots()
+		markBotHost(host)
 	}
 }
 
 func (a *App) openBotGroup(groupID string) {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	st.viewKind = botViewGroup
 	st.activeGrpID = groupID
 	st.newMenuOpen = false
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
-		a.markBots()
+		markBotHost(host)
 	}
 }
 
 func (a *App) toggleBotsInspector() {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	st.inspectorOpen = !st.inspectorOpen
-	a.markBots()
+	markBotHost(host)
 }
 
 func (a *App) closeBotsTransientMenus() bool {
-	if a.bots == nil {
+	host := a.activeBotHost()
+	st := a.activeBotsState()
+	if st == nil {
 		return false
 	}
 	closed := false
-	if a.bots.newMenuOpen {
-		a.bots.newMenuOpen = false
+	if st.newMenuOpen {
+		st.newMenuOpen = false
 		closed = true
 	}
-	if a.bots.ctxMenuKind != "" {
-		a.bots.ctxMenuKind = ""
-		a.bots.ctxMenuID = ""
+	if st.ctxMenuKind != "" {
+		st.ctxMenuKind = ""
+		st.ctxMenuID = ""
 		closed = true
 	}
-	if a.bots.permPickerOpen {
-		a.bots.permPickerOpen = false
+	if st.permPickerOpen {
+		st.permPickerOpen = false
 		closed = true
 	}
-	if a.bots.mentionForceOpen {
-		a.bots.mentionForceOpen = false
-		a.bots.mentionDismissed = true
+	if st.mentionForceOpen {
+		st.mentionForceOpen = false
+		st.mentionDismissed = true
 		closed = true
 	}
 	if a.ModelPicker.Open && a.ModelPicker.ForBots {
 		a.closeModelPicker()
 		closed = true
 	}
-	if a.bots.connectorOpen != nil && a.bots.connectorOpen.Peek() {
-		cancelConnectorOAuth(a.bots)
+	if st.connectorOpen != nil && st.connectorOpen.Peek() {
+		cancelConnectorOAuth(st)
 	}
-	for _, sig := range []*ui.Signal[bool]{a.bots.createOpen, a.bots.createGroupOpen, a.bots.templatesOpen, a.bots.connectorOpen, a.bots.importOpen, a.bots.moveWtOpen, a.bots.simOpen, a.bots.deleteOpen, a.bots.autoOpen, a.bots.avatarOpen} {
+	for _, sig := range []*ui.Signal[bool]{st.createOpen, st.createGroupOpen, st.templatesOpen, st.connectorOpen, st.importOpen, st.moveWtOpen, st.simOpen, st.deleteOpen, st.autoOpen, st.avatarOpen} {
 		if sig != nil && sig.Peek() {
 			sig.Set(false)
 			closed = true
 		}
 	}
 	if closed {
-		a.markBots()
+		markBotHost(host)
 	}
 	return closed
 }
@@ -642,29 +665,32 @@ func cancelConnectorOAuth(st *botsUIState) {
 }
 
 func (a *App) openBotContextMenu(kind, id string, anchor ui.Rect) {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	st.newMenuOpen = false
 	st.ctxMenuKind = kind
 	st.ctxMenuID = id
 	st.ctxMenuAnchor = anchor
-	a.markBots()
+	markBotHost(host)
 }
 
 func (a *App) closeBotContextMenu() {
-	if a.bots != nil && a.bots.ctxMenuKind != "" {
-		a.bots.ctxMenuKind = ""
-		a.bots.ctxMenuID = ""
-		a.markBots()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
+	if st != nil && st.ctxMenuKind != "" {
+		st.ctxMenuKind = ""
+		st.ctxMenuID = ""
+		markBotHost(host)
 	}
 }
 
 func (a *App) deleteBotChat(botID, chatID string) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
-	if mgr == nil || botID == "" || chatID == "" {
+	host := a.activeBotHost()
+	st := a.activeBotsState()
+	if botID == "" || chatID == "" {
 		return
 	}
-	b := mgr.BotByID(botID)
+	b := host.botByID(botID)
 	if b == nil {
 		return
 	}
@@ -672,26 +698,25 @@ func (a *App) deleteBotChat(botID, chatID string) {
 	if len(b.Chats) > 0 {
 		homeID = b.Chats[0].ID
 	}
-	if err := mgr.DeleteChat(botID, chatID); err != nil {
-		a.showToast(err.Error())
-		return
-	}
-	if st.unreadChats != nil {
-		delete(st.unreadChats, botID+":"+chatID)
-	}
-	if st.activeBotID == botID && st.activeChat == chatID {
-		a.openBotChat(botID, homeID)
-	} else {
-		a.markBots()
-	}
-	a.showToast(a.t("bots.toastChatDeleted"))
+	host.deleteChat(botID, chatID, func() {
+		if st.unreadChats != nil {
+			delete(st.unreadChats, botID+":"+chatID)
+		}
+		if st.activeBotID == botID && st.activeChat == chatID {
+			a.openBotChatOnHost(host, botID, homeID)
+		} else {
+			markBotHost(host)
+		}
+		a.showToast(a.t("bots.toastChatDeleted"))
+	})
 }
 
 func (a *App) openDeleteBotConfirm(b *bots.Bot) {
 	if b == nil {
 		return
 	}
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	st.newMenuOpen = false
 	st.ctxMenuKind = ""
 	st.ctxMenuID = ""
@@ -700,14 +725,15 @@ func (a *App) openDeleteBotConfirm(b *bots.Bot) {
 	st.deleteName = b.Name
 	st.deleteSlug = b.Slug
 	st.deleteOpen.Set(true)
-	a.markBots()
+	markBotHost(host)
 }
 
 func (a *App) openDeleteGroupConfirm(g *bots.BotGroup) {
 	if g == nil {
 		return
 	}
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	st.newMenuOpen = false
 	st.ctxMenuKind = ""
 	st.ctxMenuID = ""
@@ -716,16 +742,12 @@ func (a *App) openDeleteGroupConfirm(g *bots.BotGroup) {
 	st.deleteName = g.Name
 	st.deleteSlug = ""
 	st.deleteOpen.Set(true)
-	a.markBots()
+	markBotHost(host)
 }
 
 func (a *App) confirmDeleteBotOrGroup() {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
-	if mgr == nil {
-		st.deleteOpen.Set(false)
-		return
-	}
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	kind := st.deleteKind
 	id := st.deleteID
 	name := st.deleteName
@@ -733,66 +755,70 @@ func (a *App) confirmDeleteBotOrGroup() {
 
 	switch kind {
 	case "bot":
-		st.runs.CancelPrefix(a.botRunKey(botViewChat, id+":"))
-		if b := mgr.BotByID(id); b != nil {
-			for _, w := range b.Workers {
-				st.runs.CancelRun(a.botRunKey(botViewWorker, w.ID))
-			}
-		}
-		for _, g := range mgr.Groups() {
-			st.runs.CancelRun(a.botRunKey(botViewGroup, g.ID+":"+id))
-		}
-		if err := mgr.DeleteBot(id); err != nil {
-			a.showToast(err.Error())
-			return
-		}
-		if st.activeBotID == id {
-			st.activeBotID = ""
-			st.activeChat = ""
-			st.activeWkID = ""
-			st.soulDraftBot = ""
-			st.heartbeatDraftBot = ""
-			if rest := mgr.Bots(); len(rest) > 0 {
-				next := rest[0]
-				st.viewKind = botViewChat
-				st.activeBotID = next.ID
-				if len(next.Chats) > 0 {
-					st.activeChat = next.Chats[0].ID
+		if !host.isRemote() && st.runs != nil {
+			st.runs.CancelPrefix(a.botRunKey(botViewChat, id+":"))
+			if b := host.botByID(id); b != nil {
+				for _, w := range b.Workers {
+					st.runs.CancelRun(a.botRunKey(botViewWorker, w.ID))
 				}
-				st.soulDraftBot = next.ID
-				st.soulDraft.Set(next.Soul)
-				st.heartbeatDraftBot = next.ID
-				st.heartbeatDraft.Set(next.Heartbeat)
-			} else if grps := mgr.Groups(); len(grps) > 0 {
-				st.viewKind = botViewGroup
-				st.activeGrpID = grps[0].ID
+			}
+			for _, g := range host.groups() {
+				st.runs.CancelRun(a.botRunKey(botViewGroup, g.ID+":"+id))
 			}
 		}
-		a.markSidebar()
-		a.markBots()
-		a.showToast(a.tf("bots.toastBotDeleted", map[string]any{"name": name}))
+		host.deleteBot(id, func() {
+			if st.activeBotID == id {
+				st.activeBotID = ""
+				st.activeChat = ""
+				st.activeWkID = ""
+				st.soulDraftBot = ""
+				st.heartbeatDraftBot = ""
+				if rest := host.bots(); len(rest) > 0 {
+					next := rest[0]
+					if next.ID != id {
+						st.viewKind = botViewChat
+						st.activeBotID = next.ID
+						if len(next.Chats) > 0 {
+							st.activeChat = next.Chats[0].ID
+						}
+						st.soulDraftBot = next.ID
+						st.soulDraft.Set(next.Soul)
+						st.heartbeatDraftBot = next.ID
+						st.heartbeatDraft.Set(next.Heartbeat)
+					}
+				} else if grps := host.groups(); len(grps) > 0 {
+					st.viewKind = botViewGroup
+					st.activeGrpID = grps[0].ID
+				}
+			}
+			a.markSidebar()
+			markBotHost(host)
+			a.showToast(a.tf("bots.toastBotDeleted", map[string]any{"name": name}))
+		})
 	case "group":
-		st.runs.CancelPrefix(a.botRunKey(botViewGroup, id+":"))
-		if err := mgr.DeleteGroup(id); err != nil {
-			a.showToast(err.Error())
-			return
+		if !host.isRemote() && st.runs != nil {
+			st.runs.CancelPrefix(a.botRunKey(botViewGroup, id+":"))
 		}
-		if st.viewKind == botViewGroup && st.activeGrpID == id {
-			st.activeGrpID = ""
-			if rest := mgr.Bots(); len(rest) > 0 {
-				next := rest[0]
-				st.viewKind = botViewChat
-				st.activeBotID = next.ID
-				if len(next.Chats) > 0 {
-					st.activeChat = next.Chats[0].ID
+		host.deleteGroup(id, func() {
+			if st.viewKind == botViewGroup && st.activeGrpID == id {
+				st.activeGrpID = ""
+				if rest := host.bots(); len(rest) > 0 {
+					next := rest[0]
+					st.viewKind = botViewChat
+					st.activeBotID = next.ID
+					if len(next.Chats) > 0 {
+						st.activeChat = next.Chats[0].ID
+					}
+				} else if grps := host.groups(); len(grps) > 0 {
+					if grps[0].ID != id {
+						st.activeGrpID = grps[0].ID
+					}
 				}
-			} else if grps := mgr.Groups(); len(grps) > 0 {
-				st.activeGrpID = grps[0].ID
 			}
-		}
-		a.markSidebar()
-		a.markBots()
-		a.showToast(a.tf("bots.toastGroupDeleted", map[string]any{"name": name}))
+			a.markSidebar()
+			markBotHost(host)
+			a.showToast(a.tf("bots.toastGroupDeleted", map[string]any{"name": name}))
+		})
 	}
 }
 
@@ -801,9 +827,10 @@ func (a *App) confirmDeleteBotOrGroup() {
 // ============================================================================
 
 func (a *App) renderBotsPage(pal components.Palette) {
-	mgr := a.ensureBotsManager()
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	collapsed := st.collapsed
+	_, canSimulate := host.(botSimulateHost)
 
 	toggle := func() {
 		label := a.t("tab.toggleSidebarLabel")
@@ -825,10 +852,15 @@ func (a *App) renderBotsPage(pal components.Palette) {
 			).Children(func() {
 				// Page title + New menu trigger
 				ui.Row().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true)).Children(func() {
-					ui.Text(a.t("bots.title")).Style(
-						s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
-						s.TextColor(pal.Text), s.SingleLine(true),
-					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+						ui.Text(a.t("bots.title")).Style(
+							s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
+							s.TextColor(pal.Text), s.SingleLine(true),
+						)
+						if host.isRemote() {
+							components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("bots.remote.hostBadge", map[string]any{"host": host.hostLabel()}))
+						}
+					})
 					var newBtn ui.Element
 					newBtn = components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("bots-new-menu-btn").OnClick(func() {
 						if b := newBtn.Bounds(); b.W > 0 {
@@ -836,7 +868,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 						}
 						st.ctxMenuKind = ""
 						st.newMenuOpen = !st.newMenuOpen
-						a.markBots()
+						markBotHost(host)
 					})
 				})
 
@@ -853,30 +885,44 @@ func (a *App) renderBotsPage(pal components.Palette) {
 				// Scrollable Groups & Bots -> Chats -> Workers tree
 				ui.ScrollView().Key("bots-tree-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(2, 8, 14, 8)).Children(func() {
 					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
+						watchBotHost(host)
 						_ = st.searchQuery.Get()
 						_ = st.filterSeg.Get()
-						a.renderBotsSidebarTree(pal, mgr)
+						a.renderBotsSidebarTree(pal, host)
 					})
 				})
 
-				// Resident cove-serve footer
+				// Host status footer
 				ui.Row().Style(
 					s.Width(s.Fill), s.Padding(7, 12), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
 					s.Align(s.Center), s.Justify(s.SpaceBetween), s.NoShrink(true),
 				).Children(func() {
 					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
+						watchBotHost(host)
+						if host.isRemote() {
+							status := host.status()
+							dotColor := pal.Success
+							if status.unsupported || status.errText != "" {
+								dotColor = pal.Warning
+							} else if !status.loaded {
+								dotColor = pal.TextMuted
+							}
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(dotColor), s.NoShrink(true))
+								ui.Text(a.tf("bots.remote.runningOn", map[string]any{"host": host.hostLabel()})).Style(
+									s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true),
+								)
+							})
+							return
+						}
 						connCount := 0
-						if mgr != nil {
-							for _, b := range mgr.Bots() {
-								if b.Paused {
-									continue
-								}
-								for _, c := range b.Connectors {
-									if mgr.Connectors().ConnectedConfig(b, c) {
-										connCount++
-									}
+						for _, b := range host.bots() {
+							if b.Paused {
+								continue
+							}
+							for _, c := range b.Connectors {
+								if host.connectorConnectedConfig(b.ID, c) {
+									connCount++
 								}
 							}
 						}
@@ -891,9 +937,11 @@ func (a *App) renderBotsPage(pal components.Palette) {
 							)
 						})
 					})
-					components.GhostButton(pal, a.t("bots.simulateShort"), nil, pal.TextMuted, false).Key("bots-footer-sim").OnClick(func() {
-						a.openSimInboundModal()
-					})
+					if canSimulate {
+						components.GhostButton(pal, a.t("bots.simulateShort"), nil, pal.TextMuted, false).Key("bots-footer-sim").OnClick(func() {
+							a.openSimInboundModal()
+						})
+					}
 				})
 			})
 		})
@@ -908,8 +956,8 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					a.renderNavHistoryButtons(pal)
 				})
 				ui.Dynamic(func() {
-					a.sig.botsRev.Get()
-					title := a.botsHeaderTitle(mgr)
+					watchBotHost(host)
+					title := a.botsHeaderTitle(host)
 					ui.Icon(icons.bot).Style(s.FontSize(14), s.TextColor(pal.TextSecondary), s.NoShrink(true))
 					ui.Text(title).Style(
 						s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text),
@@ -918,14 +966,21 @@ func (a *App) renderBotsPage(pal components.Palette) {
 				})
 				ui.Box().Style(s.Grow(1))
 				ui.Dynamic(func() {
-					a.sig.botsRev.Get()
-					if b := a.activeBot(); b != nil && st.viewKind != botViewGroup {
+					watchBotHost(host)
+					if host.isRemote() {
+						components.IconButton(pal, a.t("bots.remote.retry"), icons.refresh, false).Key("bots-hdr-refresh").Tooltip(a.t("bots.remote.retry")).OnClick(func() {
+							host.retry()
+						})
+					}
+					if b := a.activeBotForHost(host); b != nil && st.viewKind != botViewGroup {
 						components.GhostButton(pal, a.t("bots.addConnector"), icons.plus, pal.TextSecondary, false).Key("bots-hdr-conn").OnClick(func() {
 							a.openAddConnectorModal()
 						})
-						components.GhostButton(pal, a.t("bots.simulateInbound"), nil, pal.TextSecondary, false).Key("bots-hdr-sim").OnClick(func() {
-							a.openSimInboundModal()
-						})
+						if canSimulate {
+							components.GhostButton(pal, a.t("bots.simulateInbound"), nil, pal.TextSecondary, false).Key("bots-hdr-sim").OnClick(func() {
+								a.openSimInboundModal()
+							})
+						}
 						components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, st.inspectorOpen).Key("bots-hdr-inspector").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
 							a.toggleBotsInspector()
 						})
@@ -933,22 +988,49 @@ func (a *App) renderBotsPage(pal components.Palette) {
 				})
 			})
 
+			// Visible remote reconnecting / sync error banner after initial load.
+			ui.Dynamic(func() {
+				watchBotHost(host)
+				status := host.status()
+				if !status.loaded || status.unsupported || status.errText == "" {
+					return
+				}
+				msg := a.tf("bots.remote.syncError", map[string]any{"host": host.hostLabel(), "err": status.errText})
+				if status.reconnecting {
+					msg = a.tf("bots.remote.reconnecting", map[string]any{"host": host.hostLabel()}) + " · " + status.errText
+				}
+				ui.Row().Key("bots-remote-error-banner").Style(
+					s.Width(s.Fill), s.Padding(7, 16), s.Background(pal.WarningBg),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+					s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), s.NoShrink(true),
+				).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Icon(icons.alertCircle).Style(s.FontSize(13), s.TextColor(pal.Warning), s.NoShrink(true))
+						ui.Text(msg).Style(s.FontSize(12), s.TextColor(pal.Warning), s.SingleLine(true), s.MinWidth(0))
+					})
+					components.SecondaryButton(pal, a.t("bots.remote.retry"), icons.refresh).Key("bots-remote-banner-retry").OnClick(func() {
+						host.retry()
+					})
+				})
+			})
+
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				a.renderBotSplit(func() {
-					// Key the center stage by active conversation + locale rather than botsRev so
-					// streaming chunks never destroy/remount the transcript ScrollView or composer.
+					// Key the center stage by active conversation + locale + lifecycle rather than
+					// host.rev() so streaming chunks never destroy/remount the transcript or composer.
 					ui.DynamicOn(func() string {
-						a.sig.botsRev.Get()
-						return a.sig.locale.Get() + "|" + a.botsCenterStageKey(mgr)
+						watchBotHost(host)
+						return a.sig.locale.Get() + "|" + a.botsCenterStageKey(host)
 					}, func(_ string) {
-						a.renderBotsCenterStage(pal, mgr)
+						a.renderBotsCenterStage(pal, host)
 					})
 				}, func() *bots.Bot {
-					a.sig.botsRev.Get()
-					if st.viewKind == botViewGroup || !st.inspectorOpen {
+					watchBotHost(host)
+					status := host.status()
+					if !status.loaded || status.unsupported || st.viewKind == botViewGroup || !st.inspectorOpen {
 						return nil
 					}
-					return a.activeBot()
+					return a.activeBotForHost(host)
 				}, func(b *bots.Bot) {
 					a.renderBotInspector(pal, b)
 				})
@@ -959,18 +1041,18 @@ func (a *App) renderBotsPage(pal components.Palette) {
 	a.renderResizableSidebarLayout(collapsed, renderSidebar, renderContent)
 }
 
-func (a *App) botsHeaderTitle(mgr *bots.Manager) string {
-	st := a.ensureBotsState()
-	if mgr == nil {
+func (a *App) botsHeaderTitle(host botHost) string {
+	st := a.botsStateForHost(host)
+	if host == nil {
 		return a.t("bots.title")
 	}
 	switch st.viewKind {
 	case botViewGroup:
-		if g := mgr.GroupByID(st.activeGrpID); g != nil {
+		if g := host.groupByID(st.activeGrpID); g != nil {
 			return a.tf("bots.groupHeader", map[string]any{"name": g.Name})
 		}
 	case botViewWorker:
-		if b := a.activeBot(); b != nil {
+		if b := a.activeBotForHost(host); b != nil {
 			for _, w := range b.Workers {
 				if w.ID == st.activeWkID {
 					return fmt.Sprintf("%s / Worker · %s", b.Name, w.Branch)
@@ -978,7 +1060,7 @@ func (a *App) botsHeaderTitle(mgr *bots.Manager) string {
 			}
 		}
 	default:
-		if b := a.activeBot(); b != nil {
+		if b := a.activeBotForHost(host); b != nil {
 			for _, ch := range b.Chats {
 				if ch.ID == st.activeChat {
 					return fmt.Sprintf("%s · %s", b.Name, a.botChatTitleLabel(ch.Title))
@@ -990,16 +1072,20 @@ func (a *App) botsHeaderTitle(mgr *bots.Manager) string {
 	return a.t("bots.title")
 }
 
-func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
-	if mgr == nil {
+func (a *App) renderBotsSidebarTree(pal components.Palette, host botHost) {
+	if host == nil {
 		return
 	}
-	st := a.ensureBotsState()
+	status := host.status()
+	if status.unsupported || !status.loaded {
+		return
+	}
+	st := a.botsStateForHost(host)
 	q := strings.ToLower(strings.TrimSpace(st.searchQuery.Peek()))
 	filter := st.filterSeg.Peek()
 
-	groups := mgr.Groups()
-	botsList := mgr.Bots()
+	groups := host.groups()
+	botsList := host.bots()
 
 	if len(botsList) == 0 && len(groups) == 0 {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -1096,7 +1182,7 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 		btn = ui.ButtonBase().Key("bot-row-"+b.ID).Label(b.Name).Style(
 			s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
 			components.HoverTransition,
-		).OnClick(func() { a.openBotChat(b.ID, firstChatID) })
+		).OnClick(func() { a.openBotChatOnHost(host, b.ID, firstChatID) })
 		btn.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind == ui.PointerPress && ev.Button == 1 {
 				a.openBotContextMenu("bot", b.ID, btn.Bounds())
@@ -1124,7 +1210,7 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				if !b.Paused {
 					activeConns := 0
 					for _, c := range b.Connectors {
-						if mgr.Connectors().ConnectedConfig(b, c) {
+						if host.connectorConnectedConfig(b.ID, c) {
 							activeConns++
 						}
 					}
@@ -1139,9 +1225,9 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				Key("bot-new-chat-" + b.ID).
 				Tooltip(a.t("bots.newChat")).
 				OnClick(func() {
-					if ch, err := mgr.CreateChat(b.ID, ""); err == nil {
-						a.openBotChat(b.ID, ch.ID)
-					}
+					host.createChat(b.ID, "", func(ch bots.BotChat) {
+						a.openBotChatOnHost(host, b.ID, ch.ID)
+					})
 				})
 		})
 
@@ -1156,7 +1242,7 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				chBtn = ui.ButtonBase().Key("bot-chat-"+b.ID+"-"+ch.ID).Group().Label(ch.Title).Style(
 					s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 					components.HoverTransition,
-				).OnClick(func() { a.openBotChat(b.ID, ch.ID) })
+				).OnClick(func() { a.openBotChatOnHost(host, b.ID, ch.ID) })
 				chBtn.OnPointer(func(ev ui.PointerEvent) {
 					if ev.Kind == ui.PointerPress && ev.Button == 1 {
 						a.openBotContextMenu("chat", b.ID+"::"+ch.ID, chBtn.Bounds())
@@ -1231,8 +1317,8 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 // CENTER STAGE: BOT CHAT / WORKTREE WORKER / BOT GROUP
 // ============================================================================
 
-func (a *App) botScrollState(key string) *ui.ScrollState {
-	st := a.ensureBotsState()
+func (a *App) botScrollStateForHost(host botHost, key string) *ui.ScrollState {
+	st := a.botsStateForHost(host)
 	if st.scrollStates == nil {
 		st.scrollStates = map[string]*ui.ScrollState{}
 	}
@@ -1244,26 +1330,44 @@ func (a *App) botScrollState(key string) *ui.ScrollState {
 	return sc
 }
 
+func (a *App) botScrollState(key string) *ui.ScrollState {
+	return a.botScrollStateForHost(a.activeBotHost(), key)
+}
+
 func (a *App) requestBotScrollBottom(key string) {
-	st := a.ensureBotsState()
+	a.requestBotScrollBottomForHost(a.activeBotHost(), key)
+}
+
+func (a *App) requestBotScrollBottomForHost(host botHost, key string) {
+	st := a.botsStateForHost(host)
 	if st.forceScroll == nil {
 		st.forceScroll = map[string]bool{}
 	}
 	st.forceScroll[key] = true
 }
 
-func (a *App) botsCenterStageKey(mgr *bots.Manager) string {
-	st := a.ensureBotsState()
-	if mgr == nil || (len(mgr.Bots()) == 0 && len(mgr.Groups()) == 0) {
+func (a *App) botsCenterStageKey(host botHost) string {
+	if host == nil {
+		return "empty"
+	}
+	status := host.status()
+	if status.unsupported {
+		return "unsupported"
+	}
+	if !status.loaded {
+		return "loading"
+	}
+	st := a.botsStateForHost(host)
+	if len(host.bots()) == 0 && len(host.groups()) == 0 {
 		return "empty"
 	}
 	switch st.viewKind {
 	case botViewGroup:
-		if g := mgr.GroupByID(st.activeGrpID); g != nil {
+		if g := host.groupByID(st.activeGrpID); g != nil {
 			return "grp:" + g.ID
 		}
 	case botViewWorker:
-		if b := a.activeBot(); b != nil {
+		if b := a.activeBotForHost(host); b != nil {
 			for i := range b.Workers {
 				if b.Workers[i].ID == st.activeWkID {
 					return "wk:" + b.ID + ":" + b.Workers[i].ID
@@ -1271,7 +1375,7 @@ func (a *App) botsCenterStageKey(mgr *bots.Manager) string {
 			}
 		}
 	}
-	if b := a.activeBot(); b != nil {
+	if b := a.activeBotForHost(host); b != nil {
 		chatID := st.activeChat
 		found := false
 		for i := range b.Chats {
@@ -1310,9 +1414,9 @@ type botAssistantBodySnapshot struct {
 	itemResolved string
 }
 
-func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir string) botAssistantBodySnapshot {
-	st := a.ensureBotsState()
-	rawText := a.botMessageText(m)
+func (a *App) snapshotBotAssistantBody(host botHost, b *bots.Bot, m bots.BotMessage, workdir string) botAssistantBodySnapshot {
+	st := a.botsStateForHost(host)
+	rawText := a.botMessageText(host, m)
 	_, _, bodyText := m.ResolveTrigger(rawText)
 	tl := buildBotTimeline(m, rawText, bodyText)
 	snap := botAssistantBodySnapshot{
@@ -1325,15 +1429,17 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 		workerRef: m.WorkerRef,
 		itemRef:   m.ItemRef,
 	}
-	if q := st.questions[m.ID]; q != nil {
-		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
-			return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
-		})
-		for _, card := range q.cards {
-			snap.questionIDs += card.ID + " "
-		}
-		if len(q.cards) == 0 {
-			delete(st.questions, m.ID)
+	if _, ok := host.(botQuestionsHost); ok {
+		if q := st.questions[m.ID]; q != nil {
+			q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
+				return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
+			})
+			for _, card := range q.cards {
+				snap.questionIDs += card.ID + " "
+			}
+			if len(q.cards) == 0 {
+				delete(st.questions, m.ID)
+			}
 		}
 	}
 	if b != nil && m.WorkerRef != "" {
@@ -1402,8 +1508,8 @@ type botMsgSnapshot struct {
 	questionIDs     string
 }
 
-func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot {
-	st := a.ensureBotsState()
+func (a *App) snapshotBotMessage(host botHost, b *bots.Bot, m bots.BotMessage) botMsgSnapshot {
+	st := a.botsStateForHost(host)
 	var tcParts []string
 	for _, tc := range m.ToolCalls {
 		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%s|%s|%s|%v|%v", tc.ID, tc.Label, tc.Command, tc.Action, tc.Target, tc.Done, tc.Failed))
@@ -1433,15 +1539,17 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		workerRef:       m.WorkerRef,
 		itemRef:         m.ItemRef,
 	}
-	if q := st.questions[m.ID]; q != nil {
-		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
-			return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
-		})
-		for _, card := range q.cards {
-			snap.questionIDs += card.ID + " "
-		}
-		if len(q.cards) == 0 {
-			delete(st.questions, m.ID)
+	if _, ok := host.(botQuestionsHost); ok {
+		if q := st.questions[m.ID]; q != nil {
+			q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
+				return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
+			})
+			for _, card := range q.cards {
+				snap.questionIDs += card.ID + " "
+			}
+			if len(q.cards) == 0 {
+				delete(st.questions, m.ID)
+			}
 		}
 	}
 	if m.Kind == "blocked" {
@@ -1451,12 +1559,16 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		snap.createBotLive = fmt.Sprintf("%s:%s:%s:%s", m.OfferStatus, m.CreateBotOffer.Name, m.CreateBotOffer.Provider, m.CreateBotOffer.CreatedBotID)
 	}
 	if m.Kind == "offer_connect" {
-		mgr := a.ensureBotsManager()
-		kind := m.OfferKind()
-		isConn := mgr != nil && mgr.Connectors().Connected(b, kind)
-		hasShared := mgr != nil && kind != "" && mgr.HasReusableConnector(kind)
-		isBusy := st.offerBusyMsgID == m.ID
-		snap.offerLive = fmt.Sprintf("%v:%v:%v", isConn, hasShared, isBusy)
+		if _, ok := host.(botInlineOffersHost); ok {
+			kind := m.OfferKind()
+			isConn := b != nil && host.connectorConnected(b.ID, kind)
+			hasShared := false
+			if adv, ok := host.(botAdvancedConnectorsHost); ok && kind != "" {
+				hasShared = adv.hasReusableConnector(kind)
+			}
+			isBusy := st.offerBusyMsgID == m.ID
+			snap.offerLive = fmt.Sprintf("%v:%v:%v", isConn, hasShared, isBusy)
+		}
 	}
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
@@ -1477,20 +1589,16 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 	return snap
 }
 
-func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, idsFn func() []string, rowFn func(id string)) {
-	st := a.ensureBotsState()
-	scrollSt := a.botScrollState(scrollKey)
+func (a *App) renderBotTranscriptList(pal components.Palette, host botHost, scrollKey string, idsFn func() []string, rowFn func(id string)) {
+	st := a.botsStateForHost(host)
+	scrollSt := a.botScrollStateForHost(host, scrollKey)
 	// Memoize the ID slice with slices.Equal so streaming chunks and background
-	// botsRev ticks that only mutate existing rows do not mark ui.List stale and
+	// revision ticks that only mutate existing rows do not mark ui.List stale and
 	// clear its measured row heights (which otherwise causes upward wheel scrolls
 	// inside a tall anchor row to advance anchor downward back to FollowEnd).
 	idsMemo := ui.NewMemoFunc(idsFn, slices.Equal)
 	wrap := ui.Box().Key("bots-scroll-wrap-"+scrollKey).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 	wrap.Children(func() {
-		// Pin each virtual row to the list viewport width so mygo measures row
-		// heights at v.rowWidth() rather than expanding narrow panes to wide
-		// min-content tokens (e.g. expanded worklog commands/code blocks), which
-		// otherwise under-measures row height and causes messages to overlap.
 		list := ui.List(idsMemo, func(id string) string {
 			return id
 		}, func(id string, _ ui.ListRow) {
@@ -1510,7 +1618,7 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 			list.HoldPlace()
 		}
 		ui.Effect(func() {
-			a.sig.botsRev.Get()
+			watchBotHost(host)
 			if st.forceScroll[scrollKey] {
 				scrollSt.ScrollTo(0, math.MaxFloat32)
 				list.ScrollToEnd()
@@ -1557,36 +1665,88 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 	})
 }
 
-func (a *App) renderBotsCenterStage(pal components.Palette, mgr *bots.Manager) {
-	st := a.ensureBotsState()
-	if mgr == nil || (len(mgr.Bots()) == 0 && len(mgr.Groups()) == 0) {
-		a.renderBotsEmptyHero(pal)
+func (a *App) renderBotsCenterStage(pal components.Palette, host botHost) {
+	if host == nil {
+		a.renderBotsEmptyHero(pal, host)
+		return
+	}
+	status := host.status()
+	if status.unsupported {
+		a.renderRemoteBotsUnsupported(pal, host)
+		return
+	}
+	if !status.loaded {
+		a.renderRemoteBotsLoading(pal)
+		return
+	}
+	st := a.botsStateForHost(host)
+	if len(host.bots()) == 0 && len(host.groups()) == 0 {
+		a.renderBotsEmptyHero(pal, host)
 		return
 	}
 	switch st.viewKind {
 	case botViewGroup:
-		if g := mgr.GroupByID(st.activeGrpID); g != nil {
-			a.renderBotGroupStage(pal, mgr, g)
+		if g := host.groupByID(st.activeGrpID); g != nil {
+			a.renderBotGroupStage(pal, host, g)
 			return
 		}
 	case botViewWorker:
-		if b := a.activeBot(); b != nil {
+		if b := a.activeBotForHost(host); b != nil {
 			for i := range b.Workers {
 				if b.Workers[i].ID == st.activeWkID {
-					a.renderBotWorkerStage(pal, b, &b.Workers[i])
+					a.renderBotWorkerStage(pal, host, b, &b.Workers[i])
 					return
 				}
 			}
 		}
 	}
-	if b := a.activeBot(); b != nil {
-		a.renderBotChatStage(pal, b)
+	if b := a.activeBotForHost(host); b != nil {
+		a.renderBotChatStage(pal, host, b)
 		return
 	}
-	a.renderBotsEmptyHero(pal)
+	a.renderBotsEmptyHero(pal, host)
 }
 
-func (a *App) renderBotsEmptyHero(pal components.Palette) {
+func (a *App) renderRemoteBotsLoading(pal components.Palette) {
+	ui.Column().Key("bots-loading").Style(
+		s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(32), s.Gap(10),
+	).Children(func() {
+		ui.Spinner().Style(s.FontSize(18), s.TextColor(pal.TextMuted))
+		ui.Text(a.t("bots.remote.connecting")).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+	})
+}
+
+func (a *App) renderRemoteBotsUnsupported(pal components.Palette, host botHost) {
+	ui.Column().Key("bots-unsupported").Style(
+		s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(32), s.Gap(12),
+	).Children(func() {
+		ui.Box().Style(
+			s.Width(52), s.Height(52), s.Radius(16), s.Background(pal.Surface),
+			s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center),
+		).Children(func() {
+			ui.Icon(icons.alertCircle).Style(s.FontSize(22), s.TextColor(pal.Warning))
+		})
+		ui.Text(a.t("bots.remote.unsupportedTitle")).Style(
+			s.FontSize(16), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+		)
+		ui.Text(a.tf("bots.remote.unsupportedDesc", map[string]any{"host": host.hostLabel()})).Style(
+			s.MaxWidth(460), s.FontSize(13), s.TextColor(pal.TextSecondary), s.TextAlign(s.Center),
+		)
+		components.SecondaryButton(pal, a.t("bots.remote.retry"), icons.refresh).Key("bots-unsupported-retry").OnClick(func() {
+			host.retry()
+		})
+	})
+}
+
+func (a *App) renderBotsEmptyHero(pal components.Palette, host botHost) {
+	title := a.t("bots.emptyTitle")
+	subtitle := a.t("bots.emptySubtitle")
+	if host != nil && host.isRemote() {
+		title = a.tf("bots.remote.emptyTitle", map[string]any{"host": host.hostLabel()})
+		subtitle = a.t("bots.remote.emptySubtitle")
+	}
+	_, hasTemplates := host.(botTemplatesHost)
+	_, hasImport := host.(botImportHost)
 	ui.Column().Key("bots-empty-hero").Style(
 		s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(32), s.Gap(12),
 	).Children(func() {
@@ -1596,25 +1756,29 @@ func (a *App) renderBotsEmptyHero(pal components.Palette) {
 		).Children(func() {
 			ui.Icon(icons.bot).Style(s.FontSize(24), s.TextColor(pal.Text))
 		})
-		ui.Text(a.t("bots.emptyTitle")).Style(s.FontSize(17), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
-		ui.Text(a.t("bots.emptySubtitle")).Style(s.MaxWidth(460), s.FontSize(13), s.TextColor(pal.TextSecondary), s.TextAlign(s.Center))
+		ui.Text(title).Style(s.FontSize(17), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+		ui.Text(subtitle).Style(s.MaxWidth(460), s.FontSize(13), s.TextColor(pal.TextSecondary), s.TextAlign(s.Center))
 		ui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 			components.PrimaryButton(pal, a.t("bots.createFirst"), icons.plus).Key("bots-hero-create").OnClick(func() {
 				a.openCreateBotModal()
 			})
-			components.SecondaryButton(pal, a.t("bots.browseTemplates"), icons.sparkles).Key("bots-hero-templates").OnClick(func() {
-				a.openBotTemplatesModal()
-			})
-			components.SecondaryButton(pal, a.t("bots.importFromOrca"), icons.refresh).Key("bots-hero-import").OnClick(func() {
-				a.openImportBotModal()
-			})
+			if hasTemplates {
+				components.SecondaryButton(pal, a.t("bots.browseTemplates"), icons.sparkles).Key("bots-hero-templates").OnClick(func() {
+					a.openBotTemplatesModal()
+				})
+			}
+			if hasImport {
+				components.SecondaryButton(pal, a.t("bots.importFromOrca"), icons.refresh).Key("bots-hero-import").OnClick(func() {
+					a.openImportBotModal()
+				})
+			}
 		})
 	})
 }
 
-func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
+func (a *App) renderBotChatStage(pal components.Palette, host botHost, b *bots.Bot) {
+	st := a.botsStateForHost(host)
+	_, canAttach := host.(botAttachmentsHost)
 	botID := b.ID
 	chatID := st.activeChat
 	foundChat := false
@@ -1631,7 +1795,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	scrollKey := "chat:" + botID + ":" + chatID
 
 	lookupBotChat := func() (*bots.Bot, *bots.BotChat) {
-		curBot := mgr.BotByID(botID)
+		curBot := host.botByID(botID)
 		if curBot == nil {
 			return nil, nil
 		}
@@ -1645,7 +1809,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 
 	// Subheader + Paused Banner (reacts cleanly to model/permission/pause changes without remounting transcript)
 	ui.Dynamic(func() {
-		a.sig.botsRev.Get()
+		watchBotHost(host)
 		curBot, chat := lookupBotChat()
 		if curBot == nil {
 			return
@@ -1703,18 +1867,21 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					Key("bots-subhdr-new-chat").
 					Tooltip(a.t("bots.newChat")).
 					OnClick(func() {
-						if ch, err := mgr.CreateChat(curBot.ID, ""); err == nil {
-							a.openBotChat(curBot.ID, ch.ID)
-						}
+						host.createChat(curBot.ID, "", func(ch bots.BotChat) {
+							a.openBotChatOnHost(host, curBot.ID, ch.ID)
+						})
 					})
 				components.IconButton(pal, a.t("bots.resetContext"), icons.refresh, false).
 					Key("bots-subhdr-reset-ctx").
 					Tooltip(a.t("bots.resetContext")).
 					OnClick(func() {
-						if chat != nil && mgr.ResetChatSession(curBot.ID, chat.ID, false) == nil {
-							a.requestBotScrollBottom(scrollKey)
-							a.showToast(a.t("bots.toastContextReset"))
+						if chat == nil {
+							return
 						}
+						host.resetChatSession(curBot.ID, chat.ID, false, func() {
+							a.requestBotScrollBottomForHost(host, scrollKey)
+							a.showToast(a.t("bots.toastContextReset"))
+						})
 					})
 				if chat != nil && len(curBot.Chats) > 1 && chat.ID != curBot.Chats[0].ID {
 					components.IconButton(pal, a.t("bots.deleteChat"), icons.trash, false).
@@ -1734,12 +1901,12 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			).Children(func() {
 				ui.Text(a.t("bots.pausedBanner")).Style(s.FontSize(12), s.TextColor(pal.Warning), s.Grow(1), s.MinWidth(0))
 				components.SecondaryButton(pal, a.t("bots.resume"), icons.resume).Key("bots-resume-banner").OnClick(func() {
-					_, _ = a.ensureBotsManager().TogglePause(curBot.ID)
+					host.togglePause(curBot.ID, nil)
 				})
 			})
 		}
 
-		distillSt := mgr.DistillStatus(curBot.ID)
+		distillSt := host.distillStatus(curBot.ID)
 		var dismissedAt time.Time
 		if st.distillDismissed != nil {
 			dismissedAt = st.distillDismissed[curBot.ID]
@@ -1748,19 +1915,19 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			st.inspectorOpen = true
 			st.inspectorTab.Set(botInspMemory)
 			st.memoryFileTab.Set(botMemMemory)
-			a.markBots()
+			markBotHost(host)
 		}, func(ts time.Time) {
 			if st.distillDismissed == nil {
 				st.distillDismissed = map[string]time.Time{}
 			}
 			st.distillDismissed[curBot.ID] = ts
-			a.markBots()
+			markBotHost(host)
 		})
 	})
 
 	// Follow-end transcript list: keeps scroll position stable while streaming.
-	a.renderBotTranscriptList(pal, scrollKey, func() []string {
-		a.sig.botsRev.Get()
+	a.renderBotTranscriptList(pal, host, scrollKey, func() []string {
+		watchBotHost(host)
 		_, chat := lookupBotChat()
 		if chat == nil {
 			return nil
@@ -1771,7 +1938,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 		}
 		return ids
 	}, func(msgID string) {
-		a.renderBotMessageRow(pal, msgID, func() (*bots.Bot, bots.BotMessage, string, bool) {
+		a.renderBotMessageRow(pal, host, msgID, func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, chat := lookupBotChat()
 			if curBot == nil || chat == nil {
 				return nil, bots.BotMessage{}, "", false
@@ -1792,22 +1959,27 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			surface := components.ComposerSurface(pal)
 			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
-					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
-						if len(st.composerAttachments) > 0 {
-							a.renderAttachmentStrip(pal, "bots-comp-att-"+botID, st.composerAttachments, true, func(attID string) {
-								st.composerAttachments = slices.DeleteFunc(st.composerAttachments, func(att Attachment) bool { return att.ID == attID })
-								a.markBots()
-							})
-						}
-					})
+					if canAttach {
+						ui.Dynamic(func() {
+							watchBotHost(host)
+							if len(st.composerAttachments) > 0 {
+								a.renderAttachmentStrip(pal, "bots-comp-att-"+botID, st.composerAttachments, true, func(attID string) {
+									st.composerAttachments = slices.DeleteFunc(st.composerAttachments, func(att Attachment) bool { return att.ID == attID })
+									markBotHost(host)
+								})
+							}
+						})
+					}
 					area := ui.TextAreaBase(st.composerDraft)
 					area.
 						Placeholder(a.tf("bots.composerPlaceholder", map[string]any{"name": b.Name})).
-						Lines(2, 5).
-						OnPaste(func(text string) bool {
+						Lines(2, 5)
+					if canAttach {
+						area.OnPaste(func(text string) bool {
 							return a.handleBotComposerPaste(c, text)
-						}).
+						})
+					}
+					area.
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter {
 								return false
@@ -1827,7 +1999,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
 
 					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
+						watchBotHost(host)
 						curBot, _ := lookupBotChat()
 						if curBot == nil {
 							return
@@ -1870,12 +2042,14 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 										})
 								})
 
-								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, false).
-									Key("bots-comp-attach").
-									Tooltip(a.t("chat.attachFiles")).
-									OnClick(func() {
-										a.openBotAttachmentPicker()
-									})
+								if canAttach {
+									components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, false).
+										Key("bots-comp-attach").
+										Tooltip(a.t("chat.attachFiles")).
+										OnClick(func() {
+											a.openBotAttachmentPicker()
+										})
+								}
 
 								components.IconButton(pal, a.t("bots.quickWorker"), icons.branch, false).
 									Key("bots-quick-wk").
@@ -1884,7 +2058,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 										cur := strings.TrimSpace(st.composerDraft.Peek())
 										if cur != "" {
 											st.composerDraft.Set("")
-											a.dispatchBotWorker(curBot, chatID, cur)
+											host.dispatchWorker(curBot.ID, chatID, "", cur, nil)
 										} else {
 											st.composerDraft.Set("/worker " + a.t("bots.quickWorkerPrompt"))
 										}
@@ -1898,12 +2072,12 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 									})
 							})
 
-							// Right CTA: Keycap + PrimaryButton (identical to Cove main chat composer)
+							// Right CTA: Keycap + PrimaryButton
 							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 								runKey := a.botRunKey(botViewChat, curBot.ID+":"+chatID)
-								if a.isBotRunActive(runKey) {
+								if host.isRunActive(runKey) {
 									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("bots-composer-stop").OnClick(func() {
-										a.cancelBotRun(runKey)
+										host.cancelChat(curBot.ID, chatID)
 									})
 								} else {
 									components.Keycap(pal, "↵", false)
@@ -1920,21 +2094,34 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
-func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
-	if workdir == "" && b != nil {
-		workdir = a.bots.mgr.Store().BotDir(b.Slug)
+// renderBotMarkdown always resolves workdir and options through the active
+// botHost so remote Markdown can never touch the local filesystem or workspace.
+func (a *App) renderBotMarkdown(host botHost, b *bots.Bot, workdir, text string) {
+	if host == nil {
+		return
 	}
-	// Keep retained links and nested image blocks scoped to the sender, even after a tab switch.
+	if workdir == "" && b != nil {
+		workdir = host.markdownWorkdir(b)
+	}
 	source := &Thread{WorktreePath: workdir}
-	defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
-	opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, source)
+	if !host.isRemote() {
+		// Keep retained links and nested image blocks scoped to the sender, even after a tab switch.
+		defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
+	}
+	opts := host.markdownOptions(a, source)
 	markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
 }
 
-func (a *App) botMessageText(m bots.BotMessage) string {
-	if q := a.bots.questions[m.ID]; q != nil {
-		msg := Message{LiveQuestions: q.cards}
-		return msg.withoutQuestionEcho(m.Text, len(m.Text))
+func (a *App) botMessageText(host botHost, m bots.BotMessage) string {
+	if _, ok := host.(botQuestionsHost); !ok {
+		return m.Text
+	}
+	st := a.botsStateForHost(host)
+	if st != nil {
+		if q := st.questions[m.ID]; q != nil {
+			msg := Message{LiveQuestions: q.cards}
+			return msg.withoutQuestionEcho(m.Text, len(m.Text))
+		}
 	}
 	return m.Text
 }
@@ -1964,15 +2151,19 @@ func (q *botQuestions) reply(card *QuestionCardState, answers []agent.QuestionAn
 	return true
 }
 
-func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
-	q := a.bots.questions[msgID]
+func (a *App) renderBotQuestions(pal components.Palette, host botHost, msgID string) {
+	if _, ok := host.(botQuestionsHost); !ok {
+		return
+	}
+	st := a.botsStateForHost(host)
+	q := st.questions[msgID]
 	if q == nil {
 		return
 	}
 	for _, card := range q.cards {
 		reply := func(answers []agent.QuestionAnswer) {
 			if q.reply(card, answers) {
-				a.markBots()
+				markBotHost(host)
 			}
 		}
 		a.questionForm(pal, "bot-"+msgID, card.ID, nil, card, true, questionActions{
@@ -1987,9 +2178,9 @@ func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
 // keep their outer column and collapsible worklog toggle ButtonBase mounted
 // across streaming deltas so hover highlight and HoverTransition stay stable
 // instead of flickering on every thinking/tool/text update.
-func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
+func (a *App) renderBotMessageRow(pal components.Palette, host botHost, msgID string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
 	kindMemo := ui.NewMemo(func() string {
-		a.sig.botsRev.Get()
+		watchBotHost(host)
 		_, m, _, ok := lookup()
 		if !ok {
 			return "__missing"
@@ -2008,18 +2199,18 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 		}
 		if kind != "assistant" {
 			ui.DynamicOn(func() botMsgSnapshot {
-				a.sig.botsRev.Get()
+				watchBotHost(host)
 				curBot, m, _, ok := lookup()
 				if !ok {
 					return botMsgSnapshot{id: msgID}
 				}
-				return a.snapshotBotMessage(curBot, m)
+				return a.snapshotBotMessage(host, curBot, m)
 			}, func(_ botMsgSnapshot) {
 				curBot, m, workdir, ok := lookup()
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotMessage(pal, curBot, m, workdir)
+				a.renderBotMessage(pal, host, curBot, m, workdir)
 			})
 			return
 		}
@@ -2028,12 +2219,12 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 		// per-delta body DynamicOn so streaming updates never recreate the toggle.
 		ui.Column().Key("amsg-"+msgID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.DynamicOn(func() botTriggerSnapshot {
-				a.sig.botsRev.Get()
+				watchBotHost(host)
 				_, m, _, ok := lookup()
 				if !ok {
 					return botTriggerSnapshot{}
 				}
-				triggerKind, triggerLabel, _ := m.ResolveTrigger(a.botMessageText(m))
+				triggerKind, triggerLabel, _ := m.ResolveTrigger(a.botMessageText(host, m))
 				return botTriggerSnapshot{
 					locale:       a.sig.locale.Get(),
 					triggerKind:  triggerKind,
@@ -2048,24 +2239,24 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				a.renderBotTriggerHeader(pal, "bot", m, ts.triggerKind, ts.triggerLabel)
 			})
 
-			a.renderBotWorkStatusReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, bool) {
+			a.renderBotWorkStatusReactive(pal, msgID, func() { watchBotHost(host) }, func() (bots.BotMessage, bool) {
 				_, m, _, ok := lookup()
 				return m, ok
 			})
 
-			a.renderBotTimelineGroupsReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, string, string, string, bool) {
+			a.renderBotTimelineGroupsReactive(pal, msgID, func() { watchBotHost(host) }, func() (bots.BotMessage, string, string, string, bool) {
 				_, m, workdir, ok := lookup()
 				if !ok {
 					return bots.BotMessage{}, "", "", "", false
 				}
-				rawText := a.botMessageText(m)
+				rawText := a.botMessageText(host, m)
 				_, _, bodyText := m.ResolveTrigger(rawText)
 				return m, rawText, bodyText, workdir, true
 			}, func(groupKey string, isFirst bool) bool {
-				st := a.ensureBotsState()
+				st := a.botsStateForHost(host)
 				return isBotWorklogGroupExpanded(st.expandedWorklog, msgID, groupKey, isFirst)
 			}, func(groupKey string, isFirst bool) {
-				st := a.ensureBotsState()
+				st := a.botsStateForHost(host)
 				if st.expandedWorklog == nil {
 					st.expandedWorklog = map[string]bool{}
 				}
@@ -2073,46 +2264,47 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				if st.transcriptHold != nil {
 					st.transcriptHold()
 				}
-				a.markBots()
+				markBotHost(host)
 			}, func(prose, workdir string) {
 				curBot, _, _, ok := lookup()
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotMarkdown(curBot, workdir, prose)
+				a.renderBotMarkdown(host, curBot, workdir, prose)
 			})
 
 			ui.DynamicOn(func() botAssistantBodySnapshot {
-				a.sig.botsRev.Get()
+				watchBotHost(host)
 				curBot, m, workdir, ok := lookup()
 				if !ok || curBot == nil {
 					return botAssistantBodySnapshot{}
 				}
-				return a.snapshotBotAssistantBody(curBot, m, workdir)
+				return a.snapshotBotAssistantBody(host, curBot, m, workdir)
 			}, func(snap botAssistantBodySnapshot) {
 				curBot, m, workdir, ok := lookup()
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotAssistantTail(pal, curBot, m, snap.bodyText, snap.tailText, workdir)
+				a.renderBotAssistantTail(pal, host, curBot, m, snap.bodyText, snap.tailText, workdir)
 			})
 		})
 	})
 }
 
-func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string) {
+func (a *App) renderBotAssistantTail(pal components.Palette, host botHost, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string) {
 	if strings.TrimSpace(tailText) != "" {
 		if m.Failed {
 			ui.Text(tailText).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 		} else {
-			a.renderBotMarkdown(b, workdir, tailText)
+			a.renderBotMarkdown(host, b, workdir, tailText)
 		}
 	}
-	a.renderBotQuestions(pal, m.ID)
+	a.renderBotQuestions(pal, host, m.ID)
 	if !m.Streaming && strings.TrimSpace(fullBodyText) != "" {
 		a.renderBotMessageCopyAction(pal, "bot-msg-"+m.ID, fullBodyText, false)
 	}
 	if m.WorkerRef != "" {
+		_, canMove := host.(botMoveWorkerHost)
 		for _, wk := range b.Workers {
 			if wk.ID != m.WorkerRef {
 				continue
@@ -2126,9 +2318,11 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 							ui.Text("Worker · "+w.ID).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						})
 						ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-							components.GhostButton(pal, a.t("bots.moveShort"), nil, pal.TextSecondary, false).Key("wkcard-move-" + m.ID + "-" + w.ID).OnClick(func() {
-								a.openMoveWorktreeModal(b.ID, w.ID)
-							})
+							if canMove {
+								components.GhostButton(pal, a.t("bots.moveShort"), nil, pal.TextSecondary, false).Key("wkcard-move-" + m.ID + "-" + w.ID).OnClick(func() {
+									a.openMoveWorktreeModal(b.ID, w.ID)
+								})
+							}
 							components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("wkcard-step-" + m.ID + "-" + w.ID).OnClick(func() {
 								a.openBotWorker(b.ID, w.ID)
 							})
@@ -2146,7 +2340,7 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 	if m.ItemRef != "" {
 		for _, item := range b.Items {
 			if item.ID == m.ItemRef {
-				a.renderInlineBotItemCard(pal, b, item)
+				a.renderInlineBotItemCard(pal, host, b, item)
 				break
 			}
 		}
@@ -2178,7 +2372,7 @@ func (a *App) renderBotContextResetDivider(pal components.Palette, keyPrefix str
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
 	})
 }
-func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
+func (a *App) renderBotMessage(pal components.Palette, host botHost, b *bots.Bot, m bots.BotMessage, workdir string) {
 	switch m.Kind {
 	case bots.MessageKindContextReset:
 		a.renderBotContextResetDivider(pal, "bot-", m)
@@ -2208,17 +2402,19 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 					ui.Text(a.t("bots.senderAllowed")).Style(s.FontSize(12), s.TextColor(pal.Success))
 				} else {
 					components.SecondaryButton(pal, a.t("bots.allowSender"), nil).Key("allow-" + b.ID + "-" + m.ID).OnClick(func() {
-						if err := a.ensureBotsManager().AllowBlockedSender(b.ID, m.ID); err != nil {
-							a.showToast(a.t("bots.allowSenderFailed"))
-						}
+						host.allowBlockedSender(b.ID, m.ID, string(m.ConnectorKind), m.SenderID, m.Sender, nil)
 					})
 				}
 			})
 		})
 	case "offer_connect":
-		a.renderInlineOfferConnectCard(pal, b, m)
+		if _, ok := host.(botInlineOffersHost); ok {
+			a.renderInlineOfferConnectCard(pal, b, m)
+		}
 	case "offer_create_bot":
-		a.renderInlineCreateBotOfferCard(pal, b, m)
+		if _, ok := host.(botInlineOffersHost); ok {
+			a.renderInlineCreateBotOfferCard(pal, b, m)
+		}
 	case "user":
 		ui.Column().Key("umsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).Children(func() {
 			if m.Sender != "" {
@@ -2241,10 +2437,10 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 		})
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			rawText := a.botMessageText(m)
+			rawText := a.botMessageText(host, m)
 			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(rawText)
 			a.renderBotTriggerHeader(pal, "bot", m, triggerKind, triggerLabel)
-			st := a.ensureBotsState()
+			st := a.botsStateForHost(host)
 			if st.expandedWorklog == nil {
 				st.expandedWorklog = map[string]bool{}
 			}
@@ -2252,11 +2448,11 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				if st.transcriptHold != nil {
 					st.transcriptHold()
 				}
-				a.markBots()
+				markBotHost(host)
 			}, func(prose string) {
-				a.renderBotMarkdown(b, workdir, prose)
+				a.renderBotMarkdown(host, b, workdir, prose)
 			})
-			a.renderBotAssistantTail(pal, b, m, bodyText, tailText, workdir)
+			a.renderBotAssistantTail(pal, host, b, m, bodyText, tailText, workdir)
 		})
 	}
 }
@@ -2751,7 +2947,7 @@ func (a *App) renderBotMessageCopyAction(pal components.Palette, copyKey, text s
 	})
 }
 
-func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bots.BotItem) {
+func (a *App) renderInlineBotItemCard(pal components.Palette, host botHost, b *bots.Bot, it bots.BotItem) {
 	if it.Resolved != "" || it.Status == bots.ItemClosed {
 		components.Inset(pal).Style(s.Padding(8, 12)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -2761,7 +2957,7 @@ func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bo
 		})
 		return
 	}
-	st := a.ensureBotsState()
+	st := a.botsStateForHost(host)
 	components.Card(pal).Style(s.Padding(12, 14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -2779,11 +2975,11 @@ func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bo
 					key := fmt.Sprintf("inline-item-%s-%d", it.ID, idx)
 					if idx == 0 {
 						components.PrimaryButton(pal, choice, nil).Key(key).OnClick(func() {
-							a.resolveBotItem(b, it, choice)
+							host.resolveItem(b.ID, it.ID, choice, nil)
 						})
 					} else {
 						components.SecondaryButton(pal, choice, nil).Key(key).OnClick(func() {
-							a.resolveBotItem(b, it, choice)
+							host.resolveItem(b.ID, it.ID, choice, nil)
 						})
 					}
 				}
@@ -2796,21 +2992,21 @@ func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bo
 						return
 					}
 					st.customDecision.Set("")
-					a.resolveBotItem(b, it, ans)
+					host.resolveItem(b.ID, it.ID, ans, nil)
 				})
 			})
 		})
 	})
 }
 
-func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.BotWorker) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
+func (a *App) renderBotWorkerStage(pal components.Palette, host botHost, b *bots.Bot, w *bots.BotWorker) {
+	st := a.botsStateForHost(host)
+	_, canMove := host.(botMoveWorkerHost)
 	botID, workerID := b.ID, w.ID
 	scrollKey := "wk:" + botID + ":" + workerID
 
 	lookupWorker := func() (*bots.Bot, *bots.BotWorker) {
-		curBot := mgr.BotByID(botID)
+		curBot := host.botByID(botID)
 		if curBot == nil {
 			return nil, nil
 		}
@@ -2823,7 +3019,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 	}
 
 	ui.Dynamic(func() {
-		a.sig.botsRev.Get()
+		watchBotHost(host)
 		curBot, curWk := lookupWorker()
 		if curBot == nil || curWk == nil {
 			return
@@ -2841,22 +3037,24 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
 				components.GhostButton(pal, "← "+ownerChatTitle, nil, pal.TextSecondary, false).Key("wk-back-chat").OnClick(func() {
-					a.openBotChat(curBot.ID, curWk.ChatID)
+					a.openBotChatOnHost(host, curBot.ID, curWk.ChatID)
 				})
 				ui.Text(curWk.Title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				components.Badge(pal.SurfaceMuted, pal.TextSecondary, curWk.RepoName+" · "+curWk.Branch)
-				components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("wk-hdr-move").OnClick(func() {
-					a.openMoveWorktreeModal(curBot.ID, curWk.ID)
-				})
+				if canMove {
+					components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("wk-hdr-move").OnClick(func() {
+						a.openMoveWorktreeModal(curBot.ID, curWk.ID)
+					})
+				}
 			})
 		})
 	})
 
 	const workerHdrID = "__worker_header__"
-	a.renderBotTranscriptList(pal, scrollKey, func() []string {
-		a.sig.botsRev.Get()
+	a.renderBotTranscriptList(pal, host, scrollKey, func() []string {
+		watchBotHost(host)
 		_, curWk := lookupWorker()
 		if curWk == nil {
 			return nil
@@ -2870,7 +3068,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 	}, func(rowID string) {
 		if rowID == workerHdrID {
 			ui.Dynamic(func() {
-				a.sig.botsRev.Get()
+				watchBotHost(host)
 				curBot, curWk := lookupWorker()
 				if curBot == nil || curWk == nil {
 					return
@@ -2889,7 +3087,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			})
 			return
 		}
-		a.renderBotMessageRow(pal, rowID, func() (*bots.Bot, bots.BotMessage, string, bool) {
+		a.renderBotMessageRow(pal, host, rowID, func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, curWk := lookupWorker()
 			if curBot == nil || curWk == nil {
 				return nil, bots.BotMessage{}, "", false
@@ -2929,7 +3127,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 						Key("bots-wk-composer").
 						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
 					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
+						watchBotHost(host)
 						curBot, curWk := lookupWorker()
 						if curBot == nil || curWk == nil {
 							return
@@ -2942,9 +3140,9 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							})
 							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 								wkRunKey := a.botRunKey(botViewWorker, workerID)
-								if a.isBotRunActive(wkRunKey) {
+								if host.isRunActive(wkRunKey) {
 									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("bots-wk-stop").OnClick(func() {
-										a.cancelBotRun(wkRunKey)
+										host.cancelWorker(botID, workerID)
 									})
 								} else {
 									components.Keycap(pal, "↵", false)
@@ -2961,19 +3159,21 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 	})
 }
 
-func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *bots.BotGroup) {
-	st := a.ensureBotsState()
+func (a *App) renderBotGroupStage(pal components.Palette, host botHost, g *bots.BotGroup) {
+	st := a.botsStateForHost(host)
+	_, canMention := host.(botMentionHost)
+	modeHost, canEditMode := host.(botGroupModeEditHost)
 	groupID := g.ID
 	scrollKey := "grp:" + groupID
 
 	lookupGroup := func() (*bots.BotGroup, []*bots.Bot) {
-		cur := mgr.GroupByID(groupID)
+		cur := host.groupByID(groupID)
 		if cur == nil {
 			return nil, nil
 		}
 		var mems []*bots.Bot
 		for _, mid := range cur.MemberBotIDs {
-			if mb := mgr.BotByID(mid); mb != nil {
+			if mb := host.botByID(mid); mb != nil {
 				mems = append(mems, mb)
 			}
 		}
@@ -2981,7 +3181,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 	}
 
 	ui.Dynamic(func() {
-		a.sig.botsRev.Get()
+		watchBotHost(host)
 		curGrp, _ := lookupGroup()
 		if curGrp == nil {
 			return
@@ -2999,13 +3199,20 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 				modeLabel = a.t("bots.groupModeCoordinator")
 			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				components.SecondaryButton(pal, modeLabel, nil).Key("grp-mode-" + curGrp.ID).OnClick(func() {
-					next := "mention"
-					if curGrp.ReplyMode == "mention" && len(curGrp.MemberBotIDs) > 0 {
-						next = curGrp.MemberBotIDs[0]
-					}
-					_ = mgr.SetGroupReplyMode(curGrp.ID, next)
-				})
+				if canEditMode {
+					components.SecondaryButton(pal, modeLabel, nil).Key("grp-mode-" + curGrp.ID).OnClick(func() {
+						next := "mention"
+						if curGrp.ReplyMode == "mention" && len(curGrp.MemberBotIDs) > 0 {
+							next = curGrp.MemberBotIDs[0]
+						}
+						if err := modeHost.setGroupReplyMode(curGrp.ID, next); err != nil {
+							a.showToast(err.Error())
+						}
+						markBotHost(host)
+					})
+				} else {
+					components.Badge(pal.SurfaceMuted, pal.TextSecondary, modeLabel)
+				}
 				components.GhostButton(pal, a.t("bots.deleteGroup"), icons.trash, pal.Danger, false).Key("grp-delete-" + curGrp.ID).OnClick(func() {
 					a.openDeleteGroupConfirm(curGrp)
 				})
@@ -3013,8 +3220,8 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 		})
 	})
 
-	a.renderBotTranscriptList(pal, scrollKey, func() []string {
-		a.sig.botsRev.Get()
+	a.renderBotTranscriptList(pal, host, scrollKey, func() []string {
+		watchBotHost(host)
 		curGrp, _ := lookupGroup()
 		if curGrp == nil {
 			return nil
@@ -3026,14 +3233,14 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 		return ids
 	}, func(msgID string) {
 		ui.DynamicOn(func() botMsgSnapshot {
-			a.sig.botsRev.Get()
+			watchBotHost(host)
 			curGrp, _ := lookupGroup()
 			if curGrp == nil {
 				return botMsgSnapshot{id: msgID}
 			}
 			for _, m := range curGrp.Messages {
 				if m.ID == msgID {
-					return a.snapshotBotMessage(mgr.BotByID(m.BotID), m)
+					return a.snapshotBotMessage(host, host.botByID(m.BotID), m)
 				}
 			}
 			return botMsgSnapshot{id: msgID}
@@ -3047,10 +3254,10 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					continue
 				}
 				if m.Kind == "user" {
-					a.renderBotMessage(pal, &bots.Bot{}, m, "")
+					a.renderBotMessage(pal, host, &bots.Bot{}, m, "")
 					return
 				}
-				mb := mgr.BotByID(m.BotID)
+				mb := host.botByID(m.BotID)
 				speakerName := m.BotID
 				speakerProv := ""
 				speakerAvatar := "whale"
@@ -3074,7 +3281,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							}
 						})
 					})
-					m.Text = a.botMessageText(m)
+					m.Text = a.botMessageText(host, m)
 					if m.Streaming && st.questions[m.ID] == nil && strings.TrimSpace(m.Text) == "" {
 						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 0, 27)).Children(func() {
 							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -3085,19 +3292,19 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							if m.Failed {
 								ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 							} else {
-								a.renderBotMarkdown(mb, "", m.Text)
+								a.renderBotMarkdown(host, mb, "", m.Text)
 							}
 							if !m.Streaming {
 								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, false)
 							}
 						})
 					}
-					a.renderBotQuestions(pal, m.ID)
+					a.renderBotQuestions(pal, host, m.ID)
 					if mb != nil && m.ItemRef != "" {
 						for _, item := range mb.Items {
 							if item.ID == m.ItemRef {
 								ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27)).Children(func() {
-									a.renderInlineBotItemCard(pal, mb, item)
+									a.renderInlineBotItemCard(pal, host, mb, item)
 								})
 								break
 							}
@@ -3109,18 +3316,19 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 		})
 	})
 
-	// Pinned Group Composer + floating above-composer @mention autocomplete popup
+	// Pinned Group Composer + optional above-composer @mention autocomplete popup
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
-			// Above-composer @mention autocomplete card (opens automatically on '@' or when clicking '@ Mention')
-			ui.Dynamic(func() {
-				a.sig.botsRev.Get()
-				curGrp, mems := lookupGroup()
-				if curGrp == nil {
-					return
-				}
-				a.renderBotGroupMentionMenu(pal, st, curGrp, mems)
-			})
+			if canMention {
+				ui.Dynamic(func() {
+					watchBotHost(host)
+					curGrp, mems := lookupGroup()
+					if curGrp == nil {
+						return
+					}
+					a.renderBotGroupMentionMenu(pal, host, st, curGrp, mems)
+				})
+			}
 
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
@@ -3129,9 +3337,11 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						Placeholder(a.tf("bots.groupPlaceholder", map[string]any{"name": g.Name})).
 						Lines(2, 5).
 						OnTextKey(func(k ui.TextKey) bool {
-							_, mems := lookupGroup()
-							if a.handleBotMentionKey(st, mems, k) {
-								return true
+							if canMention {
+								_, mems := lookupGroup()
+								if a.handleBotMentionKey(st, mems, k) {
+									return true
+								}
 							}
 							if k.Key != ui.KeyEnter {
 								return false
@@ -3151,68 +3361,71 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						Key("bots-grp-composer").
 						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
 
-					// Clean bottom toolbar: subtle "@ Mention" trigger + live mentioned recipient pills + Send/Stop
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-						ui.Dynamic(func() {
-							draft := st.composerDraft.Get()
-							a.sig.botsRev.Get()
-							curGrp, mems := lookupGroup()
-							if curGrp == nil {
-								return
-							}
-							mentioned, isAll := bots.ExtractMentionedBots(mems, draft)
-							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
-								components.GhostButton(pal, "@ "+a.t("bots.mentionTrigger"), nil, pal.TextSecondary, st.mentionForceOpen).
-									Key("grp-at-trigger-" + curGrp.ID).
-									OnClick(func() {
-										st.mentionForceOpen = !st.mentionForceOpen
-										st.mentionDismissed = false
-										st.mentionSel.Set(0)
-										a.markBots()
-									})
-								if isAll {
-									components.RemovableChip(pal, "grp-chip-all", "@"+a.t("bots.mentionAll"), icons.closeX).OnClick(func() {
-										a.removeBotMentionToken(st, "all")
-										a.removeBotMentionToken(st, a.t("bots.mentionAll"))
-									})
-								} else if len(mentioned) > 0 {
-									for _, mb := range mentioned {
-										targetName := mb.Name
-										targetSlug := mb.Slug
-										chip := ui.ButtonBase().Key("grp-chip-"+mb.ID).Label("@"+targetName).Style(
-											s.Padding(3, 8, 3, 5), s.Radius(components.RadiusPill),
-											s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
-											s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
-											s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
-										).OnClick(func() {
-											a.removeBotMentionToken(st, targetName)
-											a.removeBotMentionToken(st, targetSlug)
-										})
-										chip.Children(func() {
-											a.renderBotAvatar(pal, mb.Avatar, 16, nil)
-											ui.Text("@"+targetName).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-											ui.Icon(icons.closeX).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
-										})
-									}
+						if canMention {
+							ui.Dynamic(func() {
+								draft := st.composerDraft.Get()
+								watchBotHost(host)
+								curGrp, mems := lookupGroup()
+								if curGrp == nil {
+									return
 								}
+								mentioned, isAll := bots.ExtractMentionedBots(mems, draft)
+								ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
+									components.GhostButton(pal, "@ "+a.t("bots.mentionTrigger"), nil, pal.TextSecondary, st.mentionForceOpen).
+										Key("grp-at-trigger-" + curGrp.ID).
+										OnClick(func() {
+											st.mentionForceOpen = !st.mentionForceOpen
+											st.mentionDismissed = false
+											st.mentionSel.Set(0)
+											markBotHost(host)
+										})
+									if isAll {
+										components.RemovableChip(pal, "grp-chip-all", "@"+a.t("bots.mentionAll"), icons.closeX).OnClick(func() {
+											a.removeBotMentionToken(st, "all")
+											a.removeBotMentionToken(st, a.t("bots.mentionAll"))
+										})
+									} else if len(mentioned) > 0 {
+										for _, mb := range mentioned {
+											targetName := mb.Name
+											targetSlug := mb.Slug
+											chip := ui.ButtonBase().Key("grp-chip-"+mb.ID).Label("@"+targetName).Style(
+												s.Padding(3, 8, 3, 5), s.Radius(components.RadiusPill),
+												s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
+												s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
+												s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+											).OnClick(func() {
+												a.removeBotMentionToken(st, targetName)
+												a.removeBotMentionToken(st, targetSlug)
+											})
+											chip.Children(func() {
+												a.renderBotAvatar(pal, mb.Avatar, 16, nil)
+												ui.Text("@"+targetName).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+												ui.Icon(icons.closeX).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
+											})
+										}
+									}
+								})
 							})
-						})
+						} else {
+							ui.Box().Style(s.Grow(1))
+						}
 
 						ui.Dynamic(func() {
-							a.sig.botsRev.Get()
+							watchBotHost(host)
 							curGrp, _ := lookupGroup()
 							if curGrp == nil {
 								return
 							}
 							anyStreaming := false
 							for _, mid := range curGrp.MemberBotIDs {
-								if a.isBotRunActive(a.botRunKey(botViewGroup, curGrp.ID+":"+mid)) {
+								if host.isRunActive(a.botRunKey(botViewGroup, curGrp.ID+":"+mid)) {
 									anyStreaming = true
 									break
 								}
 							}
 							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								if anyStreaming {
+								if anyStreaming && !host.isRemote() {
 									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("bots-grp-stop").OnClick(func() {
 										for _, mid := range curGrp.MemberBotIDs {
 											a.cancelBotRun(a.botRunKey(botViewGroup, curGrp.ID+":"+mid))
@@ -3414,9 +3627,9 @@ func (a *App) handleBotMentionKey(st *botsUIState, members []*bots.Bot, k ui.Tex
 	return false
 }
 
-func (a *App) renderBotGroupMentionMenu(pal components.Palette, st *botsUIState, g *bots.BotGroup, members []*bots.Bot) {
+func (a *App) renderBotGroupMentionMenu(pal components.Palette, host botHost, st *botsUIState, g *bots.BotGroup, members []*bots.Bot) {
 	cur := st.composerDraft.Get()
-	a.sig.botsRev.Get()
+	watchBotHost(host)
 	if cur != st.mentionLastInput {
 		st.mentionLastInput = cur
 		st.mentionDismissed = false
@@ -3506,31 +3719,35 @@ func (a *App) renderBotGroupMentionMenu(pal components.Palette, st *botsUIState,
 // ============================================================================
 
 func (a *App) sendBotChatPrompt(botID, chatID string) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
-	if mgr == nil {
-		return
-	}
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	atts := cloneAttachments(st.composerAttachments)
+	var atts []Attachment
+	if _, ok := host.(botAttachmentsHost); ok {
+		atts = cloneAttachments(st.composerAttachments)
+	}
 	if txt == "" && len(atts) == 0 {
 		return
 	}
 	st.composerDraft.Set("")
 	st.composerAttachments = nil
-	b := mgr.BotByID(botID)
+	b := host.botByID(botID)
 	if b == nil {
 		return
 	}
 	if strings.HasPrefix(strings.ToLower(txt), "/worker ") {
 		task := strings.TrimSpace(txt[len("/worker "):])
 		if task != "" {
-			a.dispatchBotWorker(b, chatID, task)
+			host.dispatchWorker(botID, chatID, "", task, nil)
 			return
 		}
 	}
-	a.requestBotScrollBottom("chat:" + botID + ":" + chatID)
-	a.startBotChatTurnWithAttachments(b, chatID, txt, atts)
+	a.requestBotScrollBottomForHost(host, "chat:"+botID+":"+chatID)
+	if !host.isRemote() {
+		a.startBotChatTurnWithAttachments(b, chatID, txt, atts)
+		return
+	}
+	host.sendChatMessage(botID, chatID, txt, nil)
 }
 
 func (a *App) dispatchBotWorker(b *bots.Bot, chatID, prompt string) {
@@ -3645,37 +3862,30 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 }
 
 func (a *App) sendBotWorkerPrompt(botID, workerID string) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
-	if mgr == nil {
-		return
-	}
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	txt := strings.TrimSpace(st.composerDraft.Peek())
 	if txt == "" {
 		return
 	}
 	st.composerDraft.Set("")
-	b := mgr.BotByID(botID)
-	if b == nil {
+	if host.botByID(botID) == nil {
 		return
 	}
-	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, txt)
+	a.requestBotScrollBottomForHost(host, "wk:"+botID+":"+workerID)
+	host.sendWorkerMessage(botID, workerID, txt, nil)
 }
 
 func (a *App) sendBotGroupPrompt(groupID string) {
-	st := a.ensureBotsState()
-	mgr := a.ensureBotsManager()
-	if mgr == nil {
-		return
-	}
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	txt := strings.TrimSpace(st.composerDraft.Peek())
 	if txt == "" {
 		return
 	}
 	st.composerDraft.Set("")
-	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, txt)
+	a.requestBotScrollBottomForHost(host, "grp:"+groupID)
+	host.sendGroupMessage(groupID, txt, nil)
 }
 
 func (a *App) createQuickBotGroup() {

@@ -318,7 +318,7 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 			}
 			frameUntil(t, tt, "remote bots loaded with blocked card", func() bool {
 				r := app.remoteWorkspace()
-				return r != nil && r.bots != nil && r.bots.loaded && len(r.bots.snap.Bots) == 1
+				return r != nil && r.botsHost != nil && r.botsHost.loaded && len(r.botsHost.snap.Bots) == 1
 			})
 			tt.Advance(250 * time.Millisecond)
 
@@ -365,7 +365,7 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "remote-bots-security-"+tc.name+".png"), tt.Image())
 			}
 			r := app.remoteWorkspace()
-			r.bots.newUserDraft.Set("Feishu_User_88")
+			r.botsUI.newUserDraft.Set("Feishu_User_88")
 			tt.Frame()
 			if err := tt.Click(app.t("bots.add")); err != nil {
 				t.Fatalf("click remote add allowed user: %v", err)

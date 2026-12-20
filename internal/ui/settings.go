@@ -511,6 +511,9 @@ func (a *App) renderSettingsBotsSection(pal components.Palette, q string) bool {
 
 		components.SettingRow(pal, impTitle, impDesc, func() {
 			components.PrimaryButton(pal, a.t("bots.importFromOrca"), icons.refresh).Key("set-bots-import-orca").OnClick(func() {
+				if a.remoteWorkspace() != nil {
+					a.switchHost(remote.Host{})
+				}
 				a.closeSettings()
 				a.setActivePage("bots")
 				a.openImportBotModal()

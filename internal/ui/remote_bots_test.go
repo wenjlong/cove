@@ -145,23 +145,23 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 
 			frameUntil(t, tester, "remote bots snapshot loaded", func() bool {
 				r := app.remoteWorkspace()
-				return r != nil && r.bots != nil && r.bots.loaded && len(r.bots.snap.Bots) == 1 && r.bots.activeBotID == remoteBot.ID
+				return r != nil && r.botsHost != nil && r.botsHost.loaded && len(r.botsHost.snap.Bots) == 1 && r.botsUI.activeBotID == remoteBot.ID
 			})
 
 			// Ensure local bots are strictly isolated from remote snapshot.
 			r := app.remoteWorkspace()
-			if r.bots.snap.Bots[0].Name != "Remote PR Reviewer" {
-				t.Fatalf("unexpected remote bot: %+v", r.bots.snap.Bots[0])
+			if r.botsHost.snap.Bots[0].Name != "Remote PR Reviewer" {
+				t.Fatalf("unexpected remote bot: %+v", r.botsHost.snap.Bots[0])
 			}
 
 			// Send a message through the remote composer and wait for streamed reply via SSE.
-			r.bots.composerDraft.Set("Check remote build status")
+			r.botsUI.composerDraft.Set("Check remote build status")
 			tester.Frame()
 			if err := tester.Click(app.t("chat.send")); err != nil {
 				t.Fatalf("click remote send: %v", err)
 			}
 			frameUntil(t, tester, "remote bot streamed reply arrived via SSE", func() bool {
-				b := r.bots.botByID(remoteBot.ID)
+				b := r.botsHost.botByID(remoteBot.ID)
 				if b == nil || len(b.Chats) == 0 {
 					return false
 				}
@@ -188,7 +188,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			})
 
 			// Exercise Inspector tabs (Memory, Security + Permission dropdown, and Diff with a worker) to verify unique keys & zero render-time signal writes.
-			checkBotInspectorResize(t, app, tester, r.bots.inspectorTab, "remote-"+tc.name)
+			checkBotInspectorResize(t, app, tester, r.botsUI.inspectorTab, "remote-"+tc.name)
 			if err := tester.Click(app.t("bots.insp.memory")); err != nil {
 				t.Fatalf("click memory tab: %v", err)
 			}
@@ -203,7 +203,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatal(err)
 			}
 			frameUntil(t, tester, "remote SOUL saved and snapshot refreshed", func() bool {
-				return r.bots.snap.Bots[0].Soul == "Mock remote instructions"
+				return r.botsHost.snap.Bots[0].Soul == "Mock remote instructions"
 			})
 			if _, ok := tester.Find(app.t("bots.unsaved")); ok {
 				t.Fatal("saved remote draft still marked unsaved")
@@ -214,19 +214,19 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatal(err)
 			}
 			tester.Frame()
-			fact := r.bots.botByID(remoteBot.ID).Memories[0]
+			fact := r.botsHost.botByID(remoteBot.ID).Memories[0]
 			if err := tester.Click(fact.Fact); err != nil {
 				t.Fatal(err)
 			}
 			tester.Advance(300 * time.Millisecond)
-			r.bots.memory.editor.Set("Updated remote sample")
+			r.botsUI.memory.editor.Set("Updated remote sample")
 			tester.Frame()
 			if err := tester.Click(app.t("common.save")); err != nil {
 				t.Fatal(err)
 			}
 			frameUntil(t, tester, "remote memory edit", func() bool {
-				current := r.bots.botByID(remoteBot.ID).Memories[0]
-				return current.ID == fact.ID && current.Fact == "Updated remote sample" && !r.bots.memory.editing.Peek()
+				current := r.botsHost.botByID(remoteBot.ID).Memories[0]
+				return current.ID == fact.ID && current.Fact == "Updated remote sample" && !r.botsUI.memory.editing.Peek()
 			})
 			tester.Advance(300 * time.Millisecond)
 			if err := tester.Click(app.t("bots.insp.security")); err != nil {
@@ -238,19 +238,19 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatalf("click remote permission dropdown: %v", err)
 			}
 			tester.Frame()
-			if r.bots.permPickBotID == "" {
+			if r.botsUI.permPickerBotID == "" {
 				t.Fatalf("expected remote permission popover open")
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
-			if r.bots.permPickBotID != "" {
+			if r.botsUI.permPickerBotID != "" {
 				t.Fatalf("expected Escape to dismiss remote permission popover")
 			}
 			if err := tester.Click(app.t("bots.insp.diff")); err != nil {
 				t.Fatalf("click diff tab: %v", err)
 			}
 			frameUntil(t, tester, "remote worker diff load settled without render-time signal write", func() bool {
-				return r.bots.diffWorkerID != "" && !r.bots.diffLoading
+				return r.botsUI.diffWorkerID != "" && !r.botsUI.diffLoading
 			})
 
 			// Exercise redesigned Remote Create Bot modal open, floating avatar popover, & close.
@@ -258,7 +258,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatalf("click new bot: %v", err)
 			}
 			tester.Frame()
-			if !r.bots.createOpen.Peek() {
+			if !r.botsUI.createOpen.Peek() {
 				t.Fatalf("expected remote create bot modal to open")
 			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" && tc.name == "dark-en" {
@@ -274,7 +274,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
-			if !r.bots.createLinkedRepos["sample-project"] {
+			if !r.botsUI.createLinkedRepos["sample-project"] {
 				t.Fatal("expected a linked project before cancellation")
 			}
 			if err := tester.Click(app.t("common.cancel")); err != nil {
@@ -285,8 +285,8 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatal(err)
 			}
 			tester.Frame()
-			if len(r.bots.createLinkedRepos) != 0 {
-				t.Fatalf("new bot inherited cancelled project grants: %v", r.bots.createLinkedRepos)
+			if len(r.botsUI.createLinkedRepos) != 0 {
+				t.Fatalf("new bot inherited cancelled project grants: %v", r.botsUI.createLinkedRepos)
 			}
 		})
 	}
@@ -330,7 +330,7 @@ func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
 	}
 	frameUntil(t, tester, "legacy host detected as unsupported", func() bool {
 		r := app.remoteWorkspace()
-		return r != nil && r.bots != nil && r.bots.unsupported
+		return r != nil && r.botsHost != nil && r.botsHost.unsupported
 	})
 	tester.Advance(250 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -342,10 +342,10 @@ func attachSyntheticRemoteBots(app *App, snap remote.BotsSnapshot) *remoteWorksp
 	host := remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic Remote"}
 	app.switchHost(host)
 	r := app.remoteWorkspace()
-	rb := r.ensureBots()
-	rb.loaded = true
-	rb.unsupported = false
-	rb.applySnapshot(snap)
+	rh := r.ensureBotsHost()
+	rh.loaded = true
+	rh.unsupported = false
+	rh.applySnapshot(snap)
 	app.setActivePage("bots")
 	return r
 }
@@ -523,8 +523,8 @@ func TestRemoteBotsWorklogToggleExpandsAndCollapses(t *testing.T) {
 			if app.bots != nil && app.bots.expandedWorklog["rmsg-wl-1"] {
 				t.Fatal("remote worklog toggle leaked into local bots expandedWorklog state")
 			}
-			if !r.bots.expandedWorklog["rmsg-wl-1"] {
-				t.Fatal("expected remote worklog state recorded on remoteBotsState")
+			if !r.botsUI.expandedWorklog["rmsg-wl-1"] {
+				t.Fatal("expected remote worklog state recorded on remote botsUIState")
 			}
 
 			if err := tester.Click(summary); err != nil {
@@ -602,16 +602,16 @@ func TestRemoteBotsShortcutsAndToggleDiffPanelIsolation(t *testing.T) {
 			}
 
 			// Cmd+D and direct ToggleDiffPanel() toggle remote bots inspector, not hidden remote diff.
-			initialInsp := r.bots.inspectorOpen
+			initialInsp := r.botsUI.inspectorOpen
 			tester.Key(ui.Cmd, ui.KeyD)
 			tester.Frame()
-			if r.bots.inspectorOpen == initialInsp || r.diff || app.activePage != "bots" {
-				t.Fatalf("Cmd+D on remote-bots did not toggle remote inspector cleanly: insp=%v diff=%v page=%q", r.bots.inspectorOpen, r.diff, app.activePage)
+			if r.botsUI.inspectorOpen == initialInsp || r.diff || app.activePage != "bots" {
+				t.Fatalf("Cmd+D on remote-bots did not toggle remote inspector cleanly: insp=%v diff=%v page=%q", r.botsUI.inspectorOpen, r.diff, app.activePage)
 			}
 			app.ToggleDiffPanel()
 			tester.Frame()
-			if r.bots.inspectorOpen != initialInsp || r.diff || app.activePage != "bots" {
-				t.Fatalf("ToggleDiffPanel() on remote-bots did not toggle remote inspector cleanly: insp=%v diff=%v page=%q", r.bots.inspectorOpen, r.diff, app.activePage)
+			if r.botsUI.inspectorOpen != initialInsp || r.diff || app.activePage != "bots" {
+				t.Fatalf("ToggleDiffPanel() on remote-bots did not toggle remote inspector cleanly: insp=%v diff=%v page=%q", r.botsUI.inspectorOpen, r.diff, app.activePage)
 			}
 
 			// Switch back to local host and verify ToggleDiffPanel / workspace methods respect page guards.
@@ -987,8 +987,8 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 			}
 			tester.Advance(250 * time.Millisecond)
 
-			if r.bots.createProv != "codex" {
-				t.Fatalf("expected remote create modal default provider = %q, got %q", "codex", r.bots.createProv)
+			if r.botsUI.createProv != "codex" {
+				t.Fatalf("expected remote create modal default provider = %q, got %q", "codex", r.botsUI.createProv)
 			}
 			if err := tester.Click(providerDisplayName(ProviderCodex)); err != nil {
 				t.Fatalf("open remote create agent popover: %v (texts=%q)", err, tester.Texts())
@@ -1013,8 +1013,8 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 				t.Fatalf("select Kimi in remote agent popover: %v", err)
 			}
 			tester.Frame()
-			if r.bots.createProv != "kimi" {
-				t.Fatalf("expected createProv=kimi after click, got %q", r.bots.createProv)
+			if r.botsUI.createProv != "kimi" {
+				t.Fatalf("expected createProv=kimi after click, got %q", r.botsUI.createProv)
 			}
 			if err := tester.Click(app.t("common.cancel")); err != nil {
 				t.Fatalf("close remote create modal: %v", err)
@@ -1030,15 +1030,15 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 				},
 			}
 			r.started = true
-			r.bots.applySnapshot(remote.BotsSnapshot{HostName: "Legacy Remote"})
+			r.botsHost.applySnapshot(remote.BotsSnapshot{HostName: "Legacy Remote"})
 			tester.Frame()
 
 			if err := tester.Click(app.t("bots.createFirst")); err != nil {
 				t.Fatalf("reopen remote create modal (legacy fallback): %v", err)
 			}
 			tester.Advance(250 * time.Millisecond)
-			if r.bots.createProv != "codex" {
-				t.Fatalf("expected legacy fallback provider = %q, got %q", "codex", r.bots.createProv)
+			if r.botsUI.createProv != "codex" {
+				t.Fatalf("expected legacy fallback provider = %q, got %q", "codex", r.botsUI.createProv)
 			}
 			if err := tester.Click(providerDisplayName(ProviderCodex)); err != nil {
 				t.Fatalf("open legacy remote agent popover: %v", err)
@@ -1059,7 +1059,7 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 
 			// Case 3: Remote host has 0 enabled+installed agents -> shows noAgent state, never local fallback.
 			r.snapshot = core.Snapshot{Host: core.HostInfo{Name: "Empty Remote"}}
-			r.bots.applySnapshot(remote.BotsSnapshot{
+			r.botsHost.applySnapshot(remote.BotsSnapshot{
 				HostName: "Empty Remote",
 				Agents: []core.AgentInfo{
 					{ID: "claude", Name: "Claude", Enabled: true, Installed: false},
@@ -1071,8 +1071,8 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 				t.Fatalf("reopen remote create modal (empty agents): %v", err)
 			}
 			tester.Advance(250 * time.Millisecond)
-			if r.bots.createProv != "" {
-				t.Fatalf("expected empty createProv when remote host has no available agents, got %q", r.bots.createProv)
+			if r.botsUI.createProv != "" {
+				t.Fatalf("expected empty createProv when remote host has no available agents, got %q", r.botsUI.createProv)
 			}
 			if err := tester.Click(app.t("cli.noAvailableAgent")); err != nil {
 				t.Fatalf("click empty remote agent button: %v (texts=%q)", err, tester.Texts())
@@ -1181,18 +1181,18 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 			}
 			r := app.remoteWorkspace()
 			frameUntil(t, tester, "remote bot snapshot loaded", func() bool {
-				return r != nil && r.bots != nil && len(r.bots.snap.Bots) == 1
+				return r != nil && r.botsHost != nil && len(r.botsHost.snap.Bots) == 1
 			})
 
-			r.bots.inspectorOpen = true
-			r.bots.inspectorTab.Set(botInspMemory)
-			r.bots.memoryFileTab.Set(botMemMemory)
+			r.botsUI.inspectorOpen = true
+			r.botsUI.inspectorTab.Set(botInspMemory)
+			r.botsUI.memoryFileTab.Set(botMemMemory)
 			tester.Frame()
 
 			if !tester.HasText(app.t("bots.contextResetDivider")) {
 				t.Fatalf("expected remote context reset divider %q, got %q", app.t("bots.contextResetDivider"), tester.Texts())
 			}
-			wantDone := app.botDistillStatusLabel(r.bots.snap.DistillStatus[remoteBot.ID])
+			wantDone := app.botDistillStatusLabel(r.botsHost.snap.DistillStatus[remoteBot.ID])
 			if !tester.HasText(wantDone) {
 				t.Fatalf("expected remote distill status %q, got %q", wantDone, tester.Texts())
 			}
@@ -1201,7 +1201,7 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 			}
 
 			// Open remote distillation model picker and select an alternate Claude model.
-			inspScroll := r.bots.scrollState("insp:" + remoteBot.ID)
+			inspScroll := app.botScrollStateForHost(r.ensureBotsHost(), "insp:"+remoteBot.ID)
 			inspScroll.ScrollTo(0, 600)
 			tester.Frame()
 			if err := tester.Click(app.t("bots.distill.followBot")); err != nil {

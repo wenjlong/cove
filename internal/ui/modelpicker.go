@@ -753,12 +753,14 @@ func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func
 	if b == nil {
 		return
 	}
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	a.closeTabContextMenu()
 	a.closeQuotaPopover()
 	a.SimplePicker.Open = false
-	if a.bots != nil {
-		a.bots.newMenuOpen = false
-		a.bots.ctxMenuKind = ""
+	if st != nil {
+		st.newMenuOpen = false
+		st.ctxMenuKind = ""
 	}
 	if a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "distill" && a.ModelPicker.BotID == b.ID {
 		a.closeModelPicker()
@@ -773,8 +775,15 @@ func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func
 		curProv = Provider(agent.ParseProvider(dp))
 	}
 	if curProv == "" {
-		agents := a.botSelectableAgents()
-		curProv = a.preferredAgent(agents).Provider
+		if host.isRemote() {
+			catalog, _ := host.agentCatalog()
+			if agents := remoteBotAgentsFromCatalog(catalog); len(agents) > 0 {
+				curProv = agents[0].Provider
+			}
+		} else {
+			agents := a.botSelectableAgents()
+			curProv = a.preferredAgent(agents).Provider
+		}
 	}
 	a.ModelPicker = ModelPickerState{
 		Open:           true,
@@ -791,28 +800,36 @@ func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func
 		DistillFollow:  follow,
 		DistillOnPick:  onPick,
 	}
-	a.refreshWorkspaceModelsAsync(curProv, "")
+	if !host.isRemote() {
+		a.refreshWorkspaceModelsAsync(curProv, "")
+	}
 	a.markOverlays()
 }
 
 func (a *App) openBotModelPicker(target, botID string, curProv Provider, anchor ui.Rect) {
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	a.closeTabContextMenu()
 	a.closeQuotaPopover()
 	a.SimplePicker.Open = false
-	if a.bots != nil {
-		a.bots.newMenuOpen = false
-		a.bots.ctxMenuKind = ""
+	if st != nil {
+		st.newMenuOpen = false
+		st.ctxMenuKind = ""
 	}
 	isRemoteCreate := false
-	var st *botsUIState
 	if target == "create" {
-		st = a.ensureBotsState()
-		isRemoteCreate = st.createHostURL != ""
+		isRemoteCreate = host.isRemote() || st.createHostURL != ""
 	}
+	isRemote := host.isRemote() || isRemoteCreate
 	if curProv == "" {
-		if isRemoteCreate {
+		if isRemoteCreate && st.createHostURL != "" {
 			agents, _ := a.createBotSelectableAgents(st)
 			if len(agents) > 0 {
+				curProv = agents[0].Provider
+			}
+		} else if isRemote {
+			catalog, _ := host.agentCatalog()
+			if agents := remoteBotAgentsFromCatalog(catalog); len(agents) > 0 {
 				curProv = agents[0].Provider
 			}
 		} else {
@@ -833,7 +850,7 @@ func (a *App) openBotModelPicker(target, botID string, curProv Provider, anchor 
 		Anchor:     anchor,
 		SubmenuIdx: -1,
 	}
-	if isRemoteCreate {
+	if isRemoteCreate && st.createHostURL != "" {
 		if !st.createRemoteAgentsLoaded && !st.createRemoteAgentsLoading {
 			for i := range a.hosts.saved {
 				if a.hosts.saved[i].URL == st.createHostURL {
@@ -842,7 +859,7 @@ func (a *App) openBotModelPicker(target, botID string, curProv Provider, anchor 
 				}
 			}
 		}
-	} else {
+	} else if !isRemote {
 		a.refreshWorkspaceModelsAsync(curProv, "")
 	}
 	a.markOverlays()
@@ -1502,12 +1519,19 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 // cascading submenu + Speed tier) inside ui.Overlay so it works seamlessly above
 // both the New Bot modal and the Bot chat subheader.
 func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBounds ui.Rect) {
-	st := a.ensureBotsState()
+	host := a.activeBotHost()
+	st := a.activeBotsState()
 	isRemoteCreate := a.ModelPicker.BotTarget == "create" && st.createHostURL != ""
+	isRemoteHost := host.isRemote()
+	isRemote := isRemoteCreate || isRemoteHost
 	var agents []modelOption
 	agentsKnown := true
 	if isRemoteCreate {
 		agents, agentsKnown = a.createBotSelectableAgents(st)
+	} else if isRemoteHost {
+		catalog, known := host.agentCatalog()
+		agents = remoteBotAgentsFromCatalog(catalog)
+		agentsKnown = known
 	} else {
 		agents = a.botSelectableAgents()
 	}
@@ -1525,10 +1549,8 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			return a.ModelPicker.DistillCurProv, a.ModelPicker.DistillCurMdl, "", ""
 		}
 		if a.ModelPicker.BotTarget == "bot" {
-			if mgr := a.ensureBotsManager(); mgr != nil {
-				if b := mgr.BotByID(a.ModelPicker.BotID); b != nil {
-					return Provider(agent.ParseProvider(b.Provider)), b.Model, b.Effort, b.ServiceTier
-				}
+			if b := host.botByID(a.ModelPicker.BotID); b != nil {
+				return Provider(agent.ParseProvider(b.Provider)), b.Model, b.Effort, b.ServiceTier
 			}
 		}
 		a.ensureCreateBotAgentDefaults(st)
@@ -1544,7 +1566,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			if cb != nil {
 				cb(string(prov), modelID)
 			}
-			a.markBots()
+			markBotHost(host)
 			return
 		}
 		prevProv, prevModel, _, prevTier := curSelection()
@@ -1557,8 +1579,8 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			}
 		}
 		if a.ModelPicker.BotTarget == "bot" {
-			if mgr := a.ensureBotsManager(); mgr != nil && a.ModelPicker.BotID != "" {
-				_ = mgr.SetAgentAndModel(a.ModelPicker.BotID, string(prov), modelID, effort, tier)
+			if a.ModelPicker.BotID != "" {
+				host.setAgentAndModel(a.ModelPicker.BotID, string(prov), modelID, effort, tier, nil)
 			}
 		} else {
 			st.createProv = prov
@@ -1567,7 +1589,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			st.createServiceTier = tier
 		}
 		a.closeModelPicker()
-		a.markBots()
+		markBotHost(host)
 	}
 
 	const pad float32 = 12
@@ -1581,7 +1603,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 		}
 	}
 	estH := twoColH + 20
-	if isRemoteCreate && (!agentsKnown || len(agents) == 0) {
+	if isRemote && (!agentsKnown || len(agents) == 0) {
 		estH = 96
 	}
 	rawX := anchor.X
@@ -1597,13 +1619,13 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 	agentScroll := ui.NewScrollState()
 	currentModels := func() (Provider, []agent.ModelChoice) {
 		a.sig.overlayRev.Get()
-		a.sig.botsRev.Get()
+		watchBotHost(host)
 		activeProv, _, _, _ := curSelection()
 		prov := activeProv
 		if a.ModelPicker.Provider != "" {
 			prov = a.ModelPicker.Provider
 		}
-		if isRemoteCreate {
+		if isRemote {
 			valid := false
 			for _, opt := range agents {
 				if opt.Provider == prov {
@@ -1614,9 +1636,32 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			if !valid && len(agents) > 0 {
 				prov = agents[0].Provider
 			}
-			choices := a.createBotModelsForProvider(st, prov)
+			var choices []agent.ModelChoice
+			if isRemoteCreate {
+				choices = a.createBotModelsForProvider(st, prov)
+			} else {
+				catalog, _ := host.agentCatalog()
+				for _, ag := range catalog {
+					if Provider(agent.ParseProvider(ag.ID)) == prov {
+						choices = modelChoicesFromRemote(prov, ag.Models)
+						break
+					}
+				}
+				if len(choices) == 0 {
+					choices = a.modelsForWorkspace(prov, "")
+				}
+			}
 			if len(choices) == 0 {
 				choices = []agent.ModelChoice{{ID: "", Label: a.t("model.default")}}
+			}
+			if a.ModelPicker.BotTarget == "distill" {
+				flat := make([]agent.ModelChoice, len(choices))
+				copy(flat, choices)
+				for i := range flat {
+					flat[i].Efforts = nil
+					flat[i].DefaultEffort = ""
+				}
+				choices = flat
 			}
 			return prov, choices
 		}
@@ -1696,7 +1741,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 								ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
 									Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 							})
-							if !isRemoteCreate && viewingProv != "" && viewingProv != ProviderClaude {
+							if !isRemote && viewingProv != "" && viewingProv != ProviderClaude {
 								refBtn := ui.ButtonBase().Key("bot-refresh-models-"+string(viewingProv)).
 									Label(a.t("newWorktree.refreshModels")).
 									Style(
@@ -1736,7 +1781,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 								if cb != nil {
 									cb("", "")
 								}
-								a.markBots()
+								markBotHost(host)
 							}).Children(func() {
 								ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
 									renderProviderIcon(a.ModelPicker.DistillBotProv, 13, pal)
@@ -1788,7 +1833,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 											OnClick(func() {
 												a.ModelPicker.Provider = o.Provider
 												a.ModelPicker.SubmenuIdx = -1
-												if !isRemoteCreate {
+												if !isRemote {
 													a.refreshWorkspaceModelsAsync(o.Provider, "")
 												}
 												a.markOverlays()

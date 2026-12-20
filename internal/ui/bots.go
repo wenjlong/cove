@@ -627,6 +627,7 @@ func (a *App) closeBotsTransientMenus() bool {
 	}
 	if st.permPickerOpen {
 		st.permPickerOpen = false
+		st.permPickerBotID = ""
 		closed = true
 	}
 	if st.mentionForceOpen {

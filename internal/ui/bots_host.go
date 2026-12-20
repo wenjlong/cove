@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 )
+
+var errBotsUnavailable = errors.New("bots host unavailable")
 
 // botHostStatus reports the lifecycle and sync health of a Bot Host.
 type botHostStatus struct {
@@ -98,9 +101,9 @@ type botHost interface {
 
 	updateSoul(botID, soul string, onOK func())
 	updateHeartbeat(botID, heartbeat string, onOK func())
-	addMemory(botID, fact string, onOK func(bots.MemoryEntry))
-	updateMemory(botID, memID, fact string, onOK func())
-	forgetMemory(botID, memID string, onOK func())
+	addMemory(botID, fact string, onDone func(bots.MemoryEntry, error))
+	updateMemory(botID, memID, fact string, onDone func(error))
+	forgetMemory(botID, memID string, onDone func(error))
 	toggleUpkeep(botID, field string, onOK func())
 	setDistillModel(botID, provider, model string, onOK func())
 	tidyUpMemory(botID string, onOK func(bots.TidyUpResult))

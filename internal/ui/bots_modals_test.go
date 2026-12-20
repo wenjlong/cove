@@ -88,7 +88,7 @@ func TestBotsModalsRemoteCapabilitiesHiddenAndMenusWork(t *testing.T) {
 	defer a.Close()
 
 	bot := &bots.Bot{
-		ID:       "rb-1",
+		ID:       "rem-bot-1",
 		Name:     "RemoteBot",
 		Slug:     "remote-bot",
 		Provider: "claude",
@@ -98,7 +98,7 @@ func TestBotsModalsRemoteCapabilitiesHiddenAndMenusWork(t *testing.T) {
 	_, rh, st := newTestRemoteBotHost(t, a, remote.BotsSnapshot{
 		HostName: "Test Remote",
 		Bots:     []*bots.Bot{bot},
-		Groups:   []bots.BotGroup{{ID: "g1", Name: "Team", MemberBotIDs: []string{"rb-1"}}},
+		Groups:   []bots.BotGroup{{ID: "g1", Name: "Team", MemberBotIDs: []string{"rem-bot-1"}}},
 		Repos:    []string{"acme/app"},
 		Agents: []core.AgentInfo{{
 			ID:        "claude",

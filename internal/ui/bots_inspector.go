@@ -538,11 +538,11 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 				a.renderBotMemories(pal, &st.memory, botID, entriesMemo.Get(), func(change memoryChange, done func(error)) {
 					switch {
 					case change.forget:
-						host.forgetMemory(botID, change.ID, func() { done(nil) })
+						host.forgetMemory(botID, change.ID, done)
 					case change.ID != "":
-						host.updateMemory(botID, change.ID, change.Fact, func() { done(nil) })
+						host.updateMemory(botID, change.ID, change.Fact, done)
 					default:
-						host.addMemory(botID, change.Fact, func(bots.MemoryEntry) { done(nil) })
+						host.addMemory(botID, change.Fact, func(_ bots.MemoryEntry, err error) { done(err) })
 					}
 				})
 			})

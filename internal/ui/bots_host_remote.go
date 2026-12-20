@@ -39,40 +39,6 @@ type remoteBotHost struct {
 	connecting bool
 }
 
-// remoteBotsCompat is a temporary compile shim kept solely so T1's untouched
-// internal/ui/bots_modals.go compiles cleanly before T2 merges. Remove after
-// T2 updates bots_modals.go to read host.agentCatalog()/host.repos() directly.
-type remoteBotsCompat struct {
-	snap        remote.BotsSnapshot
-	loaded      bool
-	activeBotID string
-	activeChat  string
-	viewKind    botViewKind
-}
-
-func (r *remoteWorkspace) ensureBots() *remoteBotsCompat {
-	h := r.ensureBotsHost()
-	if r.bots == nil {
-		r.bots = &remoteBotsCompat{}
-	}
-	r.bots.snap = h.snap
-	r.bots.loaded = h.loaded
-	return r.bots
-}
-
-func (r *remoteWorkspace) refreshBots() {
-	h := r.ensureBotsHost()
-	if r.bots != nil && r.bots.activeBotID != "" {
-		st := h.uiState()
-		st.activeBotID = r.bots.activeBotID
-		st.activeChat = r.bots.activeChat
-		st.viewKind = r.bots.viewKind
-		r.bots.activeBotID = ""
-		r.bots.activeChat = ""
-	}
-	h.refresh()
-}
-
 // ensureBotsHost lazily creates this remote workspace's isolated remoteBotHost
 // and per-host botsUIState.
 func (r *remoteWorkspace) ensureBotsHost() *remoteBotHost {
@@ -115,13 +81,6 @@ func (h *remoteBotHost) post(ctx context.Context, fn func()) {
 func (h *remoteBotHost) applySnapshot(snap remote.BotsSnapshot) {
 	st := h.uiState()
 	h.snap = snap
-	if h.rw != nil {
-		if h.rw.bots == nil {
-			h.rw.bots = &remoteBotsCompat{}
-		}
-		h.rw.bots.snap = snap
-		h.rw.bots.loaded = h.loaded
-	}
 	if st == nil {
 		h.bump()
 		return
@@ -266,7 +225,24 @@ func (h *remoteBotHost) connect(ctx context.Context, host remote.Host) {
 }
 
 func (h *remoteBotHost) runAction(fn func(ctx context.Context, host remote.Host) error, onOK func()) {
+	h.runActionResult(fn, func(err error) {
+		if err != nil {
+			if h.app != nil {
+				h.app.showToast(err.Error())
+			}
+			return
+		}
+		if onOK != nil {
+			onOK()
+		}
+	})
+}
+
+func (h *remoteBotHost) runActionResult(fn func(ctx context.Context, host remote.Host) error, onDone func(error)) {
 	if h == nil || h.rw == nil || h.rw.ctx == nil || h.rw.ctx.Err() != nil {
+		if onDone != nil {
+			onDone(errBotsUnavailable)
+		}
 		return
 	}
 	ctx := h.rw.ctx
@@ -274,15 +250,14 @@ func (h *remoteBotHost) runAction(fn func(ctx context.Context, host remote.Host)
 	go func() {
 		err := fn(ctx, host)
 		h.post(ctx, func() {
+			if onDone != nil {
+				onDone(err)
+			} else if err != nil && h.app != nil {
+				h.app.showToast(err.Error())
+			}
 			if err != nil {
-				if h.app != nil {
-					h.app.showToast(err.Error())
-				}
 				h.bump()
 				return
-			}
-			if onOK != nil {
-				onOK()
 			}
 			h.refresh()
 		})
@@ -840,29 +815,31 @@ func (h *remoteBotHost) updateHeartbeat(botID, heartbeat string, onOK func()) {
 	}, onOK)
 }
 
-func (h *remoteBotHost) addMemory(botID, fact string, onOK func(bots.MemoryEntry)) {
+func (h *remoteBotHost) addMemory(botID, fact string, onDone func(bots.MemoryEntry, error)) {
 	var entry bots.MemoryEntry
-	h.runAction(func(ctx context.Context, host remote.Host) error {
+	h.runActionResult(func(ctx context.Context, host remote.Host) error {
 		var err error
 		entry, err = host.AddBotMemory(ctx, botID, fact)
 		return err
-	}, func() {
-		if onOK != nil {
-			onOK(entry)
+	}, func(err error) {
+		if onDone != nil {
+			onDone(entry, err)
+		} else if err != nil && h.app != nil {
+			h.app.showToast(err.Error())
 		}
 	})
 }
 
-func (h *remoteBotHost) updateMemory(botID, memID, fact string, onOK func()) {
-	h.runAction(func(ctx context.Context, host remote.Host) error {
+func (h *remoteBotHost) updateMemory(botID, memID, fact string, onDone func(error)) {
+	h.runActionResult(func(ctx context.Context, host remote.Host) error {
 		return host.UpdateBotMemory(ctx, botID, memID, fact)
-	}, onOK)
+	}, onDone)
 }
 
-func (h *remoteBotHost) forgetMemory(botID, memID string, onOK func()) {
-	h.runAction(func(ctx context.Context, host remote.Host) error {
+func (h *remoteBotHost) forgetMemory(botID, memID string, onDone func(error)) {
+	h.runActionResult(func(ctx context.Context, host remote.Host) error {
 		return host.ForgetBotMemory(ctx, botID, memID)
-	}, onOK)
+	}, onDone)
 }
 
 func (h *remoteBotHost) toggleUpkeep(botID, field string, onOK func()) {

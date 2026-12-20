@@ -254,10 +254,17 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			})
 
 			// Exercise redesigned Remote Create Bot modal open, floating avatar popover, & close.
-			if err := tester.Click(app.t("bots.new")); err != nil {
-				t.Fatalf("click new bot: %v", err)
+			openNewBot := func() {
+				if err := tester.Click(app.t("bots.new")); err != nil {
+					t.Fatalf("click new menu: %v", err)
+				}
+				tester.Frame()
+				if err := tester.Click(app.t("bots.menu.newBot")); err != nil {
+					t.Fatalf("click new bot menu item: %v", err)
+				}
+				tester.Frame()
 			}
-			tester.Frame()
+			openNewBot()
 			if !r.botsUI.createOpen.Peek() {
 				t.Fatalf("expected remote create bot modal to open")
 			}
@@ -277,14 +284,11 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			if !r.botsUI.createLinkedRepos["sample-project"] {
 				t.Fatal("expected a linked project before cancellation")
 			}
-			if err := tester.Click(app.t("common.cancel")); err != nil {
+			if err := tester.Click(app.t("common.close")); err != nil {
 				t.Fatalf("close create bot modal: %v", err)
 			}
 			tester.Advance(250 * time.Millisecond)
-			if err := tester.Click(app.t("bots.new")); err != nil {
-				t.Fatal(err)
-			}
-			tester.Frame()
+			openNewBot()
 			if len(r.botsUI.createLinkedRepos) != 0 {
 				t.Fatalf("new bot inherited cancelled project grants: %v", r.botsUI.createLinkedRepos)
 			}
@@ -994,10 +998,10 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 				t.Fatalf("open remote create agent popover: %v (texts=%q)", err, tester.Texts())
 			}
 			tester.Frame()
-			if _, ok := tester.Find("Codex"); !ok {
+			if _, ok := tester.Find("Codex ›"); !ok {
 				t.Fatalf("expected Codex in remote agent popover, texts=%q", tester.Texts())
 			}
-			if _, ok := tester.Find("Kimi"); !ok {
+			if _, ok := tester.Find("Kimi ›"); !ok {
 				t.Fatalf("expected Kimi in remote agent popover, texts=%q", tester.Texts())
 			}
 			if _, ok := tester.Find("Claude"); ok {
@@ -1009,14 +1013,18 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 			if _, ok := tester.Find("Pi"); ok {
 				t.Fatalf("unexpected local-only Pi in remote agent popover, texts=%q", tester.Texts())
 			}
-			if err := tester.Click("Kimi"); err != nil {
+			if err := tester.Click("Kimi ›"); err != nil {
 				t.Fatalf("select Kimi in remote agent popover: %v", err)
+			}
+			tester.Frame()
+			if err := tester.Click(app.t("model.default")); err != nil {
+				t.Fatalf("apply Kimi default model: %v (texts=%q)", err, tester.Texts())
 			}
 			tester.Frame()
 			if r.botsUI.createProv != "kimi" {
 				t.Fatalf("expected createProv=kimi after click, got %q", r.botsUI.createProv)
 			}
-			if err := tester.Click(app.t("common.cancel")); err != nil {
+			if err := tester.Click(app.t("common.close")); err != nil {
 				t.Fatalf("close remote create modal: %v", err)
 			}
 			tester.Advance(250 * time.Millisecond)
@@ -1052,7 +1060,7 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
-			if err := tester.Click(app.t("common.cancel")); err != nil {
+			if err := tester.Click(app.t("common.close")); err != nil {
 				t.Fatalf("close legacy remote create modal: %v", err)
 			}
 			tester.Advance(250 * time.Millisecond)

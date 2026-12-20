@@ -12,6 +12,8 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type failingWriteSecretStore struct {
@@ -342,12 +344,22 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 			})
 
 			// 2. Connectors inspector tab shows connector status badge from BotsSnapshot.
-			if err := tt.Click(app.t("bots.insp.connectors")); err != nil {
-				t.Fatalf("click remote connectors tab: %v", err)
+			// Pick the last matching RoleButton because zh-Hans also has a subheader "连接器" action button before the inspector tab bar.
+			var tabBtn ui.AccessInfo
+			foundTab := false
+			for _, node := range tt.AccessAll() {
+				if node.Role == ui.RoleButton && node.Name == app.t("bots.insp.connectors") {
+					tabBtn = node
+					foundTab = true
+				}
 			}
+			if !foundTab {
+				t.Fatalf("missing remote connectors tab button %q", app.t("bots.insp.connectors"))
+			}
+			tt.ClickAt(ui.Point{X: tabBtn.Bounds.X + tabBtn.Bounds.W/2, Y: tabBtn.Bounds.Y + tabBtn.Bounds.H/2})
 			tt.Frame()
 			if _, ok := tt.Find(app.t("bots.connection.missingSecret")); !ok {
-				t.Fatal("missingSecret connector status badge not shown in remote inspector")
+				t.Fatalf("missingSecret connector status badge %q not shown in remote inspector (tab=%d, texts=%q)", app.t("bots.connection.missingSecret"), app.remoteWorkspace().botsUI.inspectorTab.Peek(), tt.Texts())
 			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "remote-bots-connectors-"+tc.name+".png"), tt.Image())

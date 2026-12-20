@@ -416,9 +416,6 @@ func (a *App) selectCreateBotHost(st *botsUIState, host *remote.Host) {
 			if sess.botsHost != nil && len(sess.botsHost.snap.Agents) > 0 {
 				st.createRemoteAgents = slices.Clone(sess.botsHost.snap.Agents)
 				st.createRemoteAgentsLoaded = true
-			} else if sess.bots != nil && len(sess.bots.snap.Agents) > 0 {
-				st.createRemoteAgents = slices.Clone(sess.bots.snap.Agents)
-				st.createRemoteAgentsLoaded = true
 			} else if len(sess.snapshot.Agents) > 0 {
 				st.createRemoteAgents = slices.Clone(sess.snapshot.Agents)
 				st.createRemoteAgentsLoaded = true
@@ -426,11 +423,6 @@ func (a *App) selectCreateBotHost(st *botsUIState, host *remote.Host) {
 			if sess.botsHost != nil && sess.botsHost.loaded {
 				st.createRemoteRepos = make([]Repo, 0, len(sess.botsHost.snap.Repos))
 				for _, name := range sess.botsHost.snap.Repos {
-					st.createRemoteRepos = append(st.createRemoteRepos, Repo{Name: name})
-				}
-			} else if sess.bots != nil && sess.bots.loaded {
-				st.createRemoteRepos = make([]Repo, 0, len(sess.bots.snap.Repos))
-				for _, name := range sess.bots.snap.Repos {
 					st.createRemoteRepos = append(st.createRemoteRepos, Repo{Name: name})
 				}
 			}
@@ -1311,6 +1303,7 @@ func (a *App) renderBotPermPickerPopover(pal components.Palette, host botHost, s
 		}
 		dismiss := func() {
 			st.permPickerOpen = false
+			st.permPickerBotID = ""
 			a.bumpBotHostRev(host)
 		}
 		var prov agent.Provider
@@ -1350,6 +1343,8 @@ func (a *App) renderBotPermPickerPopover(pal components.Palette, host botHost, s
 
 		a.renderBotPermissionMenu(pal, st.permPickerAnchor, choices, curMode, dismiss, func(opt botPermChoice) {
 			st.permPickerOpen = false
+			chosenBotID := st.permPickerBotID
+			st.permPickerBotID = ""
 			switch {
 			case st.permPickerForSettings:
 				a.BotsDefaultPermission = opt.canonical
@@ -1364,8 +1359,8 @@ func (a *App) renderBotPermPickerPopover(pal components.Palette, host botHost, s
 					}
 				}
 				a.bumpBotHostRev(host)
-			case st.permPickerBotID != "":
-				host.setPermissionMode(st.permPickerBotID, opt.canonical, func() {
+			case chosenBotID != "":
+				host.setPermissionMode(chosenBotID, opt.canonical, func() {
 					a.showToast(a.tf("bots.toastPermUpdated", map[string]any{"mode": opt.label}))
 				})
 				a.bumpBotHostRev(host)
@@ -1798,6 +1793,17 @@ func (a *App) renderCreateBotModal(pal components.Palette, host botHost, st *bot
 					}
 				}
 				if selectedRemoteHost == nil {
+					if rw := a.remoteSession(st.createHostURL); rw != nil {
+						h := rw.host
+						selectedRemoteHost = &h
+						if strings.TrimSpace(h.Name) != "" {
+							curHost = h.Name
+						} else {
+							curHost = h.URL
+						}
+					}
+				}
+				if selectedRemoteHost == nil {
 					st.resetCreateHost("")
 				}
 			}
@@ -1914,14 +1920,6 @@ func (a *App) renderCreateBotModal(pal components.Palette, host botHost, st *bot
 										targetST.activeChat = ""
 									}
 									targetST.viewKind = botViewChat
-								}
-								if r.bots != nil {
-									r.bots.activeBotID = created.ID
-									if len(created.Chats) > 0 {
-										r.bots.activeChat = created.Chats[0].ID
-									}
-									r.bots.viewKind = botViewChat
-									r.refreshBots()
 								}
 							}
 							resolvedTarget.refresh()

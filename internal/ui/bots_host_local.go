@@ -725,57 +725,81 @@ func (h *localBotHost) updateHeartbeat(botID, heartbeat string, onOK func()) {
 	h.done()
 }
 
-func (h *localBotHost) addMemory(botID, fact string, onOK func(bots.MemoryEntry)) {
+func (h *localBotHost) addMemory(botID, fact string, onDone func(bots.MemoryEntry, error)) {
 	mgr := h.mgr()
 	if mgr == nil {
+		if onDone != nil {
+			onDone(bots.MemoryEntry{}, errBotsUnavailable)
+		}
 		return
 	}
 	go func() {
 		entry, err := mgr.AddMemory(botID, fact)
 		h.app.postOnUI(func() {
-			if h.fail(err) {
+			if err != nil {
+				if onDone != nil {
+					onDone(bots.MemoryEntry{}, err)
+				} else {
+					h.fail(err)
+				}
 				return
 			}
-			if onOK != nil {
-				onOK(entry)
+			if onDone != nil {
+				onDone(entry, nil)
 			}
 			h.done()
 		})
 	}()
 }
 
-func (h *localBotHost) updateMemory(botID, memID, fact string, onOK func()) {
+func (h *localBotHost) updateMemory(botID, memID, fact string, onDone func(error)) {
 	mgr := h.mgr()
 	if mgr == nil {
+		if onDone != nil {
+			onDone(errBotsUnavailable)
+		}
 		return
 	}
 	go func() {
 		err := mgr.UpdateMemory(botID, memID, fact)
 		h.app.postOnUI(func() {
-			if h.fail(err) {
+			if err != nil {
+				if onDone != nil {
+					onDone(err)
+				} else {
+					h.fail(err)
+				}
 				return
 			}
-			if onOK != nil {
-				onOK()
+			if onDone != nil {
+				onDone(nil)
 			}
 			h.done()
 		})
 	}()
 }
 
-func (h *localBotHost) forgetMemory(botID, memID string, onOK func()) {
+func (h *localBotHost) forgetMemory(botID, memID string, onDone func(error)) {
 	mgr := h.mgr()
 	if mgr == nil {
+		if onDone != nil {
+			onDone(errBotsUnavailable)
+		}
 		return
 	}
 	go func() {
 		err := mgr.ForgetMemory(botID, memID)
 		h.app.postOnUI(func() {
-			if h.fail(err) {
+			if err != nil {
+				if onDone != nil {
+					onDone(err)
+				} else {
+					h.fail(err)
+				}
 				return
 			}
-			if onOK != nil {
-				onOK()
+			if onDone != nil {
+				onDone(nil)
 			}
 			h.done()
 		})

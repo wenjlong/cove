@@ -105,7 +105,6 @@ type remoteWorkspace struct {
 	refreshing, dirty, full bool
 	writeCount              int
 	downloadingFiles        map[string]bool
-	bots                    *remoteBotsCompat
 	botsHost                *remoteBotHost
 	botsUI                  *botsUIState
 }

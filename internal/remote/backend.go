@@ -72,6 +72,7 @@ var (
 	_ queueBackend             = (*core.Engine)(nil)
 	_ extendedWorkspaceBackend = (*core.Engine)(nil)
 	_ hostAdminBackend         = (*core.Engine)(nil)
+	_ botApprovalBackend       = (*core.Engine)(nil)
 )
 
 // DefaultAuthPath returns the shared paired-devices store path used by both

@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"path"
@@ -10,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -3854,6 +3856,30 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	}
 	if t.background != nil && ap.HookApprovalID != "" {
 		return a.sendBackgroundAction(t, remote.DesktopAction{ApprovalID: ap.HookApprovalID, Decision: decision})
+	}
+	if !t.IsDemo && a.Engine != nil && ap.HookApprovalID != "" {
+		decStr := "approved"
+		switch decision {
+		case agent.ApprovalAllowAlways:
+			decStr = "always_allowed"
+		case agent.ApprovalDeny:
+			decStr = "denied"
+		}
+		if _, err := a.Engine.ResolveApproval(ap.HookApprovalID, decStr); err == nil {
+			ap.State = ApprovalApproved
+			outcome := "approved"
+			if decision == agent.ApprovalDeny {
+				ap.State = ApprovalDenied
+				outcome = "denied"
+			}
+			if tool := approvalTool(m, ap); tool != nil {
+				tool.Approval = outcome
+			}
+			t.refreshRequestStatus()
+			return true
+		} else if errors.Is(err, core.ErrApprovalResolved) {
+			return false
+		}
 	}
 	approved := decision != agent.ApprovalDeny
 	if ap.HookApprovalID != "" && !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision) {

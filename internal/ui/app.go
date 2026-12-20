@@ -23,6 +23,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/extsync"
 	"cove/internal/git"
 	"cove/internal/i18n"
@@ -86,6 +87,8 @@ type App struct {
 	checkResidentUpdateFunc func(context.Context) (remote.SyncStatus, error)
 	quitAppFunc             func()
 	closeOnce               sync.Once
+	engineMu                sync.Mutex
+	Engine                  *core.Engine
 	openURLFunc             func(string)
 	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
 	attachmentDir           string
@@ -1414,9 +1417,16 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	a.threadsPrune = false
 	indexOnly := len(dirtyWrites) == 0 && !pruneOrphans && onSaved == nil
 	batch := config.WorkspaceUpdate{Index: indexPrefs, Messages: dirtyWrites, Prune: pruneOrphans}
+	eng := a.Engine
 	save := func(u config.WorkspaceUpdate) error { return u.Save(prefsPath) }
 	if a.resident != nil {
 		save = a.resident.save
+	}
+	if eng != nil {
+		baseSave := save
+		save = func(u config.WorkspaceUpdate) error {
+			return eng.SaveWorkspaceUpdate(u, baseSave)
+		}
 	}
 	a.enqueuePersistJob(persistJob{
 		indexOnly: indexOnly,
@@ -2006,8 +2016,15 @@ func (a *App) closeLocked() {
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
 	}
+	var engHS *agent.HookServer
+	if a.Engine != nil {
+		engHS = a.Engine.HookServer()
+	}
+	a.closeEngine()
 	if a.HookServer != nil {
-		_ = a.HookServer.Close()
+		if a.HookServer != engHS {
+			_ = a.HookServer.Close()
+		}
 		a.HookServer = nil
 	}
 	if a.bots != nil && a.bots.mgr != nil {
@@ -3249,6 +3266,10 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
+		if a.Engine != nil && !a.Engine.HasActiveRun(t.ID) {
+			a.Engine.SyncThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
+			a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
+		}
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
 		return
@@ -4317,6 +4338,9 @@ func (a *App) removeRepo(repoID string) {
 	}
 	a.Repos = removeRepoByID(a.Repos, repoID)
 	a.cleanupRepoState(repoID)
+	if a.Engine != nil {
+		a.syncEngineReposAndPrefs(a.Engine)
+	}
 	if !isDemo {
 		a.threadsPrune = true
 	}

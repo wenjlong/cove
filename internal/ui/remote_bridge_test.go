@@ -48,8 +48,7 @@ func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
 			} {
 				a.applyAgentEvent(th, msg, ev, nil, false)
 			}
-			adapter := &desktopRemoteAdapter{app: a}
-			want := adapter.convertThreadLocked(th, nil, true).Messages[0]
+			want := a.convertDesktopThread(th, nil, true).Messages[0]
 			data, err := json.Marshal(want)
 			if err != nil {
 				t.Fatal(err)
@@ -106,8 +105,7 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 	}
 	assertTimeline := func(app *App, thread *Thread) {
 		t.Helper()
-		adapter := &desktopRemoteAdapter{app: app}
-		data, err := json.Marshal(adapter.convertThreadLocked(thread, nil, true).Messages[0])
+		data, err := json.Marshal(app.convertDesktopThread(thread, nil, true).Messages[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,19 +262,36 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 		t.Fatalf("expected mobile prompt and reply synced into desktop App, got len=%d", len(msgs))
 	}
 
-	// 4. Mobile resolves a desktop pending approval card in real time.
-	app.testMu.Lock()
-	ap := &ApprovalCard{
-		ID:       "ap-sync-1",
-		Headline: "Run git push",
-		State:    ApprovalPending,
+	// 4. Mobile resolves a live engine pending approval card in real time.
+	apRunner := newWBContractRunner()
+	apRunner.onStart = func(runCtx context.Context, req agent.RunRequest, onEvent func(agent.Event)) {
+		onEvent(agent.Event{
+			Kind:             agent.EventApproval,
+			ApprovalID:       "ap-sync-1",
+			ApprovalHeadline: "Run git push",
+			ToolLabel:        "Bash",
+			ToolCommand:      "git push",
+		})
+		<-runCtx.Done()
 	}
-	app.Threads[0].Status = StatusWaiting
-	app.Threads[0].Messages = append(app.Threads[0].Messages, &Message{
-		ID:        "msg-ap-1",
-		Approvals: []*ApprovalCard{ap},
-	})
-	app.testMu.Unlock()
+	app.Runner = apRunner
+	app.Engine.SetRunner(apRunner)
+	apSendReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/threads/th-live-1/messages",
+		strings.NewReader(`{"text":"trigger approval"}`))
+	apSendReq.Header.Set("Authorization", "Bearer "+token)
+	apSendReq.Header.Set("Content-Type", "application/json")
+	apSendResp, err := http.DefaultClient.Do(apSendReq)
+	if err != nil || apSendResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST approval trigger failed: %v %v", err, apSendResp)
+	}
+	apSendResp.Body.Close()
+	apDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(apDeadline) {
+		if len(app.Engine.Snapshot().Approvals) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	apReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/approvals/ap-sync-1",
 		strings.NewReader(`{"decision":"approved"}`))
@@ -288,12 +303,30 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	}
 	apResp.Body.Close()
 
-	app.testMu.Lock()
-	state := ap.State
-	app.testMu.Unlock()
+	var state ApprovalState
+	stateDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(stateDeadline) {
+		app.testMu.Lock()
+		for _, m := range app.Threads[0].Messages {
+			if m == nil {
+				continue
+			}
+			for _, card := range m.Approvals {
+				if card != nil && card.ID == "ap-sync-1" {
+					state = card.State
+				}
+			}
+		}
+		app.testMu.Unlock()
+		if state == ApprovalApproved {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if state != ApprovalApproved {
 		t.Fatalf("expected desktop ApprovalCard to become ApprovalApproved, got %v", state)
 	}
+	_ = app.Engine.CancelThread("th-live-1")
 
 	// 5. Mobile switches thread model via PATCH /api/v1/threads/{id}.
 	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/threads/th-live-1",
@@ -497,7 +530,7 @@ func TestMobileSyncAdvertisesTailscaleURLAndLANSwitch(t *testing.T) {
 	if uri := app.RemotePairingURI(); !strings.Contains(uri, url.QueryEscape(wantTS)) || !strings.Contains(uri, app.RemotePairingCode()) {
 		t.Fatalf("pairing URI should embed Tailscale URL and code, got %q", uri)
 	}
-	snap := (&desktopRemoteAdapter{app: app}).Snapshot()
+	snap := app.ensureEngine().Snapshot()
 	if snap.Host.TailscaleHost != "100.101.102.103:"+port {
 		t.Fatalf("snapshot TailscaleHost=%q", snap.Host.TailscaleHost)
 	}
@@ -660,11 +693,13 @@ func TestDesktopPhoneAttachmentMessage(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	app.attachmentDir = t.TempDir()
+	app.Runner = newWBContractRunner()
 	app.Threads = []*Thread{{ID: "synthetic-thread", Provider: ProviderCodex, Status: StatusReady}}
 	defer app.Close()
 
-	adapter := &desktopRemoteAdapter{app: app}
-	msg, err := adapter.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
+	eng := app.ensureEngine()
+	app.syncEngineReposAndPrefs(eng)
+	msg, err := eng.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
 		Attachments: []core.AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}},
 	})
 	if err != nil || msg.AttachedSummary != "mock.log" {
@@ -685,21 +720,22 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active}}
 	app.Runner = nil
 	app.Threads = []*Thread{thread}
-	adapter := &desktopRemoteAdapter{app: app}
-	msg, err := adapter.SendMessage(t.Context(), thread.ID, core.SendMessageInput{Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only", Attachments: []core.AttachmentUpload{{Name: "queued.log", Data: []byte("synthetic")}}})
+	eng := app.ensureEngine()
+	app.syncEngineReposAndPrefs(eng)
+	msg, err := eng.SendMessage(t.Context(), thread.ID, core.SendMessageInput{Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only", Attachments: []core.AttachmentUpload{{Name: "queued.log", Data: []byte("synthetic")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(thread.Messages) != 1 || !active.ThinkingLive || len(thread.Queue) != 1 {
 		t.Fatalf("expected follow-up to wait behind active turn: messages=%d, queue=%+v", len(thread.Messages), thread.Queue)
 	}
-	if msg.Text != "@sample.txt Follow-up" || msg.ID != thread.Queue[0].ID {
+	if msg.Text != "Follow-up" || msg.ID != thread.Queue[0].ID {
 		t.Fatalf("unexpected queued message receipt: %+v", msg)
 	}
 	if thread.Mode != "" {
 		t.Fatalf("queued permission mode changed active turn: %q", thread.Mode)
 	}
-	detail, err := adapter.ThreadByID(thread.ID)
+	detail, err := eng.ThreadByID(thread.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -716,7 +752,7 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	if len(response.Queued) != 1 || response.Queued[0].ID != msg.ID || response.Queued[0].Text != msg.Text || response.Queued[0].AttachedSummary != "queued.log" {
 		t.Fatalf("remote detail did not expose desktop queue: %s", payload)
 	}
-	summary := adapter.Snapshot().Threads[0]
+	summary := eng.Snapshot().Threads[0]
 	if len(summary.QueuedMessages) != 1 || summary.QueuedMessages[0].ID != msg.ID || len(summary.Messages) != 0 {
 		t.Fatalf("remote snapshot did not include the queue separately from the transcript: %+v", summary)
 	}
@@ -731,7 +767,7 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 		t.Fatalf("dispatched attachment content: %q, %v", data, err)
 	}
 
-	if queue := adapter.Snapshot().Threads[0].QueuedMessages; queue == nil || len(queue) != 0 {
+	if queue := eng.Snapshot().Threads[0].QueuedMessages; queue == nil || len(queue) != 0 {
 		t.Fatalf("remote snapshot did not publish an explicit empty queue: %#v", queue)
 	}
 }
@@ -769,7 +805,7 @@ func TestRemoteQueueActions(t *testing.T) {
 	request("mock-third", "promote", http.StatusOK)
 	request("mock-second", "remove", http.StatusOK)
 	request("mock-second", "send", http.StatusNotFound)
-	snap := (&desktopRemoteAdapter{app: app}).Snapshot().Threads[0]
+	snap := app.ensureEngine().Snapshot().Threads[0]
 	if !snap.CanManageQueue || len(snap.QueuedMessages) != 2 || snap.QueuedMessages[0].ID != "mock-third" || snap.QueuedMessages[1].ID != "mock-first" || !active.ThinkingLive {
 		t.Fatalf("unexpected queue after reorder and removal: %+v", snap)
 	}
@@ -786,7 +822,7 @@ func TestRemoteQueueActions(t *testing.T) {
 		steered = prompt
 		return true
 	})
-	bus := (&desktopRemoteAdapter{app: app}).Bus()
+	bus := app.ensureEngine().Bus()
 	seq := bus.Seq()
 	request("mock-first", "send", http.StatusOK)
 	replay, _, _, unsubscribe := bus.Subscribe(seq)
@@ -806,7 +842,7 @@ func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"workspace_mode":"quick","provider":"codex","model_label":"Mock Model","model_id":"mock-model","effort":"high"}`), &input); err != nil {
 		t.Fatal(err)
 	}
-	thread, err := (&desktopRemoteAdapter{app: app}).CreateThread(t.Context(), input)
+	thread, err := app.ensureEngine().CreateThread(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1142,8 +1178,9 @@ func TestCanceledDiffRefreshDoesNotStartWork(t *testing.T) {
 	th.WorktreePath = t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	adapter := &desktopRemoteAdapter{app: a}
-	if _, err := adapter.RefreshThreadDiffs(ctx, th.ID); err != context.Canceled {
+	eng := a.ensureEngine()
+	a.syncEngineReposAndPrefs(eng)
+	if _, err := eng.RefreshThreadDiffs(ctx, th.ID); err != context.Canceled {
 		t.Fatalf("canceled refresh should exit before starting Git, got %v", err)
 	}
 }
@@ -1154,13 +1191,12 @@ func TestRemoteWorkspaceModes(t *testing.T) {
 	th := a.activeThread()
 	th.Provider, th.WorktreePath = ProviderOpenCode, t.TempDir()
 	a.applySessionConfig(th, &Message{}, &agent.SessionConfig{Modes: []agent.PermissionOption{{ID: "allow-all", Label: "Sample"}, {ID: "plan", Label: "Review"}}})
-	d := desktopRemoteAdapter{app: a}
-	remote := d.convertThreadLocked(th, nil, true)
+	remote := a.convertDesktopThread(th, nil, true)
 	if len(remote.Permissions) < 2 || remote.Permissions[0].ID != "opencode:allow-all" || remote.Permissions[1].ID != "plan" {
 		t.Fatalf("remote modes=%v", remote.Permissions)
 	}
 	th.WorktreePath = t.TempDir()
-	if got := d.convertThreadLocked(th, nil, false); len(got.Permissions) != 0 {
+	if got := a.convertDesktopThread(th, nil, false); len(got.Permissions) != 0 {
 		t.Fatalf("other workspace modes=%v", got.Permissions)
 	}
 }
@@ -1179,7 +1215,7 @@ func TestDesktopRemoteBotApprovalBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Direction 1: Remote -> Desktop via desktopRemoteAdapter.ResolveBotApproval.
+	// Direction 1: Remote -> Desktop via core.Engine.ResolveBotApproval.
 	desktopAllow := make(chan bool, 1)
 	a.handleBotStreamApproval("bot::"+b.ID+"::"+b.Chats[0].ID, agent.Event{
 		Kind:             agent.EventApproval,
@@ -1193,8 +1229,8 @@ func TestDesktopRemoteBotApprovalBridge(t *testing.T) {
 		t.Fatal("expected Needs-You item from handleBotStreamApproval")
 	}
 	streamItem := liveBot.Items[0]
-	adapter := &desktopRemoteAdapter{app: a}
-	if !adapter.ResolveBotApproval(context.Background(), b.ID, streamItem.ID, streamItem.HookApprovalID, true) {
+	eng := a.ensureEngine()
+	if !eng.ResolveBotApproval(context.Background(), b.ID, streamItem.ID, streamItem.HookApprovalID, true) {
 		t.Fatal("expected ResolveBotApproval to resolve Desktop-owned stream approval")
 	}
 	select {
@@ -1334,8 +1370,7 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id
 	if !received || got.Kind != "thread.updated" || payload["thread_id"] != th.ID {
 		t.Fatalf("unexpected remote event from refreshWorkspaceModes: %+v", got)
 	}
-	d := desktopRemoteAdapter{app: a}
-	remote := d.convertThreadLocked(th, nil, false)
+	remote := a.convertDesktopThread(th, nil, false)
 	if len(remote.Permissions) != 1 || remote.Permissions[0].ID != "mimocode:custom" {
 		t.Fatalf("remote permissions = %+v", remote.Permissions)
 	}

@@ -27,10 +27,18 @@ type Repo struct {
 	Name  string `json:"name"`
 	Path  string `json:"path"`
 	// Older iOS clients require this key even when the workspace has no Git branch.
-	BaseBranch string   `json:"base_branch"`
-	Branches   []string `json:"branches,omitempty"`
-	NonGit     bool     `json:"non_git,omitempty"`
-	SubRepos   []string `json:"sub_repos,omitempty"`
+	BaseBranch     string   `json:"base_branch"`
+	CurrentBranch  string   `json:"current_branch,omitempty"`
+	DetachedHead   bool     `json:"detached_head,omitempty"`
+	Branches       []string `json:"branches,omitempty"`
+	NonGit         bool     `json:"non_git,omitempty"`
+	SubRepos       []string `json:"sub_repos,omitempty"`
+	RemoteHost     string   `json:"remote_host,omitempty"`
+	RemoteSlug     string   `json:"remote_slug,omitempty"`
+	AvatarPath     string   `json:"avatar_path,omitempty"`
+	Pinned         bool     `json:"pinned,omitempty"`
+	ExternalSource string   `json:"external_source,omitempty"`
+	ExternalID     string   `json:"external_id,omitempty"`
 }
 
 // PlanStep represents one checklist item inside an assistant turn.
@@ -83,27 +91,39 @@ type MessageFile struct {
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
 	saved             *config.SavedMessage
-	ID                string           `json:"id"`
-	Role              string           `json:"role"` // "user", "assistant"
-	Text              string           `json:"text"`
-	AttachedSummary   string           `json:"attached_summary,omitempty"`
-	ReasoningDuration string           `json:"reasoning_duration,omitempty"`
-	ReasoningSteps    []string         `json:"reasoning_steps,omitempty"`
-	PlanSteps         []PlanStep       `json:"plan_steps,omitempty"`
-	Tools             []ToolCall       `json:"tools,omitempty"`
-	Timeline          []TimelineEntry  `json:"timeline,omitempty"`
-	IsStreaming       bool             `json:"is_streaming,omitempty"`
-	Questions         []Questionnaire  `json:"questions,omitempty"`
-	ChangedFiles      []DiffFile       `json:"changed_files,omitempty"`
-	CI                []config.SavedCI `json:"ci,omitempty"`
-	Images            []MessageImage   `json:"images,omitempty"`
-	ImageFiles        []string         `json:"-"` // Host-only attachment paths.
-	Files             []MessageFile    `json:"files,omitempty"`
-	AttachmentFiles   []string         `json:"-"` // Host-only non-image attachment paths.
+	ID                string               `json:"id"`
+	Role              string               `json:"role"` // "user", "assistant"
+	Text              string               `json:"text"`
+	AttachedSummary   string               `json:"attached_summary,omitempty"`
+	ReasoningDuration string               `json:"reasoning_duration,omitempty"`
+	ReasoningSteps    []string             `json:"reasoning_steps,omitempty"`
+	PlanSteps         []PlanStep           `json:"plan_steps,omitempty"`
+	Tools             []ToolCall           `json:"tools,omitempty"`
+	Timeline          []TimelineEntry      `json:"timeline,omitempty"`
+	IsStreaming       bool                 `json:"is_streaming,omitempty"`
+	Questions         []Questionnaire      `json:"questions,omitempty"`
+	ChangedFiles      []DiffFile           `json:"changed_files,omitempty"`
+	CI                []config.SavedCI     `json:"ci,omitempty"`
+	Images            []MessageImage       `json:"images,omitempty"`
+	ImageFiles        []string             `json:"-"` // Host-only attachment paths.
+	Files             []MessageFile        `json:"files,omitempty"`
+	AttachmentFiles   []string             `json:"-"` // Host-only non-image attachment paths.
+	HandoffFrom       string               `json:"handoff_from,omitempty"`
+	HandoffTo         string               `json:"handoff_to,omitempty"`
+	Usage             *config.SavedUsage   `json:"usage,omitempty"`
+	Suggestions       []string             `json:"suggestions,omitempty"`
+	CreatedPR         *config.SavedPRBadge `json:"created_pr,omitempty"`
 
 	savedQuestions   []byte // Preserve desktop history without reviving its RPC actions.
 	activities       []ToolCall
 	timelineRecorded bool
+	PermissionMode   agent.PermissionMode `json:"-"` // Preserved on queued messages for UI projection.
+}
+
+// TimelineRecorded reports whether timeline entries were recorded directly by
+// the turn stream rather than synthesized from legacy flat tool/text fields.
+func (m Message) TimelineRecorded() bool {
+	return m.timelineRecorded
 }
 
 // DiffLine is one line in a structured unified diff returned to mobile clients.
@@ -128,37 +148,54 @@ type DiffFile struct {
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
 	saved             *config.SavedThread
-	ID                string                   `json:"id"`
-	RepoID            string                   `json:"repo_id,omitempty"`
-	RepoName          string                   `json:"repo_name"`
-	Title             string                   `json:"title"`
-	CustomTitle       string                   `json:"custom_title,omitempty"`
-	Pinned            bool                     `json:"pinned,omitempty"`
-	Snippet           string                   `json:"snippet"`
-	Branch            string                   `json:"branch"`
-	BaseBranch        string                   `json:"base_branch"`
-	WorktreePath      string                   `json:"worktree_path,omitempty"`
-	Workspace         string                   `json:"workspace,omitempty"` // "worktree", "main", "quick"
-	Provider          string                   `json:"provider"`
-	Model             string                   `json:"model"`
-	ModelID           string                   `json:"model_id,omitempty"`
-	Effort            string                   `json:"effort,omitempty"`
-	SessionID         string                   `json:"session_id,omitempty"`
-	Unread            bool                     `json:"unread,omitempty"`
-	Status            string                   `json:"status"` // "waiting", "running", "ready"
-	UpdatedAt         time.Time                `json:"updated_at"`
-	Added             int                      `json:"added"`
-	Deleted           int                      `json:"deleted"`
-	PRNumber          string                   `json:"pr_number,omitempty"`
-	PRURL             string                   `json:"pr_url,omitempty"`
-	Messages          []Message                `json:"messages,omitempty"`
-	CanManageQueue    bool                     `json:"can_manage_queue,omitempty"`
-	QueuedMessages    []Message                `json:"queued_messages"`
-	Diffs             []DiffFile               `json:"diffs,omitempty"`
-	PermissionMode    agent.PermissionMode     `json:"permission_mode,omitempty"`
-	Permissions       []PermissionOption       `json:"permissions,omitempty"`
-	AvailableCommands []agent.SlashCommand     `json:"available_commands,omitempty"`
-	ReviewNotes       []config.SavedReviewNote `json:"review_notes,omitempty"`
+	ID                string                     `json:"id"`
+	RepoID            string                     `json:"repo_id,omitempty"`
+	RepoName          string                     `json:"repo_name"`
+	Title             string                     `json:"title"`
+	CustomTitle       string                     `json:"custom_title,omitempty"`
+	Pinned            bool                       `json:"pinned,omitempty"`
+	Snippet           string                     `json:"snippet"`
+	Branch            string                     `json:"branch"`
+	BaseBranch        string                     `json:"base_branch"`
+	WorktreePath      string                     `json:"worktree_path,omitempty"`
+	Workspace         string                     `json:"workspace,omitempty"` // "worktree", "main", "quick"
+	Provider          string                     `json:"provider"`
+	Model             string                     `json:"model"`
+	ModelID           string                     `json:"model_id,omitempty"`
+	Effort            string                     `json:"effort,omitempty"`
+	ServiceTier       string                     `json:"service_tier,omitempty"`
+	ServiceTiers      []agent.ServiceTier        `json:"service_tiers,omitempty"`
+	CurrentTier       string                     `json:"current_tier,omitempty"`
+	ContextWindowID   string                     `json:"context_window_id,omitempty"`
+	ContextOptions    *agent.ContextWindowConfig `json:"-"`
+	ContextUsed       int                        `json:"context_used,omitempty"`
+	ContextWindow     int                        `json:"context_window,omitempty"`
+	Goal              *config.SavedGoal          `json:"goal,omitempty"`
+	ForkPending       bool                       `json:"fork_pending,omitempty"`
+	Tasks             []agent.BackgroundTask     `json:"tasks,omitempty"`
+	HandoffSource     string                     `json:"handoff_source,omitempty"`
+	HandoffGoal       string                     `json:"handoff_goal,omitempty"`
+	ImportedDir       *string                    `json:"imported_dir,omitempty"`
+	ExternalSource    string                     `json:"external_source,omitempty"`
+	ExternalID        string                     `json:"external_id,omitempty"`
+	ExternalUpdatedAt string                     `json:"external_updated_at,omitempty"`
+	ExternalMsgCount  int                        `json:"external_msg_count,omitempty"`
+	SessionID         string                     `json:"session_id,omitempty"`
+	Unread            bool                       `json:"unread,omitempty"`
+	Status            string                     `json:"status"` // "waiting", "running", "ready"
+	UpdatedAt         time.Time                  `json:"updated_at"`
+	Added             int                        `json:"added"`
+	Deleted           int                        `json:"deleted"`
+	PRNumber          string                     `json:"pr_number,omitempty"`
+	PRURL             string                     `json:"pr_url,omitempty"`
+	Messages          []Message                  `json:"messages,omitempty"`
+	CanManageQueue    bool                       `json:"can_manage_queue,omitempty"`
+	QueuedMessages    []Message                  `json:"queued_messages"`
+	Diffs             []DiffFile                 `json:"diffs,omitempty"`
+	PermissionMode    agent.PermissionMode       `json:"permission_mode,omitempty"`
+	Permissions       []PermissionOption         `json:"permissions,omitempty"`
+	AvailableCommands []agent.SlashCommand       `json:"available_commands,omitempty"`
+	ReviewNotes       []config.SavedReviewNote   `json:"review_notes,omitempty"`
 	customTitle       string
 	serviceTier       string
 	queue             []queuedMessage
@@ -168,6 +205,7 @@ type Thread struct {
 // Approval represents an interactive tool permission gate (PreToolUse hook or ACP).
 type Approval struct {
 	ID                   string    `json:"id"`
+	HookApprovalID       string    `json:"hook_approval_id,omitempty"`
 	ThreadID             string    `json:"thread_id"`
 	RepoName             string    `json:"repo_name"`
 	Branch               string    `json:"branch"`

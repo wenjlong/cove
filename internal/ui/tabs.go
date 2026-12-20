@@ -771,6 +771,9 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 	bumpSig(th.turnRev)
 	if !th.IsDemo {
 		a.savePreferences()
+		if a.Engine != nil {
+			a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
+		}
 	}
 	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 }

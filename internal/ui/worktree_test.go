@@ -265,10 +265,11 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			}
 			savePNG(t, filepath.Join(dir, "cove-worktree-protected-"+mode+".png"), tester.Image())
 		}
-		adapter := &desktopRemoteAdapter{app: app}
+		eng := app.ensureEngine()
+		app.syncEngineReposAndPrefs(eng)
 		deleteThread := func(discardIgnored bool) error {
 			result := make(chan error, 1)
-			go func() { result <- adapter.DeleteThread(t.Context(), thread.ID, true, discardIgnored) }()
+			go func() { result <- eng.DeleteThread(t.Context(), thread.ID, true, discardIgnored) }()
 			frameUntil(t, tester, "remote worktree removal", func() bool { return len(result) > 0 })
 			return <-result
 		}

@@ -133,8 +133,9 @@ func TestAsyncQuestionRemote(t *testing.T) {
 	if len(cards) != 1 {
 		t.Fatal("missing async question")
 	}
-	d := &desktopRemoteAdapter{app: a}
-	err := d.AnswerQuestion(t.Context(), th.ID, questionCardID(m, cards[0]), core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}})
+	eng := a.ensureEngine()
+	a.syncEngineReposAndPrefs(eng)
+	err := eng.AnswerQuestion(t.Context(), th.ID, questionCardID(m, cards[0]), core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}})
 	if err != nil || len(th.Queue) != 1 || th.Queue[0].Text != "> Which shape?\n\nSquare" || len(th.pendingQuestionCards(m)) != 0 || !m.ThinkingLive {
 		t.Fatalf("reply %v queue %+v", err, th.Queue)
 	}
@@ -191,8 +192,7 @@ func TestFeedAsyncEcho(t *testing.T) {
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
 	a.Threads = []*Thread{th}
 	a.applyAgentEvent(th, m, q, nil, false)
-	d := &desktopRemoteAdapter{app: a}
-	snap := d.convertThreadLocked(th, nil, true).Messages[0]
+	snap := a.convertDesktopThread(th, nil, true).Messages[0]
 	if len(snap.Questions) != 1 || snap.Questions[0].BeforeText == nil || *snap.Questions[0].BeforeText != "Mock introduction." || m.Text != snap.Text {
 		t.Fatal("missing mobile presentation or changed original text")
 	}
@@ -243,7 +243,7 @@ func TestAsyncQuestionAbnormalExit(t *testing.T) {
 			} else {
 				a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone, Outcome: outcome}, nil, false)
 			}
-			snap := (&desktopRemoteAdapter{app: a}).convertThreadLocked(th, nil, true).Messages[0]
+			snap := a.convertDesktopThread(th, nil, true).Messages[0]
 			if th.pendingAsyncQuestions() != 0 || len(snap.Questions) != 0 {
 				t.Fatal("question still pending after abnormal exit")
 			}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/process"
@@ -50,9 +51,13 @@ func (a *App) EnableLiveRuntime() {
 		a.tailscaleDetect = remote.DetectTailscaleSystem
 	}
 	if a.HookServer == nil {
-		if hs, err := agent.StartHookServer(a.HookPort, a.handleHookEvent); err == nil {
+		if eng := a.ensureEngineWithHooks(true); eng != nil && eng.HookServer() != nil {
+			a.HookServer = eng.HookServer()
+		} else if hs, err := agent.StartHookServer(a.HookPort, a.handleHookEvent); err == nil {
 			a.HookServer = hs
 		}
+	} else if eng := a.ensureEngine(); eng != nil {
+		a.syncEngineReposAndPrefs(eng)
 	}
 	if a.openTerminal != nil {
 		// Initialize Bots manager on live desktop startup so scheduled tasks &
@@ -782,6 +787,9 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 			a.Repos[i].RemoteHost = info.RemoteHost
 			a.Repos[i].RemoteSlug = info.RemoteSlug
 			a.Repos[i].IsDemo = false
+			if a.Engine != nil {
+				a.syncEngineReposAndPrefs(a.Engine)
+			}
 			return a.Repos[i]
 		}
 	}
@@ -801,6 +809,9 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		IsDemo:        false,
 	}
 	a.Repos = append([]Repo{repo}, a.Repos...)
+	if a.Engine != nil {
+		a.syncEngineReposAndPrefs(a.Engine)
+	}
 	if allDemo {
 		// Create replacement blank tabs after a.Repos is populated so newBlankTab
 		// picks the right default mode and branch for the newly registered project.
@@ -1238,6 +1249,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	}
 	defer func() {
 		if th != nil {
+			if !th.IsDemo && a.Engine != nil && !a.Engine.HasActiveRun(th.ID) &&
+				(ev.Kind == agent.EventDone || ev.Kind == agent.EventQuestions || ev.Kind == agent.EventApproval || ev.Kind == agent.EventError) {
+				a.Engine.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+				a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
+			}
 			switch ev.Kind {
 			case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
 				a.publishRemoteDelta(th.ID)
@@ -1685,6 +1701,13 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
+			if !th.IsDemo && a.Engine != nil && !a.Engine.HasActiveRun(th.ID) {
+				qm := make([]core.Message, 0, len(th.Queue))
+				for _, q := range th.Queue {
+					qm = append(qm, remoteQueuedMessage(q))
+				}
+				a.Engine.SyncThreadQueue(th.ID, qm)
+			}
 			a.dispatchQueuedMessage(nil, th, next)
 			return
 		}
@@ -1871,6 +1894,9 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 	if th.background != nil {
 		th.RunHandle.Cancel()
 		return
+	}
+	if !th.IsDemo && a.Engine != nil && a.Engine.HasActiveRun(th.ID) {
+		_ = a.Engine.CancelThread(th.ID)
 	}
 	if th.runningMessage != nil {
 		m = th.runningMessage

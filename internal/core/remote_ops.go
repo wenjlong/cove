@@ -52,37 +52,103 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 		}
 		e.persistLocked()
 		e.mu.Unlock()
-		e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
+		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 		return true, nil
 	case "remove":
 		th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
 		e.persistLocked()
 		e.mu.Unlock()
-		e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
+		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 		return true, nil
 	case "send":
-		if idx > 0 {
-			item := th.queue[idx]
-			th.queue = append([]queuedMessage{item}, append(th.queue[:idx], th.queue[idx+1:]...)...)
+		if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
+			e.mu.Unlock()
+			return false, ErrWorktreeBusy
 		}
-		active := e.activeRuns[threadID]
-		e.persistLocked()
+		if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
+			e.mu.Unlock()
+			return false, ErrQuestionPending
+		}
+		steer := e.onQueueSteer
 		e.mu.Unlock()
-		if active != nil {
-			// Cancel active turn so finishTurn immediately dispatches the promoted head.
-			_ = e.CancelThread(threadID)
-		} else {
-			// Idle thread: pop and start now.
+		if steer != nil && steer(ctx, threadID, messageID) {
 			e.mu.Lock()
-			th = e.findThreadLocked(threadID)
-			if th != nil && len(th.queue) > 0 && e.activeRuns[threadID] == nil {
-				next := th.queue[0]
-				th.queue = th.queue[1:]
-				_ = e.startTurnLocked(ctx, th, next.message, next.input, next.attachments)
+			if th = e.findThreadLocked(threadID); th != nil {
+				th.queue = slices.DeleteFunc(th.queue, func(q queuedMessage) bool { return q.message.ID == messageID })
+				e.persistLocked()
 			}
 			e.mu.Unlock()
+			e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+			return true, nil
 		}
-		e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
+		e.mu.Lock()
+		th = e.findThreadLocked(threadID)
+		if th == nil {
+			e.mu.Unlock()
+			return false, ErrThreadNotFound
+		}
+		idx = -1
+		for i, q := range th.queue {
+			if q.message.ID == messageID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			e.mu.Unlock()
+			return false, nil
+		}
+		item := th.queue[idx]
+		th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
+		active := e.activeRuns[threadID]
+		var handle *agent.RunHandle
+		if active != nil {
+			handle = active.handle
+		}
+		e.persistLocked()
+		// Try native live steering before cancelling the active turn.
+		if handle != nil {
+			prompt := item.message.Text
+			if len(item.input.QuotedFiles) > 0 {
+				prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
+			}
+			prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
+			e.mu.Unlock()
+			if handle.Steer(prompt, images) {
+				e.mu.Lock()
+				if th = e.findThreadLocked(threadID); th != nil {
+					th.Messages = append(th.Messages, item.message)
+					_ = e.persistThreadMessagesLocked(th)
+				}
+				e.mu.Unlock()
+				e.publishEvent("message.created", map[string]any{"thread_id": threadID, "message": item.message})
+				e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+				return true, nil
+			}
+			e.mu.Lock()
+			th = e.findThreadLocked(threadID)
+			if th == nil {
+				e.mu.Unlock()
+				return false, ErrThreadNotFound
+			}
+			active = e.activeRuns[threadID]
+		}
+		if active != nil {
+			delete(e.activeRuns, threadID)
+			th.Status = "ready"
+			if len(th.Messages) > 0 {
+				last := &th.Messages[len(th.Messages)-1]
+				last.IsStreaming = false
+				last.Questions = nil
+			}
+		}
+		startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments)
+		active.stop()
+		if startErr != nil {
+			e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+			return true, startErr
+		}
+		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 		return true, nil
 	default:
 		e.mu.Unlock()
@@ -93,7 +159,6 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 // RemoveRepo unregisters a repository from the workspace without deleting files on disk.
 func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	idx := -1
 	for i, r := range e.repos {
 		if r.ID == repoID || r.Name == repoID {
@@ -102,11 +167,13 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		}
 	}
 	if idx < 0 {
+		e.mu.Unlock()
 		return ErrRepoNotFound
 	}
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
 	e.persistLocked()
-	e.bus.Publish("repo.removed", map[string]string{"repo_id": repoID})
+	e.mu.Unlock()
+	e.publishEvent("repo.removed", map[string]string{"repo_id": repoID})
 	return nil
 }
 
@@ -125,10 +192,15 @@ func (e *Engine) ListWorktrees(ctx context.Context, repoID string) ([]WorktreeEn
 	if repo == nil {
 		return nil, ErrRepoNotFound
 	}
-	if repo.NonGit {
+	return ListRepoWorktrees(ctx, repo.Path, repo.NonGit)
+}
+
+// ListRepoWorktrees returns linked Git worktrees for repoPath, or nil for non-git workspaces.
+func ListRepoWorktrees(ctx context.Context, repoPath string, nonGit bool) ([]WorktreeEntry, error) {
+	if nonGit {
 		return nil, nil
 	}
-	wts, err := git.ListWorktrees(ctx, repo.Path)
+	wts, err := git.ListWorktrees(ctx, repoPath)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +235,12 @@ func (e *Engine) InspectWorktreeRemoval(ctx context.Context, threadID string) (W
 	}
 	e.mu.RUnlock()
 
+	return InspectWorktreeRemovalInfo(ctx, repoRoot, wtPath, branch, base, busySiblings)
+}
+
+// InspectWorktreeRemovalInfo summarizes uncommitted, ignored, detached, and unmerged
+// state before removing a linked Git worktree.
+func InspectWorktreeRemovalInfo(ctx context.Context, repoRoot, wtPath, branch, base string, busySiblings int) (WorktreeRemovalInfo, error) {
 	info := WorktreeRemovalInfo{
 		WorktreePath: wtPath,
 		Branch:       branch,
@@ -229,7 +307,7 @@ func (e *Engine) WriteThreadFile(_ context.Context, threadID, relPath, content s
 	if err := WriteWorkspaceFile(rootPath, relPath, content); err != nil {
 		return err
 	}
-	e.bus.Publish("diff.updated", map[string]string{"thread_id": threadID})
+	e.publishEvent("diff.updated", map[string]string{"thread_id": threadID})
 	return nil
 }
 
@@ -412,25 +490,27 @@ func (e *Engine) UpsertReviewNote(_ context.Context, threadID string, note confi
 		e.mu.Unlock()
 		return nil, ErrThreadNotFound
 	}
-	if strings.TrimSpace(note.ID) == "" {
-		note.ID = "rn-" + randomHex(4)
-	}
-	replaced := false
-	for i := range th.reviewNotes {
-		if th.reviewNotes[i].ID == note.ID {
-			th.reviewNotes[i] = note
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		th.reviewNotes = append(th.reviewNotes, note)
-	}
+	th.reviewNotes = UpsertReviewNoteSlice(th.reviewNotes, note)
+	th.ReviewNotes = slices.Clone(th.reviewNotes)
 	out := slices.Clone(th.reviewNotes)
 	e.persistLocked()
 	e.mu.Unlock()
-	e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
+	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return out, nil
+}
+
+// UpsertReviewNoteSlice inserts or replaces note by ID, generating a random ID when empty.
+func UpsertReviewNoteSlice(notes []config.SavedReviewNote, note config.SavedReviewNote) []config.SavedReviewNote {
+	if strings.TrimSpace(note.ID) == "" {
+		note.ID = "rn-" + randomHex(4)
+	}
+	for i := range notes {
+		if notes[i].ID == note.ID {
+			notes[i] = note
+			return notes
+		}
+	}
+	return append(notes, note)
 }
 
 // DeleteReviewNote removes an inline diff review note from threadID.
@@ -441,34 +521,33 @@ func (e *Engine) DeleteReviewNote(_ context.Context, threadID, noteID string) ([
 		e.mu.Unlock()
 		return nil, ErrThreadNotFound
 	}
-	th.reviewNotes = slices.DeleteFunc(th.reviewNotes, func(n config.SavedReviewNote) bool {
-		return n.ID == noteID
-	})
+	th.reviewNotes = DeleteReviewNoteSlice(th.reviewNotes, noteID)
+	th.ReviewNotes = slices.Clone(th.reviewNotes)
 	out := slices.Clone(th.reviewNotes)
 	e.persistLocked()
 	e.mu.Unlock()
-	e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
+	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return out, nil
 }
 
-// ThreadPR fetches Pull Request details, CI checks, and review comments for threadID via gh.
-func (e *Engine) ThreadPR(ctx context.Context, threadID string, _ bool) (PRDetails, error) {
-	e.mu.RLock()
-	th := e.findThreadLocked(threadID)
-	if th == nil {
-		e.mu.RUnlock()
-		return PRDetails{}, ErrThreadNotFound
-	}
-	prURL, prNum, wtPath, branch := th.PRURL, th.PRNumber, th.WorktreePath, th.Branch
-	repoSlug := ""
-	for _, r := range e.repos {
-		if r.ID == th.RepoID && r.saved != nil && r.saved.RemoteSlug != "" {
-			repoSlug = r.saved.RemoteSlug
-			break
-		}
-	}
-	e.mu.RUnlock()
+// DeleteReviewNoteSlice removes any review note matching noteID.
+func DeleteReviewNoteSlice(notes []config.SavedReviewNote, noteID string) []config.SavedReviewNote {
+	return slices.DeleteFunc(notes, func(n config.SavedReviewNote) bool {
+		return n.ID == noteID
+	})
+}
 
+// DiscoveredPR records a PR resolved dynamically from Git remote + branch lookup.
+type DiscoveredPR struct {
+	URL    string
+	Number string
+	Slug   string
+}
+
+// FetchThreadPR discovers (when prURL is empty) and loads PR status, CI checks,
+// and review comments via gh.
+func FetchThreadPR(ctx context.Context, wtPath, branch, repoSlug, prURL, prNum string) (PRDetails, *DiscoveredPR, error) {
+	var discovered *DiscoveredPR
 	if prURL == "" && wtPath != "" {
 		if b, _, err := git.CheckoutHead(ctx, wtPath); err == nil && b != "" {
 			branch = b
@@ -484,23 +563,16 @@ func (e *Engine) ThreadPR(ctx context.Context, threadID string, _ bool) (PRDetai
 				if _, num, ok := git.ParseGitHubPR(prURL); ok {
 					prNum = "#" + num
 				}
-				e.mu.Lock()
-				if cur := e.findThreadLocked(threadID); cur != nil {
-					cur.PRURL = prURL
-					cur.PRNumber = prNum
-					e.persistLocked()
-				}
-				e.mu.Unlock()
-				e.bus.Publish("pr.updated", map[string]string{"thread_id": threadID, "pr_url": prURL})
+				discovered = &DiscoveredPR{URL: prURL, Number: prNum, Slug: repoSlug}
 			}
 		}
 	}
 	if prURL == "" {
-		return PRDetails{Found: false}, nil
+		return PRDetails{Found: false}, discovered, nil
 	}
 	pr, err := git.ReadPullRequest(ctx, prURL)
 	if err != nil {
-		return PRDetails{Found: true, Number: prNum, URL: prURL}, err
+		return PRDetails{Found: true, Number: prNum, URL: prURL}, discovered, err
 	}
 	if prNum == "" {
 		if _, num, ok := git.ParseGitHubPR(prURL); ok {
@@ -521,7 +593,43 @@ func (e *Engine) ThreadPR(ctx context.Context, threadID string, _ bool) (PRDetai
 		Checks:         pr.Checks,
 		Comments:       pr.Comments,
 		Partial:        pr.Partial,
-	}, nil
+	}, discovered, nil
+}
+
+// ThreadPR fetches Pull Request details, CI checks, and review comments for threadID via gh.
+func (e *Engine) ThreadPR(ctx context.Context, threadID string, _ bool) (PRDetails, error) {
+	e.mu.RLock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.RUnlock()
+		return PRDetails{}, ErrThreadNotFound
+	}
+	prURL, prNum, wtPath, branch := th.PRURL, th.PRNumber, th.WorktreePath, th.Branch
+	repoSlug := ""
+	for _, r := range e.repos {
+		if r.ID == th.RepoID {
+			if r.RemoteSlug != "" {
+				repoSlug = r.RemoteSlug
+			} else if r.saved != nil && r.saved.RemoteSlug != "" {
+				repoSlug = r.saved.RemoteSlug
+			}
+			break
+		}
+	}
+	e.mu.RUnlock()
+
+	details, discovered, err := FetchThreadPR(ctx, wtPath, branch, repoSlug, prURL, prNum)
+	if discovered != nil {
+		e.mu.Lock()
+		if cur := e.findThreadLocked(threadID); cur != nil {
+			cur.PRURL = discovered.URL
+			cur.PRNumber = discovered.Number
+			e.persistLocked()
+		}
+		e.mu.Unlock()
+		e.publishEvent("pr.updated", map[string]string{"thread_id": threadID, "pr_url": discovered.URL})
+	}
+	return details, err
 }
 
 // PRFailedRun reads failed CI workflow logs or requests a rerun via gh.
@@ -544,51 +652,56 @@ func (e *Engine) PRFailedRun(ctx context.Context, threadID, runID string, rerun 
 func (e *Engine) HostSettings(_ context.Context) (HostSettings, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	defaults := make(map[string]string, len(e.prefs.DefaultModels))
-	for k, v := range e.prefs.DefaultModels {
+	return BuildHostSettings(e.prefs), nil
+}
+
+// BuildHostSettings projects persisted preferences onto the HostSettings API DTO.
+func BuildHostSettings(prefs config.Preferences) HostSettings {
+	defaults := make(map[string]string, len(prefs.DefaultModels))
+	for k, v := range prefs.DefaultModels {
 		defaults[k] = v
 	}
 	return HostSettings{
-		WorktreeRoot:   e.prefs.WorktreeRoot,
-		RunSetupScript: e.prefs.RunSetupScript,
-		EnabledAgents:  slices.Clone(e.prefs.EnabledAgents),
+		WorktreeRoot:   prefs.WorktreeRoot,
+		RunSetupScript: prefs.RunSetupScript,
+		EnabledAgents:  slices.Clone(prefs.EnabledAgents),
 		DefaultModels:  defaults,
-	}, nil
+	}
+}
+
+// ApplyHostSettingsUpdate applies partial HostSettingsUpdate changes onto prefs.
+func ApplyHostSettingsUpdate(prefs *config.Preferences, in HostSettingsUpdate) {
+	if in.WorktreeRoot != nil {
+		prefs.WorktreeRoot = strings.TrimSpace(*in.WorktreeRoot)
+	}
+	if in.RunSetupScript != nil {
+		prefs.RunSetupScript = *in.RunSetupScript
+	}
+	if in.EnabledAgents != nil {
+		next := make([]string, 0, len(in.EnabledAgents))
+		for _, id := range in.EnabledAgents {
+			next = append(next, string(NormalizeProvider(id)))
+		}
+		prefs.EnabledAgents = next
+	}
+	if in.DefaultModels != nil {
+		if prefs.DefaultModels == nil {
+			prefs.DefaultModels = make(map[string]string)
+		}
+		for k, v := range in.DefaultModels {
+			prefs.DefaultModels[string(NormalizeProvider(k))] = strings.TrimSpace(v)
+		}
+	}
 }
 
 // UpdateHostSettings applies partial updates to host workspace/agent settings.
 func (e *Engine) UpdateHostSettings(_ context.Context, in HostSettingsUpdate) (HostSettings, error) {
 	e.mu.Lock()
-	if in.WorktreeRoot != nil {
-		e.prefs.WorktreeRoot = strings.TrimSpace(*in.WorktreeRoot)
-	}
-	if in.RunSetupScript != nil {
-		e.prefs.RunSetupScript = *in.RunSetupScript
-	}
-	if in.EnabledAgents != nil {
-		e.prefs.EnabledAgents = slices.Clone(in.EnabledAgents)
-	}
-	if in.DefaultModels != nil {
-		if e.prefs.DefaultModels == nil {
-			e.prefs.DefaultModels = make(map[string]string)
-		}
-		for k, v := range in.DefaultModels {
-			e.prefs.DefaultModels[k] = strings.TrimSpace(v)
-		}
-	}
+	ApplyHostSettingsUpdate(&e.prefs, in)
 	e.persistLocked()
-	defaults := make(map[string]string, len(e.prefs.DefaultModels))
-	for k, v := range e.prefs.DefaultModels {
-		defaults[k] = v
-	}
-	out := HostSettings{
-		WorktreeRoot:   e.prefs.WorktreeRoot,
-		RunSetupScript: e.prefs.RunSetupScript,
-		EnabledAgents:  slices.Clone(e.prefs.EnabledAgents),
-		DefaultModels:  defaults,
-	}
+	out := BuildHostSettings(e.prefs)
 	e.mu.Unlock()
-	e.bus.Publish("settings.updated", map[string]any{"host": e.host.Name})
+	e.publishEvent("settings.updated", map[string]any{"host": e.host.Name})
 	return out, nil
 }
 
@@ -597,8 +710,22 @@ func (e *Engine) HostAgents(ctx context.Context) ([]HostAgentStatus, error) {
 	cliMap := agent.DetectCLIs()
 	e.mu.RLock()
 	catalog := e.agentCatalogLocked(cliMap)
+	updateCache := e.agentUpdateCache
+	versionCache := e.agentVersionCache
 	e.mu.RUnlock()
 
+	return BuildHostAgentStatuses(ctx, catalog, cliMap, updateCache, versionCache), nil
+}
+
+// BuildHostAgentStatuses builds HostAgentStatus entries from catalog metadata,
+// probing installed CLI versions when cachedVersion does not already supply one.
+func BuildHostAgentStatuses(
+	ctx context.Context,
+	catalog []AgentInfo,
+	cliMap map[agent.Provider]agent.CLIStatus,
+	updateCache func(provider string) (latestVersion string, updateAvailable bool),
+	cachedVersion func(provider string) string,
+) []HostAgentStatus {
 	updater := agent.NewCLIUpdater()
 	out := make([]HostAgentStatus, 0, len(catalog))
 	for _, info := range catalog {
@@ -613,16 +740,27 @@ func (e *Engine) HostAgents(ctx context.Context) ([]HostAgentStatus, error) {
 			Models:       info.Models,
 			Permissions:  info.Permissions,
 		}
-		if cli, ok := cliMap[prov]; ok && cli.Installed {
-			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			if ver, err := updater.ProbeInstalledVersion(probeCtx, prov, cli.Path); err == nil {
-				st.Version = ver
+		if cachedVersion != nil {
+			st.Version = strings.TrimSpace(cachedVersion(info.ID))
+		}
+		if st.Version == "" {
+			if cli, ok := cliMap[prov]; ok && cli.Installed {
+				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				if ver, err := updater.ProbeInstalledVersion(probeCtx, prov, cli.Path); err == nil {
+					st.Version = ver
+				}
+				cancel()
 			}
-			cancel()
+		}
+		if updateCache != nil {
+			if latest, avail := updateCache(info.ID); latest != "" || avail {
+				st.LatestVersion = latest
+				st.UpdateAvailable = avail
+			}
 		}
 		out = append(out, st)
 	}
-	return out, nil
+	return out
 }
 
 // HostAgentAction installs or updates a CLI agent on the host and returns its log output.
@@ -650,7 +788,7 @@ func (e *Engine) HostAgentAction(ctx context.Context, providerID, action string)
 		logBuf.WriteString(line)
 		logBuf.WriteByte('\n')
 	})
-	e.bus.Publish("settings.updated", map[string]any{"provider": string(prov)})
+	e.publishEvent("settings.updated", map[string]any{"provider": string(prov)})
 	return logBuf.String(), err
 }
 

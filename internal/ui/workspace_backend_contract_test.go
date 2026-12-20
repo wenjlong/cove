@@ -1,0 +1,672 @@
+package coveui
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+	"cove/internal/core"
+	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type wbContractRunner struct {
+	mu      sync.Mutex
+	gate    chan struct{}
+	started chan struct{}
+	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event))
+}
+
+func newWBContractRunner() *wbContractRunner {
+	return &wbContractRunner{
+		gate:    make(chan struct{}),
+		started: make(chan struct{}, 4),
+	}
+}
+
+func (r *wbContractRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	runCtx, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	gate := r.gate
+	cb := r.onStart
+	pending := map[string]bool{}
+	r.mu.Unlock()
+	go func() {
+		defer close(done)
+		select {
+		case r.started <- struct{}{}:
+		default:
+		}
+		wrapEvent := func(ev agent.Event) {
+			if ev.Kind == agent.EventApproval && ev.ApprovalID != "" {
+				r.mu.Lock()
+				pending[ev.ApprovalID] = true
+				r.mu.Unlock()
+			}
+			if onEvent != nil {
+				onEvent(ev)
+			}
+		}
+		if cb != nil {
+			cb(runCtx, req, wrapEvent)
+			return
+		}
+		wrapEvent(agent.Event{Kind: agent.EventText, Text: "Working on: " + req.Prompt})
+		select {
+		case <-runCtx.Done():
+		case <-gate:
+			wrapEvent(agent.Event{Kind: agent.EventDone, Text: "Done: " + req.Prompt})
+		}
+	}()
+	return agent.NewInteractiveRunHandle(cancel, done, func(approvalID string, _ agent.ApprovalDecision) bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if pending[approvalID] {
+			delete(pending, approvalID)
+			return true
+		}
+		return false
+	}), nil
+}
+
+func (r *wbContractRunner) release() {
+	r.mu.Lock()
+	ch := r.gate
+	r.mu.Unlock()
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+}
+
+type wbContractEnv struct {
+	name      string
+	backend   remote.WorkspaceBackend
+	runner    *wbContractRunner
+	repoDir   string
+	nonGitDir string
+	tester    *ui.Tester
+	closeFn   func()
+}
+
+func (e wbContractEnv) runBlocking(t *testing.T, label string, fn func() error) error {
+	t.Helper()
+	if e.tester == nil {
+		return fn()
+	}
+	result := make(chan error, 1)
+	go func() { result <- fn() }()
+	frameUntil(t, e.tester, label, func() bool { return len(result) > 0 })
+	return <-result
+}
+
+type wbExtended interface {
+	RemoveRepo(ctx context.Context, repoID string) error
+	ListWorktrees(ctx context.Context, repoID string) ([]core.WorktreeEntry, error)
+	InspectWorktreeRemoval(ctx context.Context, threadID string) (core.WorktreeRemovalInfo, error)
+	ListThreadFiles(ctx context.Context, threadID, relDir string) ([]core.FileEntry, error)
+	ReadThreadFile(ctx context.Context, threadID, relPath string) (core.FileContent, error)
+	WriteThreadFile(ctx context.Context, threadID, relPath, content string) error
+	UpsertReviewNote(ctx context.Context, threadID string, note config.SavedReviewNote) ([]config.SavedReviewNote, error)
+	DeleteReviewNote(ctx context.Context, threadID, noteID string) ([]config.SavedReviewNote, error)
+	ThreadPR(ctx context.Context, threadID string, refresh bool) (core.PRDetails, error)
+	HostAgents(ctx context.Context) ([]core.HostAgentStatus, error)
+	HostSettings(ctx context.Context) (core.HostSettings, error)
+	UpdateHostSettings(ctx context.Context, in core.HostSettingsUpdate) (core.HostSettings, error)
+}
+
+type wbBotApproval interface {
+	ResolveBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
+}
+
+func initContractGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "README.md")
+	run("commit", "-m", "initial")
+	return dir
+}
+
+func newWBContractEnvs(t *testing.T) []wbContractEnv {
+	t.Helper()
+	return []wbContractEnv{
+		newCoreEngineContractEnv(t),
+		newDesktopAdapterContractEnv(t),
+	}
+}
+
+func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
+	t.Helper()
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.Locale = "en"
+	prefs.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
+	prefs.DefaultModels = map[string]string{"codex": "gpt-5-codex"}
+	prefs.EnabledAgents = []string{"claude", "codex"}
+	if err := config.SaveIndex(prefsPath, prefs); err != nil {
+		t.Fatal(err)
+	}
+	runner := newWBContractRunner()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: prefsPath,
+		HostName:  "Contract Engine",
+		Version:   "0.0.1-test",
+		Runner:    runner,
+	})
+	if err != nil {
+		t.Fatalf("core.NewEngine: %v", err)
+	}
+	return wbContractEnv{
+		name:      "core.Engine",
+		backend:   eng,
+		runner:    runner,
+		repoDir:   initContractGitRepo(t),
+		nonGitDir: t.TempDir(),
+		closeFn: func() {
+			runner.release()
+			_ = eng.Close()
+		},
+	}
+}
+
+func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
+	t.Helper()
+	app, tt := newHeadlessApp(false, "en")
+	app.DisableLiveTerminal()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
+	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true}
+	app.DefaultModels = map[Provider]string{ProviderCodex: "gpt-5-codex"}
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+		agent.ProviderClaude: {Installed: true},
+		agent.ProviderCodex:  {Installed: true},
+	}
+	runner := newWBContractRunner()
+	app.Runner = runner
+	eng := app.ensureEngine()
+	app.syncEngineReposAndPrefs(eng)
+	return wbContractEnv{
+		name:      "desktopAppEngine",
+		backend:   eng,
+		runner:    runner,
+		repoDir:   initContractGitRepo(t),
+		nonGitDir: t.TempDir(),
+		tester:    tt,
+		closeFn: func() {
+			runner.release()
+			app.Close()
+		},
+	}
+}
+
+func (e wbContractEnv) waitForEvent(t *testing.T, ch <-chan core.Event, want string) core.Event {
+	t.Helper()
+	if e.tester != nil {
+		var got core.Event
+		var ok bool
+		frameUntil(t, e.tester, "event "+want, func() bool {
+			for {
+				select {
+				case ev := <-ch:
+					if ev.Kind == want {
+						got = ev
+						ok = true
+						return true
+					}
+				default:
+					return false
+				}
+			}
+		})
+		if !ok {
+			t.Fatalf("did not receive event %q", want)
+		}
+		return got
+	}
+	return waitForContractEvent(t, ch, want)
+}
+
+func waitForContractEvent(t *testing.T, ch <-chan core.Event, want string) core.Event {
+	t.Helper()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Kind == want {
+				return ev
+			}
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for event %q", want)
+		}
+	}
+}
+
+func TestWorkspaceBackendContract(t *testing.T) {
+	t.Run("AgentDefaultModelUsesConfiguredID", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				snap := env.backend.Snapshot()
+				var found *core.AgentInfo
+				for i := range snap.Agents {
+					if snap.Agents[i].ID == "codex" {
+						found = &snap.Agents[i]
+						break
+					}
+				}
+				if found == nil {
+					t.Fatalf("codex agent missing from snapshot: %+v", snap.Agents)
+				}
+				if found.DefaultModel != "gpt-5-codex" {
+					t.Fatalf("codex DefaultModel = %q, want %q", found.DefaultModel, "gpt-5-codex")
+				}
+			})
+		}
+	})
+
+	t.Run("CreateThreadNilModelIDLeavesModelIDEmpty", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					Model:         "GPT-5 Display Label",
+					WorkspaceMode: "main",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				if th.ModelID != "" {
+					t.Fatalf("ModelID = %q, want empty string when input ModelID is nil", th.ModelID)
+				}
+			})
+		}
+	})
+
+	t.Run("CreateThreadNonGitFolderFallsBackToMain", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				th, err := env.backend.CreateThread(t.Context(), core.CreateThreadInput{
+					RepoPath:      env.nonGitDir,
+					Provider:      "codex",
+					WorkspaceMode: "worktree",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread on non-git dir failed: %v", err)
+				}
+				if th.Workspace != "main" {
+					t.Fatalf("Workspace = %q, want %q", th.Workspace, "main")
+				}
+			})
+		}
+	})
+
+	t.Run("UpdateThreadUnreadEmitsThreadUpdated", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					Provider:      "codex",
+					WorkspaceMode: "quick",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				unread := true
+				updated, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{Unread: &unread})
+				if err != nil {
+					t.Fatalf("UpdateThread: %v", err)
+				}
+				if !updated.Unread {
+					t.Fatalf("expected Unread=true")
+				}
+				waitForContractEvent(t, ch, "thread.updated")
+			})
+		}
+	})
+
+	t.Run("CancelThreadEmitsThreadFinished", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					Provider:      "codex",
+					WorkspaceMode: "quick",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "Run long task"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				select {
+				case <-env.runner.started:
+				case <-time.After(3 * time.Second):
+					t.Fatal("runner never started")
+				}
+				if err := env.backend.CancelThread(th.ID); err != nil {
+					t.Fatalf("CancelThread: %v", err)
+				}
+				waitForContractEvent(t, ch, "thread.finished")
+			})
+		}
+	})
+
+	t.Run("RefreshThreadDiffsReturnsErrorAndEmitsDiffUpdated", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					WorkspaceMode: "main",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if err := os.WriteFile(filepath.Join(env.repoDir, "README.md"), []byte("hello\nworld\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				diffs, err := env.backend.RefreshThreadDiffs(ctx, th.ID)
+				if err != nil {
+					t.Fatalf("RefreshThreadDiffs: %v", err)
+				}
+				if len(diffs) != 1 || diffs[0].Path != "README.md" {
+					t.Fatalf("diffs = %+v, want README.md", diffs)
+				}
+				waitForContractEvent(t, ch, "diff.updated")
+
+				// Remove the worktree directory so git diff fails cleanly; backend must return error, not swallow to [], nil.
+				if err := os.RemoveAll(env.repoDir); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := env.backend.RefreshThreadDiffs(ctx, th.ID); err == nil {
+					t.Fatal("expected RefreshThreadDiffs error after removing worktree dir, got nil")
+				}
+			})
+		}
+	})
+
+	t.Run("FilesAndReviewNotesRoundTrip", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ext, ok := env.backend.(wbExtended)
+				if !ok {
+					t.Fatalf("%s does not implement extended workspace methods", env.name)
+				}
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					WorkspaceMode: "main",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				entries, err := ext.ListThreadFiles(ctx, th.ID, "")
+				if err != nil || len(entries) == 0 {
+					t.Fatalf("ListThreadFiles: entries=%+v err=%v", entries, err)
+				}
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if err := ext.WriteThreadFile(ctx, th.ID, "note.txt", "sample"); err != nil {
+					t.Fatalf("WriteThreadFile: %v", err)
+				}
+				waitForContractEvent(t, ch, "diff.updated")
+				fc, err := ext.ReadThreadFile(ctx, th.ID, "note.txt")
+				if err != nil || fc.Content != "sample" {
+					t.Fatalf("ReadThreadFile: content=%q err=%v", fc.Content, err)
+				}
+				notes, err := ext.UpsertReviewNote(ctx, th.ID, config.SavedReviewNote{
+					Anchor: config.SavedReviewAnchor{Path: "note.txt", Start: 1, End: 1},
+					Text:   "Check this line",
+				})
+				if err != nil || len(notes) != 1 || notes[0].ID == "" {
+					t.Fatalf("UpsertReviewNote: notes=%+v err=%v", notes, err)
+				}
+				notes, err = ext.DeleteReviewNote(ctx, th.ID, notes[0].ID)
+				if err != nil || len(notes) != 0 {
+					t.Fatalf("DeleteReviewNote: notes=%+v err=%v", notes, err)
+				}
+			})
+		}
+	})
+
+	t.Run("DeleteThreadRemovesSiblingWorktreeThreads", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				first, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					WorkspaceMode: "worktree",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread first: %v", err)
+				}
+				second, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					WorkspaceMode: "existing",
+					WorktreePath:  first.WorktreePath,
+				})
+				if err != nil {
+					t.Fatalf("CreateThread second: %v", err)
+				}
+				if err := env.runBlocking(t, "DeleteThread", func() error {
+					return env.backend.DeleteThread(ctx, first.ID, true, true)
+				}); err != nil {
+					t.Fatalf("DeleteThread: %v", err)
+				}
+				if _, err := env.backend.ThreadByID(second.ID); err == nil {
+					t.Fatalf("expected sibling thread %s to be deleted with shared worktree", second.ID)
+				}
+			})
+		}
+	})
+
+	t.Run("BotApprovalBackendImplemented", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				bb, ok := env.backend.(wbBotApproval)
+				if !ok {
+					t.Fatalf("%s does not implement ResolveBotApproval", env.name)
+				}
+				if bb.ResolveBotApproval(t.Context(), "bot-missing", "item-missing", "", true) {
+					t.Fatal("expected false for unknown bot approval")
+				}
+			})
+		}
+	})
+
+	t.Run("SnapshotApprovalsPendingOnlyAndRejectAlreadyResolved", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				approvalID := "ap-contract-1"
+				env.runner.onStart = func(runCtx context.Context, req agent.RunRequest, onEvent func(agent.Event)) {
+					onEvent(agent.Event{
+						Kind:             agent.EventApproval,
+						ApprovalID:       approvalID,
+						ApprovalHeadline: "Run check",
+						ToolLabel:        "Bash",
+						ToolCommand:      "echo ok",
+					})
+					<-runCtx.Done()
+				}
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					Provider:      "codex",
+					WorkspaceMode: "quick",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "Do check"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, ch, "approval.requested")
+				if got := len(env.backend.Snapshot().Approvals); got != 1 {
+					t.Fatalf("pending approvals = %d, want 1", got)
+				}
+				if _, err := env.backend.ResolveApproval(approvalID, "allowed"); err != nil {
+					t.Fatalf("ResolveApproval: %v", err)
+				}
+				if got := len(env.backend.Snapshot().Approvals); got != 0 {
+					t.Fatalf("approvals after resolution = %d, want 0", got)
+				}
+				if _, err := env.backend.ResolveApproval(approvalID, "denied"); err == nil {
+					t.Fatal("expected error when resolving an already-resolved approval")
+				}
+			})
+		}
+	})
+
+	t.Run("RemoveRepoMatchesIDOrName", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ext := env.backend.(wbExtended)
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				if err := ext.RemoveRepo(ctx, repo.ID); err != nil {
+					t.Fatalf("RemoveRepo: %v", err)
+				}
+				for _, r := range env.backend.Snapshot().Repos {
+					if r.ID == repo.ID || strings.EqualFold(r.Name, repo.Name) {
+						t.Fatalf("repo %s still present after RemoveRepo", repo.ID)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("ListWorktreesAndInspectRemoval", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ext := env.backend.(wbExtended)
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					WorkspaceMode: "worktree",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				wts, err := ext.ListWorktrees(ctx, repo.ID)
+				if err != nil || len(wts) == 0 {
+					t.Fatalf("ListWorktrees: wts=%+v err=%v", wts, err)
+				}
+				info, err := ext.InspectWorktreeRemoval(ctx, th.ID)
+				if err != nil {
+					t.Fatalf("InspectWorktreeRemoval: %v", err)
+				}
+				if info.WorktreePath == "" || info.Dirty {
+					t.Fatalf("InspectWorktreeRemoval = %+v, want clean worktree path", info)
+				}
+			})
+		}
+	})
+
+	t.Run("HostSettingsRoundTripAndEmitsUpdated", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ext := env.backend.(wbExtended)
+				ctx := t.Context()
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				newRoot := filepath.Join(t.TempDir(), "custom-wt")
+				setup := true
+				got, err := ext.UpdateHostSettings(ctx, core.HostSettingsUpdate{
+					WorktreeRoot:   &newRoot,
+					RunSetupScript: &setup,
+					EnabledAgents:  []string{"codex"},
+					DefaultModels:  map[string]string{"codex": "gpt-5.2-codex"},
+				})
+				if err != nil {
+					t.Fatalf("UpdateHostSettings: %v", err)
+				}
+				if got.WorktreeRoot != newRoot || !got.RunSetupScript || got.DefaultModels["codex"] != "gpt-5.2-codex" {
+					t.Fatalf("UpdateHostSettings = %+v", got)
+				}
+				env.waitForEvent(t, ch, "settings.updated")
+				readBack, err := ext.HostSettings(ctx)
+				if err != nil || readBack.WorktreeRoot != newRoot || len(readBack.EnabledAgents) != 1 || readBack.EnabledAgents[0] != "codex" {
+					t.Fatalf("HostSettings = %+v err=%v", readBack, err)
+				}
+			})
+		}
+	})
+}

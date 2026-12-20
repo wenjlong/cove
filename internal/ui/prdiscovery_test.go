@@ -43,7 +43,7 @@ func TestPRDiscoverySharedCheckout(t *testing.T) {
 	if calls.Load() != 1 || a.currentPR(second) == nil || a.currentPR(second).URL != mockPRURL || latestSessionPR(first) != nil {
 		t.Fatal("expected a single shared lookup without creating chat history")
 	}
-	remote := (&desktopRemoteAdapter{app: a}).convertThreadLocked(second, nil, false)
+	remote := a.convertDesktopThread(second, nil, false)
 	if remote.PRURL != mockPRURL {
 		t.Fatal("remote session missed shared PR")
 	}

@@ -24,9 +24,21 @@ type Questionnaire struct {
 	BeforeText *string              `json:"before_text,omitempty"`
 	AfterText  string               `json:"after_text,omitempty"`
 
+	// Optional responder lets host-owned live questions unblock through Engine.AnswerQuestion.
 	runnerID  string
 	response  agent.QuestionResponder
 	sourceEnd int
+}
+
+// NewQuestionnaire builds a pending Questionnaire backed by an existing
+// interactive QuestionResponder (for example, a desktop-owned turn).
+func NewQuestionnaire(id string, items []agent.QuestionItem, responder agent.QuestionResponder) Questionnaire {
+	return Questionnaire{
+		ID:        id,
+		Items:     items,
+		CanCancel: responder != nil,
+		response:  responder,
+	}
 }
 
 // PresentTextQuestion adds presentation metadata without hiding the original
@@ -94,46 +106,58 @@ func (in AnswerQuestionInput) Validate(items []agent.QuestionItem, canCancel boo
 	return answered
 }
 
+func isAsyncQuestionID(id string) bool {
+	return strings.HasPrefix(id, "async-") || strings.HasSuffix(id, "-async") || strings.Contains(id, "-async-")
+}
+
 func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string, in AnswerQuestionInput) error {
-	if strings.HasSuffix(questionID, "-text") || strings.HasSuffix(questionID, "-async") {
+	if strings.HasSuffix(questionID, "-text") || isAsyncQuestionID(questionID) {
 		_, err := e.sendMessage(ctx, threadID, SendMessageInput{}, questionID, in)
 		return err
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	thread := e.findThreadLocked(threadID)
 	if thread == nil {
+		e.mu.Unlock()
 		return ErrThreadNotFound
 	}
 	if len(thread.Messages) == 0 {
+		e.mu.Unlock()
 		return ErrQuestionClosed
 	}
-	message := &thread.Messages[len(thread.Messages)-1]
-	if !message.IsStreaming {
-		return ErrQuestionClosed
-	}
-	for i, question := range message.Questions {
-		if question.ID != questionID || question.Async || !question.pending() {
+	otherLabel := e.localizeLocked("chat.questionOther")
+	for mi := len(thread.Messages) - 1; mi >= 0; mi-- {
+		message := &thread.Messages[mi]
+		if !message.IsStreaming {
 			continue
 		}
-		if !in.Validate(question.Items, question.CanCancel) {
-			return ErrQuestionAnswer
+		for i, question := range message.Questions {
+			if question.ID != questionID || question.Async || !question.pending() {
+				continue
+			}
+			if !in.Validate(question.Items, question.CanCancel) {
+				e.mu.Unlock()
+				return ErrQuestionAnswer
+			}
+			var handle *agent.RunHandle
+			if run := e.activeRuns[threadID]; run != nil {
+				handle = run.handle
+			}
+			if !question.replyWithOther(handle, in, otherLabel) {
+				e.mu.Unlock()
+				return ErrQuestionClosed
+			}
+			// Copy before mutation: thread detail can be encoding a previous snapshot.
+			message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
+			if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
+				thread.Status = "running"
+			}
+			e.mu.Unlock()
+			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
+			return nil
 		}
-		var handle *agent.RunHandle
-		if run := e.activeRuns[threadID]; run != nil {
-			handle = run.handle
-		}
-		if !question.reply(handle, in) {
-			return ErrQuestionClosed
-		}
-		// Copy before mutation: thread detail can be encoding a previous snapshot.
-		message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
-		if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
-			thread.Status = "running"
-		}
-		e.bus.Publish("question.resolved", map[string]string{"thread_id": threadID})
-		return nil
 	}
+	e.mu.Unlock()
 	return ErrQuestionClosed
 }
 
@@ -163,13 +187,20 @@ func (e *Engine) hasPendingApprovalLocked(threadID string) bool {
 }
 
 func (q Questionnaire) reply(handle *agent.RunHandle, in AnswerQuestionInput) bool {
+	return q.replyWithOther(handle, in, "Other")
+}
+
+func (q Questionnaire) replyWithOther(handle *agent.RunHandle, in AnswerQuestionInput, otherLabel string) bool {
 	if q.response != nil {
 		if in.Cancel {
 			return q.response.Reply(nil)
 		}
 		return q.response.Reply(in.Answers)
 	}
-	return handle != nil && handle.ResolveUserInput(q.runnerID, agent.FormatQuestionReply(q.Items, in.Answers, "Other"))
+	if strings.TrimSpace(otherLabel) == "" {
+		otherLabel = "Other"
+	}
+	return handle != nil && handle.ResolveUserInput(q.runnerID, agent.FormatQuestionReply(q.Items, in.Answers, otherLabel))
 }
 
 func cancelPendingQuestions(questions []Questionnaire) {

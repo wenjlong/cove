@@ -67,12 +67,12 @@ func (a *App) syncEngineForThreadTurn(t *Thread) *core.Engine {
 		}
 		eng.SyncThreadQueue(t.ID, qm)
 		if len(t.Messages) > 0 {
-			eng.SyncThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
+			eng.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
 		}
 	} else if !active {
 		// Desktop-side metadata edits (review notes, titles, model fields,
 		// queue edits) ride the Engine's single-writer persistence path.
-		eng.SyncThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
+		eng.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
 	}
 	return eng
 }
@@ -237,6 +237,102 @@ func (a *App) mergeEngineSentSidecars(t *Thread, messageID string, msg QueuedMes
 		}
 		break
 	}
+}
+
+// startEngineNewThreadTurn registers a newly created desktop thread with the
+// Engine and starts its initial turn through SendMessage.
+func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessage) bool {
+	if th == nil || !a.engineTurnEligible(th) {
+		return false
+	}
+	th.Status = StatusReady
+	eng := a.syncEngineForThreadTurn(th)
+	if eng == nil {
+		return false
+	}
+	if !eng.HasActiveRun(th.ID) {
+		eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+	}
+	a.publishRemoteEvent("thread.created", map[string]string{"thread_id": th.ID})
+	input := coreSendInputFromUI(th, msg)
+	userMsg, err := eng.SendMessage(context.Background(), th.ID, input)
+	if err != nil {
+		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+		a.markChat()
+		return true
+	}
+	a.syncThreadFromEngine(th.ID)
+	a.mergeEngineSentSidecars(th, userMsg.ID, msg, input)
+	if tab != nil {
+		tab.ForceScrollBottom = true
+	} else {
+		for _, p := range a.Panes {
+			for _, pt := range p.Tabs {
+				if pt.ThreadID == th.ID {
+					pt.ForceScrollBottom = true
+				}
+			}
+		}
+	}
+	if !th.IsDemo {
+		a.savePreferences()
+	}
+	a.markChat()
+	a.markSidebar()
+	return true
+}
+
+// engineContinueTaskPrompt keeps a task-monitoring follow-up live through
+// Engine's native steer path, leaving it queued if the runner cannot steer.
+func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
+	if t == nil || !a.engineTurnEligible(t) {
+		return false
+	}
+	eng := a.engineThread(t)
+	if eng == nil || !eng.HasActiveRun(t.ID) {
+		return false
+	}
+	input := coreSendInputFromUI(t, msg)
+	userMsg, err := eng.SendMessage(context.Background(), t.ID, input)
+	if err != nil {
+		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+		a.markChat()
+		return true
+	}
+	_, _ = eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, "steer")
+	a.syncThreadFromEngine(t.ID)
+	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
+	a.markChat()
+	a.markSidebar()
+	return true
+}
+
+// engineContinueQueuedTasks drains one Engine-owned queued prompt into an
+// active task-monitoring turn using native steering.
+func (a *App) engineContinueQueuedTasks(th *Thread) {
+	if th == nil || th.IsDemo || !th.monitoringTasks() || len(th.Queue) == 0 {
+		return
+	}
+	if msg := th.runningMessage; msg != nil && msg.outcome != "" {
+		return
+	}
+	first := th.Queue[0]
+	if first.ID == "" || agent.IsGoalCommand(agent.Provider(th.Provider), first.Text) {
+		return
+	}
+	if first.PermissionMode != "" && first.PermissionMode != th.Mode {
+		return
+	}
+	eng := a.engineThread(th)
+	if eng == nil || !eng.HasActiveRun(th.ID) {
+		return
+	}
+	if ok, err := eng.UpdateQueue(context.Background(), th.ID, first.ID, "steer"); err != nil || !ok {
+		return
+	}
+	a.syncThreadFromEngine(th.ID)
+	a.markChat()
+	a.markSidebar()
 }
 
 // engineSteerPrompt interrupts the active Engine turn (or falls back to a new
@@ -430,7 +526,7 @@ func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
 		return false
 	}
 	if len(th.Messages) > 0 {
-		a.Engine.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+		a.Engine.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 	}
 	updated, err := a.Engine.UpdateThread(context.Background(), th.ID, core.UpdateThreadInput{Unread: &unread})
 	if err != nil {

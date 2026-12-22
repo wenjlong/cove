@@ -939,6 +939,52 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 	}()
 }
 
+// startRealWorktreeAndEngineTurn creates the isolated Git worktree in the
+// background and then starts the first turn through the Engine.
+func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder *Message, queued QueuedMessage) {
+	runSetup := a.RunSetupScript
+	go func() {
+		finalBranch, finalWt, logs, err := git.CreateWorktree(
+			context.Background(),
+			repo.Path,
+			th.WorktreePath,
+			th.Branch,
+			th.BaseBranch,
+			runSetup,
+		)
+		a.runOnUI(func() {
+			th.TerminalLogs = append(th.TerminalLogs, logs...)
+			if err != nil {
+				placeholder.ThinkingLive = false
+				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.worktreeFailed", map[string]any{"err": err.Error()})
+				th.Status = StatusReady
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
+				return
+			}
+			th.Branch = finalBranch
+			th.WorktreePath = finalWt
+			placeholder.ThinkingLive = false
+			th.Messages = nil
+			th.Queue = nil
+			th.runningMessage = nil
+			th.RunHandle = nil
+			th.Status = StatusReady
+			if a.startEngineNewThreadTurn(nil, th, queued) {
+				return
+			}
+			// Engine unavailable: preserve the optimistic local flow.
+			th.Messages = []*Message{
+				{ID: a.nextID("msg-u"), IsUser: true, Text: queued.Text, Attachments: cloneAttachments(queued.Attachments)},
+				placeholder,
+			}
+			placeholder.ThinkingLive = true
+			a.savePreferences()
+			agentPrompt, imagePaths := buildAgentPromptWithAttachments(strings.TrimSpace(queued.Text), queued.Attachments)
+			a.launchAgentTurnWithImages(th, placeholder, agentPrompt, imagePaths)
+		})
+	}()
+}
+
 // startRealWorktreeAndAgent creates an isolated Git worktree in the background
 // and immediately launches the selected CLI agent inside it.
 func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, prompt string) {
@@ -1270,7 +1316,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if th != nil {
 			if !th.IsDemo && a.Engine != nil && !a.Engine.HasActiveRun(th.ID) &&
 				(ev.Kind == agent.EventDone || ev.Kind == agent.EventQuestions || ev.Kind == agent.EventApproval || ev.Kind == agent.EventError) {
-				a.Engine.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+				a.Engine.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 				a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
 			}
 			switch ev.Kind {

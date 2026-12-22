@@ -1145,7 +1145,7 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 
 func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessageInput, questionID string, answer AnswerQuestionInput) (Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" && questionID == "" && len(in.Attachments) == 0 {
+	if text == "" && questionID == "" && len(in.Attachments) == 0 && len(in.LocalAttachments) == 0 {
 		return Message{}, errors.New("message text is required")
 	}
 
@@ -1453,10 +1453,33 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	return launch(req)
 }
 
-// SyncThreadMessages mirrors message history for threadID. While the Engine
-// owns an active run it merges persisted host sidecars by message ID instead of
-// overwriting live transcript/tool/run state.
+// SyncThreadMessages replaces message history for threadID when the engine does
+// not own an active run for that thread. A non-nil empty slice clears the
+// transcript (for example after editing away the only turn).
 func (e *Engine) SyncThreadMessages(threadID string, msgs []Message) {
+	if msgs == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	th := e.findThreadLocked(threadID)
+	if th == nil || e.activeRuns[threadID] != nil {
+		return
+	}
+	before := e.savedThreadMessagesLocked(th)
+	next := make([]Message, len(msgs))
+	copy(next, msgs)
+	th.Messages = next
+	if !reflect.DeepEqual(before, e.savedThreadMessagesLocked(th)) {
+		e.markThreadDirtyLocked(threadID)
+	}
+}
+
+// MirrorThreadMessages overlays a UI projection onto Engine-owned messages
+// without dropping newer Engine turns that the UI has not rendered yet. While
+// an active run exists only persisted host sidecars are merged; idle threads
+// preserve missing Engine tail messages and streaming-prefix advances.
+func (e *Engine) MirrorThreadMessages(threadID string, msgs []Message) {
 	if len(msgs) == 0 {
 		return
 	}

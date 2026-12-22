@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ type wbContractRunner struct {
 	gate    chan struct{}
 	started chan struct{}
 	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event))
+	steer   func(prompt string) bool
 }
 
 func newWBContractRunner() *wbContractRunner {
@@ -41,6 +43,7 @@ func (r *wbContractRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 	r.mu.Lock()
 	gate := r.gate
 	cb := r.onStart
+	steer := r.steer
 	pending := map[string]bool{}
 	r.mu.Unlock()
 	go func() {
@@ -70,7 +73,7 @@ func (r *wbContractRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 			wrapEvent(agent.Event{Kind: agent.EventDone, Text: "Done: " + req.Prompt})
 		}
 	}()
-	return agent.NewInteractiveRunHandle(cancel, done, func(approvalID string, _ agent.ApprovalDecision) bool {
+	handle := agent.NewInteractiveRunHandle(cancel, done, func(approvalID string, _ agent.ApprovalDecision) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if pending[approvalID] {
@@ -78,7 +81,11 @@ func (r *wbContractRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 			return true
 		}
 		return false
-	}).WithUserInputResolver(func(string, string) bool { return true }), nil
+	}).WithUserInputResolver(func(string, string) bool { return true })
+	if steer != nil {
+		handle.WithSteer(func(prompt string, _ []string) bool { return steer(prompt) })
+	}
+	return handle, nil
 }
 
 func (r *wbContractRunner) release() {
@@ -958,6 +965,95 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				snap, _ = env.backend.ThreadByID(th.ID)
 				if snap.Status != "ready" || len(snap.Messages) < 6 || snap.Messages[len(snap.Messages)-1].Text != "done fourth" {
 					t.Fatalf("final thread = %+v", snap)
+				}
+			})
+		}
+	})
+
+	t.Run("QueueSteerOnlyUsesNativeSteerWithoutCancelFallback", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				var (
+					steerMu   sync.Mutex
+					steerOK   = true
+					steerText string
+				)
+				env.runner.mu.Lock()
+				env.runner.steer = func(prompt string) bool {
+					steerMu.Lock()
+					defer steerMu.Unlock()
+					if !steerOK {
+						return false
+					}
+					steerText = prompt
+					return true
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "first"}); err != nil {
+					t.Fatalf("SendMessage first: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.status")
+				queued, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "steered"})
+				if err != nil {
+					t.Fatalf("SendMessage steered: %v", err)
+				}
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					ok, err := env.updateQueue(t, ctx, th.ID, queued.ID, "steer")
+					if err != nil {
+						t.Fatalf("steer queued = %v", err)
+					}
+					if ok {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("active run handle never became steerable")
+					}
+					runtime.Gosched()
+				}
+				steerMu.Lock()
+				gotSteer := steerText
+				steerMu.Unlock()
+				if gotSteer != "steered" {
+					t.Fatalf("steer prompt = %q", gotSteer)
+				}
+				snap, _ := env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 0 || snap.Status != "running" || len(snap.Messages) != 4 ||
+					snap.Messages[2].Text != "steered" {
+					t.Fatalf("after native steer: status=%q queue=%+v messages=%+v", snap.Status, snap.QueuedMessages, snap.Messages)
+				}
+
+				steerMu.Lock()
+				steerOK = false
+				steerMu.Unlock()
+				failed, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "keep queued"})
+				if err != nil {
+					t.Fatalf("SendMessage keep queued: %v", err)
+				}
+				if ok, err := env.updateQueue(t, ctx, th.ID, failed.ID, "steer"); err != nil || ok {
+					t.Fatalf("failed native steer = (%v, %v), want (false, nil)", ok, err)
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 1 || snap.QueuedMessages[0].ID != failed.ID || snap.Status != "running" ||
+					len(snap.Messages) != 4 {
+					t.Fatalf("failed steer changed state: status=%q queue=%+v messages=%d", snap.Status, snap.QueuedMessages, len(snap.Messages))
+				}
+				if ok, err := env.updateQueue(t, ctx, th.ID, failed.ID, "remove"); err != nil || !ok {
+					t.Fatalf("remove queued = (%v, %v)", ok, err)
+				}
+				env.runner.release()
+				env.waitForEvent(t, events, "thread.finished")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "ready" {
+					t.Fatalf("thread did not finish after steer: %+v", snap)
 				}
 			})
 		}

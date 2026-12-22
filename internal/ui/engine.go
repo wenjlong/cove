@@ -146,7 +146,7 @@ func (a *App) syncEngineReposAndPrefs(eng *core.Engine) {
 		}
 		eng.SyncThreadQueue(th.ID, qm)
 		if len(th.Messages) > 0 {
-			eng.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+			eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 		}
 	}
 }
@@ -575,6 +575,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
 				th.tasks = tasks
+				a.engineContinueQueuedTasks(th)
 				a.markChat()
 			}
 		})
@@ -598,6 +599,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 					msg.completeActivity()
 				}
 				a.invalidateLocalImageChecks()
+				a.engineContinueQueuedTasks(th)
 				a.markChat()
 			}
 		})
@@ -836,6 +838,7 @@ func (a *App) onEngineBackgroundTasks(threadID string, tasks []agent.BackgroundT
 			return
 		}
 		th.tasks = slices.Clone(next)
+		a.engineContinueQueuedTasks(th)
 		a.markChat()
 		a.markSidebar()
 	})
@@ -934,7 +937,7 @@ func (a *App) steerQueuedMessageForEngine(ctx context.Context, threadID, message
 		}
 		steered = a.steerQueuedMessage(nil, nil, th, idx)
 		if steered && a.Engine != nil {
-			a.Engine.SyncThreadMessages(threadID, convertDesktopMessagesWithQuestions(th))
+			a.Engine.MirrorThreadMessages(threadID, convertDesktopMessagesWithQuestions(th))
 		}
 	})
 	return err == nil && steered

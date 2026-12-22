@@ -880,14 +880,16 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 		t.Fatalf("click Start worktree: %v", err)
 	}
 
-	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
-	<-runner.doneCh
-	tester.Frame()
-
 	th := app.activeThread()
 	if th == nil || th.IsDemo {
 		t.Fatalf("expected real thread active, got %+v", th)
 	}
+	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
+	<-runner.doneCh
+	tester.Frame()
+	frameUntil(t, tester, "first mock agent turn projection", func() bool {
+		return th.Status == StatusReady && th.SessionID == "mock-session-77" && len(th.Messages) >= 2
+	})
 	if th.SessionID != "mock-session-77" {
 		t.Fatalf("expected captured SessionID mock-session-77, got %q", th.SessionID)
 	}
@@ -909,6 +911,9 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	frameUntil(t, tester, "second mock agent turn", func() bool { return len(runner.doneCh) > 0 })
 	<-runner.doneCh
 	tester.Frame()
+	frameUntil(t, tester, "second mock agent turn projection", func() bool {
+		return th.Status == StatusReady && len(th.Messages) >= 4
+	})
 
 	runner.mu.Lock()
 	reqs := append([]agent.RunRequest(nil), runner.requests...)

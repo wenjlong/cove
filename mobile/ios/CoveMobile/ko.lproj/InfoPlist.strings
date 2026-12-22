@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "데스크톱 Cove의 QR 코드를 스캔하여 LAN 또는 Tailscale로 페어링합니다.";
+"NSLocalNetworkUsageDescription" = "동일한 Wi-Fi 네트워크의 Cove 호스트에 직접 연결합니다.";
+"NSFaceIDUsageDescription" = "고위험 명령을 승인하기 전에 Face ID로 확인합니다.";

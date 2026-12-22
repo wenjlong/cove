@@ -1,0 +1,4 @@
+"live.pending" = "{count} pendiente";
+"live.running" = "{count} en curso";
+"live.pendingCompact" = "{count} rev.";
+"live.runningCompact" = "{count} ejec.";

@@ -19,6 +19,8 @@ private enum PairTab: String, CaseIterable, Identifiable {
 public struct QRPairingSheet: View {
     @Bindable var store: CoveStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
 
@@ -26,6 +28,7 @@ public struct QRPairingSheet: View {
     @State private var hostInput: String = ""
     @State private var codeInput: String = ""
     @State private var scanDown = false
+    @State private var cameraAuthStatus: AVAuthorizationStatus = .notDetermined
 
     public init(store: CoveStore) {
         self.store = store
@@ -148,9 +151,27 @@ public struct QRPairingSheet: View {
         }
     }
 
+    private func refreshCameraPermission(requestIfNeeded: Bool) {
+        #if !targetEnvironment(simulator)
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        cameraAuthStatus = status
+        if requestIfNeeded && status == .notDetermined {
+            Task {
+                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                cameraAuthStatus = granted ? .authorized : AVCaptureDevice.authorizationStatus(for: .video)
+            }
+        }
+        #endif
+    }
+
     private var scannerView: some View {
         let outerSize: CGFloat = 264
         let reticleSize: CGFloat = 200
+        #if targetEnvironment(simulator)
+        let showViewfinder = true
+        #else
+        let showViewfinder = (cameraAuthStatus != .denied && cameraAuthStatus != .restricted)
+        #endif
 
         return VStack(spacing: 12) {
             ZStack {
@@ -173,44 +194,96 @@ public struct QRPairingSheet: View {
                         .foregroundStyle(.white.opacity(0.75))
                 }
                 #else
-                LiveCameraQRScanner { payload in
-                    guard store.showQRPairingSheet, !store.isPairingInProgress else { return }
-                    await store.pairHost(qrPayload: payload)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                #endif
-
-                // Subtle dimmed surround framing the 1:1 square QR scan window.
-                QRViewfinderMask(cutoutSize: reticleSize, cornerRadius: 16)
-                    .fill(Color.black.opacity(0.34), style: FillStyle(eoFill: true))
-                    .allowsHitTesting(false)
-
-                QRCornerBrackets(cornerRadius: 16, armLength: 24)
-                    .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    .frame(width: reticleSize, height: reticleSize)
-                    .allowsHitTesting(false)
-
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.clear, Color(hex: 0x34D399), .clear],
-                            startPoint: .leading,
-                            endPoint: .trailing
+                switch cameraAuthStatus {
+                case .authorized:
+                    LiveCameraQRScanner { payload in
+                        guard store.showQRPairingSheet, !store.isPairingInProgress else { return }
+                        await store.pairHost(qrPayload: payload)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                case .denied, .restricted:
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(
+                            RadialGradient(
+                                colors: [Color(hex: 0x1D212B), Color(hex: 0x0B0D12)],
+                                center: .center,
+                                startRadius: 10,
+                                endRadius: 150
+                            )
                         )
-                    )
-                    .frame(width: reticleSize - 24, height: 2)
-                    .shadow(color: Color(hex: 0x34D399), radius: 6)
-                    .offset(y: scanDown ? (reticleSize / 2 - 18) : -(reticleSize / 2 - 18))
-                    .allowsHitTesting(false)
-                    .onAppear {
-                        scanDown = false
-                        withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) {
-                            scanDown = true
+                    VStack(spacing: 10) {
+                        Image(systemName: "video.slash")
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(.white.opacity(0.78))
+                        Text(l10n.t("pair.cameraDeniedTitle"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                        Text(l10n.t("pair.cameraDeniedDesc"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(2)
+                        if cameraAuthStatus == .denied {
+                            Button {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    openURL(url)
+                                }
+                            } label: {
+                                Text(l10n.t("pair.openSettings"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Color(hex: 0x0B0D12))
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 32)
+                                    .background(Capsule().fill(.white))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 2)
                         }
                     }
-                    .onDisappear {
-                        scanDown = false
-                    }
+                    .padding(.horizontal, 22)
+                case .notDetermined:
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color(hex: 0x0B0D12))
+                @unknown default:
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color(hex: 0x0B0D12))
+                }
+                #endif
+
+                if showViewfinder {
+                    // Subtle dimmed surround framing the 1:1 square QR scan window.
+                    QRViewfinderMask(cutoutSize: reticleSize, cornerRadius: 16)
+                        .fill(Color.black.opacity(0.34), style: FillStyle(eoFill: true))
+                        .allowsHitTesting(false)
+
+                    QRCornerBrackets(cornerRadius: 16, armLength: 24)
+                        .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .frame(width: reticleSize, height: reticleSize)
+                        .allowsHitTesting(false)
+
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, Color(hex: 0x34D399), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: reticleSize - 24, height: 2)
+                        .shadow(color: Color(hex: 0x34D399), radius: 6)
+                        .offset(y: scanDown ? (reticleSize / 2 - 18) : -(reticleSize / 2 - 18))
+                        .allowsHitTesting(false)
+                        .onAppear {
+                            scanDown = false
+                            withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) {
+                                scanDown = true
+                            }
+                        }
+                        .onDisappear {
+                            scanDown = false
+                        }
+                }
             }
             .frame(width: outerSize, height: outerSize)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -225,6 +298,14 @@ public struct QRPairingSheet: View {
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
+        .onAppear {
+            refreshCameraPermission(requestIfNeeded: true)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                refreshCameraPermission(requestIfNeeded: false)
+            }
+        }
     }
 }
 
@@ -334,6 +415,32 @@ struct QRScanGate {
 }
 
 #if !targetEnvironment(simulator)
+private final class CaptureSessionController: @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "dev.cove.mobile.qr-camera")
+    private var isConfigured = false
+
+    func markConfigured() {
+        queue.async {
+            self.isConfigured = true
+        }
+    }
+
+    func start() {
+        queue.async {
+            guard self.isConfigured, !self.session.isRunning else { return }
+            self.session.startRunning()
+        }
+    }
+
+    func stop() {
+        queue.async {
+            guard self.session.isRunning else { return }
+            self.session.stopRunning()
+        }
+    }
+}
+
 private struct LiveCameraQRScanner: UIViewControllerRepresentable {
     let onScanned: (String) async -> Void
 
@@ -349,31 +456,38 @@ private struct LiveCameraQRScanner: UIViewControllerRepresentable {
 
     final class ScannerVC: UIViewController, @preconcurrency AVCaptureMetadataOutputObjectsDelegate {
         var onScanned: ((String) async -> Void)?
-        private let session = AVCaptureSession()
+        private let sessionController = CaptureSessionController()
         private var previewLayer: AVCaptureVideoPreviewLayer?
         private var scan = QRScanGate()
 
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .black
-            guard let device = AVCaptureDevice.default(for: .video),
+            guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+                  let device = AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),
-                  session.canAddInput(input) else { return }
-            session.addInput(input)
+                  sessionController.session.canAddInput(input) else { return }
+            sessionController.session.addInput(input)
 
             let output = AVCaptureMetadataOutput()
-            guard session.canAddOutput(output) else { return }
-            session.addOutput(output)
+            guard sessionController.session.canAddOutput(output) else { return }
+            sessionController.session.addOutput(output)
             output.setMetadataObjectsDelegate(self, queue: .main)
             output.metadataObjectTypes = [.qr]
 
-            let preview = AVCaptureVideoPreviewLayer(session: session)
+            let preview = AVCaptureVideoPreviewLayer(session: sessionController.session)
             preview.videoGravity = .resizeAspectFill
             preview.frame = view.bounds
             view.layer.addSublayer(preview)
             previewLayer = preview
 
-            session.startRunning()
+            sessionController.markConfigured()
+            sessionController.start()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            sessionController.start()
         }
 
         override func viewDidLayoutSubviews() {
@@ -383,7 +497,7 @@ private struct LiveCameraQRScanner: UIViewControllerRepresentable {
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            session.stopRunning()
+            sessionController.stop()
         }
 
         func metadataOutput(

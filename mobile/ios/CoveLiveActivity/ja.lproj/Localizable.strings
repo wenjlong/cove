@@ -1,0 +1,4 @@
+"live.pending" = "{count} 承認待ち";
+"live.running" = "{count} 実行中";
+"live.pendingCompact" = "{count} 承認";
+"live.runningCompact" = "{count} 実行";

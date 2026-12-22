@@ -24,14 +24,18 @@ public enum CoveRemoteError: LocalizedError {
     case unauthorized
 
     public var errorDescription: String? {
+        localizedDescription(using: .current)
+    }
+
+    func localizedDescription(using l10n: CoveL10n) -> String {
         switch self {
-        case .invalidURL: "宿主机地址格式无效"
-        case .invalidPairingInput: "配对二维码或配对码格式无效"
-        case .notConnected: "尚未连接宿主机"
-        case .unauthorized: "设备授权已失效，请重新配对"
+        case .invalidURL: l10n.t("errors.invalidURL")
+        case .invalidPairingInput: l10n.t("errors.invalidPairingInput")
+        case .notConnected: l10n.t("errors.notConnected")
+        case .unauthorized: l10n.t("errors.unauthorized")
         case .worktreeIgnored(_, let message): message
-        case .botsUnsupported: "当前宿主机版本暂不支持 Bots 接口"
-        case .httpError(let code, let msg): "宿主机返回错误 (\(code))：\(msg)"
+        case .botsUnsupported: l10n.t("bots.unsupportedTitle")
+        case .httpError(let code, let msg): l10n.tf("errors.http", ["code": "\(code)", "message": msg])
         }
     }
 }
@@ -715,17 +719,17 @@ private final class BoundedImageDelegate: NSObject, URLSessionDataDelegate, @unc
 // MARK: - Relative Time Formatting
 
 enum RelativeTimeFormatter {
-    static func format(isoString: String?) -> String {
+    static func format(isoString: String?, l10n: CoveL10n = .current, now: Date = Date()) -> String {
         guard let raw = isoString, !raw.isEmpty else { return "" }
         let date = parseISO8601(raw)
         guard let date else { return "" }
 
-        let elapsed = Date().timeIntervalSince(date)
-        if elapsed < 60 { return "刚刚" }
-        if elapsed < 3600 { return "\(Int(elapsed / 60))m 前" }
-        if elapsed < 86_400 { return "\(Int(elapsed / 3600))h 前" }
-        if elapsed < 172_800 { return "昨天" }
-        if elapsed < 604_800 { return "\(Int(elapsed / 86_400))天前" }
+        let elapsed = now.timeIntervalSince(date)
+        if elapsed < 60 { return l10n.t("common.justNow") }
+        if elapsed < 3600 { return l10n.tf("common.minAgo", ["n": "\(Int(elapsed / 60))"]) }
+        if elapsed < 86_400 { return l10n.tf("common.hourAgo", ["n": "\(Int(elapsed / 3600))"]) }
+        if elapsed < 172_800 { return l10n.t("common.yesterday") }
+        if elapsed < 604_800 { return l10n.tf("common.daysAgo", ["n": "\(Int(elapsed / 86_400))"]) }
 
         let cal = Calendar.current
         let m = cal.component(.month, from: date)
@@ -1040,18 +1044,19 @@ private struct ThreadDTO: Decodable {
     let diffs: [DiffFileDTO]?
 
     func toDomain() -> AgentThread {
+        let l10n = CoveL10n.current
         let prov = AgentProvider.from(apiID: provider)
         let st: ThreadStatus = switch status {
         case "waiting": .waiting
         case "running": .running
         default: .ready
         }
-        let relTime = RelativeTimeFormatter.format(isoString: updated_at)
+        let relTime = RelativeTimeFormatter.format(isoString: updated_at, l10n: l10n)
         return AgentThread(
             id: id,
-            title: title.isEmpty ? "未命名会话" : title,
-            snippet: snippet.isEmpty ? "已就绪" : snippet,
-            repoName: repo_name.isEmpty ? "快速对话" : repo_name,
+            title: title.isEmpty ? l10n.t("thread.untitled") : title,
+            snippet: snippet.isEmpty ? l10n.t("thread.readySnippet") : snippet,
+            repoName: repo_name.isEmpty ? l10n.t("ws.quick") : repo_name,
             branch: branch.isEmpty ? "main" : branch,
             baseBranch: base_branch.isEmpty ? "main" : base_branch,
             workspace: (workspace?.isEmpty == false) ? workspace! : "worktree",
@@ -1062,7 +1067,7 @@ private struct ThreadDTO: Decodable {
             hostPermissionMode: permission_mode,
             permissions: permissions?.map { $0.toDomain() },
             status: st,
-            timeLabel: relTime.isEmpty ? "刚刚" : relTime,
+            timeLabel: relTime.isEmpty ? l10n.t("common.justNow") : relTime,
             added: added,
             deleted: deleted,
             prNumber: (pr_number?.isEmpty == false) ? pr_number : nil,
@@ -1094,7 +1099,8 @@ private struct ApprovalDTO: Decodable {
         case "denied": .denied
         default: nil
         }
-        let ts = RelativeTimeFormatter.format(isoString: created_at)
+        let l10n = CoveL10n.current
+        let ts = RelativeTimeFormatter.format(isoString: created_at, l10n: l10n)
         return ApprovalGate(
             id: id,
             threadID: thread_id,
@@ -1104,7 +1110,7 @@ private struct ApprovalDTO: Decodable {
             provider: AgentProvider.from(apiID: provider),
             toolName: tool_name.isEmpty ? "PreToolUse" : tool_name,
             command: command,
-            timestampText: ts.isEmpty ? "刚刚" : ts,
+            timestampText: ts.isEmpty ? l10n.t("common.justNow") : ts,
             decision: dec
         )
     }

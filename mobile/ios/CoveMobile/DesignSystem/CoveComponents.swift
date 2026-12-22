@@ -216,6 +216,7 @@ public struct CoveRemovableChip: View {
 public struct CoveSwitch: View {
     @Binding public var isOn: Bool
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(isOn: Binding<Bool>) {
         self._isOn = isOn
@@ -241,7 +242,7 @@ public struct CoveSwitch: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isButton)
-        .accessibilityValue(isOn ? "开" : "关")
+        .accessibilityValue(isOn ? l10n.t("common.on") : l10n.t("common.off"))
     }
 }
 

@@ -1,0 +1,4 @@
+"live.pending" = "{count} pending";
+"live.running" = "{count} running";
+"live.pendingCompact" = "{count} review";
+"live.runningCompact" = "{count} run";

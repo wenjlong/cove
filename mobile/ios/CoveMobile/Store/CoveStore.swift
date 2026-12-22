@@ -30,12 +30,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
     public var id: Int { rawValue }
 
     public var title: String {
-        switch self {
-        case .inbox: "收件箱"
-        case .bots: "Bots"
-        case .projects: "仓库"
-        case .host: "主机"
-        }
+        localizedTitle(.current)
     }
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {
@@ -841,8 +836,8 @@ public final class CoveStore {
             withAnimation(CoveMotion.spring) {
                 threads[tIdx].status = allowed ? .running : .ready
                 threads[tIdx].snippet = allowed
-                    ? "已批准执行，Agent 正在继续运行…"
-                    : "命令已拒绝，等待你的进一步指示"
+                    ? l10n.t("thread.approvalApprovedSnippet")
+                    : l10n.t("thread.approvalDeniedSnippet")
                 if let msgID = planMessageID,
                    let stepIdx = planStepIndex,
                    let mIdx = threads[tIdx].messages.firstIndex(where: { $0.id == msgID }),
@@ -917,7 +912,7 @@ public final class CoveStore {
         if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
             withAnimation(CoveMotion.spring) {
                 threads[tIdx].status = .waiting
-                threads[tIdx].snippet = "等待批准 \(approvals[idx].command.prefix(28))…"
+                threads[tIdx].snippet = l10n.tf("thread.approvalWaitingSnippet", ["command": String(approvals[idx].command.prefix(28))])
             }
         }
         syncLiveActivity()
@@ -1032,7 +1027,7 @@ public final class CoveStore {
             if !waitsForHost {
                 threads[tIdx].messages.append(userTurn)
                 threads[tIdx].status = .running
-                threads[tIdx].snippet = "正在思考并应用修改…"
+                threads[tIdx].snippet = l10n.t("thread.thinkingSnippet")
             }
             setComposerText("", for: threadID)
             composerChipsByThread.removeValue(forKey: threadID)
@@ -1169,7 +1164,7 @@ public final class CoveStore {
 
     public func createNewTask(_ draft: NewTaskDraft) async {
         guard let activeClient = client else {
-            showToast(title: "尚未连接宿主机", subtitle: "请先配对电脑端 cove serve")
+            showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
             return
         }
         do {
@@ -1465,11 +1460,11 @@ public final class CoveStore {
             ?? threads.first
         let headline: String
         if let gate = pendingGate {
-            headline = "\(gate.provider.displayName) 等待批准 \(gate.command)"
+            headline = l10n.tf("liveActivity.waitingApproval", ["provider": gate.provider.displayName, "command": gate.command])
         } else if let t = focusThread {
             headline = "\(t.provider.displayName) · \(t.snippet)"
         } else {
-            headline = "所有 Agent 已空闲"
+            headline = l10n.t("liveActivity.idle")
         }
 
         let runningCount = runningThreadCount + runningBotCount

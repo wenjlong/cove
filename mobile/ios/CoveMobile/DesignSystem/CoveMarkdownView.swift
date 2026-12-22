@@ -814,6 +814,33 @@ public enum CoveSyntaxHighlighter {
         "json": ["true", "false", "null"]
     ]
 
+    private struct CompiledRegexBox: @unchecked Sendable {
+        let regex: NSRegularExpression
+
+        init?(_ pattern: String) {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            self.regex = regex
+        }
+    }
+
+    private static let keywordRegexByLang: [String: CompiledRegexBox] = {
+        var compiled: [String: CompiledRegexBox] = [:]
+        for (lang, kws) in keywordsByLang {
+            let escaped = kws
+                .sorted { $0.count > $1.count }
+                .map(NSRegularExpression.escapedPattern(for:))
+                .joined(separator: "|")
+            if let box = CompiledRegexBox("\\b(?:\(escaped))\\b") {
+                compiled[lang] = box
+            }
+        }
+        return compiled
+    }()
+
+    private static let doubleQuotedStringRegex = CompiledRegexBox("\"([^\"\\\\]|\\\\.)*\"")
+    private static let singleQuotedStringRegex = CompiledRegexBox("'([^'\\\\]|\\\\.)*'")
+    private static let numberRegex = CompiledRegexBox("\\b[0-9]+(\\.[0-9]+)?\\b")
+
     public static func highlight(_ code: String, language: String, palette pal: CovePalette) -> AttributedString {
         let normLang = normalizeLang(language)
         let cacheKey = "\(pal.isDark ? "d" : "l")|\(normLang)|\(code)" as NSString
@@ -869,14 +896,12 @@ public enum CoveSyntaxHighlighter {
             activeCode = prefix
         }
 
-        if let kws = keywordsByLang[normLang] {
-            for kw in kws {
-                applyRegex("\\b\(kw)\\b", to: &attr, source: activeCode, color: pal.syntaxKeyword)
-            }
+        if let kwRegex = keywordRegexByLang[normLang]?.regex {
+            applyRegex(kwRegex, to: &attr, source: activeCode, color: pal.syntaxKeyword)
         }
-        applyRegex("\"([^\"\\\\]|\\\\.)*\"", to: &attr, source: activeCode, color: pal.syntaxString)
-        applyRegex("'([^'\\\\]|\\\\.)*'", to: &attr, source: activeCode, color: pal.syntaxString)
-        applyRegex("\\b[0-9]+(\\.[0-9]+)?\\b", to: &attr, source: activeCode, color: pal.syntaxNumber)
+        applyRegex(doubleQuotedStringRegex?.regex, to: &attr, source: activeCode, color: pal.syntaxString)
+        applyRegex(singleQuotedStringRegex?.regex, to: &attr, source: activeCode, color: pal.syntaxString)
+        applyRegex(numberRegex?.regex, to: &attr, source: activeCode, color: pal.syntaxNumber)
         return attr
     }
 
@@ -905,8 +930,8 @@ public enum CoveSyntaxHighlighter {
         return nil
     }
 
-    private static func applyRegex(_ pattern: String, to attr: inout AttributedString, source: String, color: Color) {
-        guard !source.isEmpty, let regex = try? NSRegularExpression(pattern: pattern) else { return }
+    private static func applyRegex(_ regex: NSRegularExpression?, to attr: inout AttributedString, source: String, color: Color) {
+        guard !source.isEmpty, let regex else { return }
         let nsRange = NSRange(source.startIndex..., in: source)
         for match in regex.matches(in: source, range: nsRange) {
             guard let swiftRange = Range(match.range, in: source) else { continue }

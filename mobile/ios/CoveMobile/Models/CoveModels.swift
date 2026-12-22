@@ -649,6 +649,341 @@ enum QueueAction: String, CaseIterable {
     }
 }
 
+public struct SlashCommand: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let description: String
+    public let inputHint: String
+
+    public init(name: String, description: String = "", inputHint: String = "") {
+        self.name = name
+        self.description = description
+        self.inputHint = inputHint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name = "Name"
+        case description = "Description"
+        case inputHint = "InputHint"
+        case nameLower = "name"
+        case descriptionLower = "description"
+        case inputHintLower = "input_hint"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+            ?? c.decodeIfPresent(String.self, forKey: .nameLower)
+            ?? ""
+        self.description = try c.decodeIfPresent(String.self, forKey: .description)
+            ?? c.decodeIfPresent(String.self, forKey: .descriptionLower)
+            ?? ""
+        self.inputHint = try c.decodeIfPresent(String.self, forKey: .inputHint)
+            ?? c.decodeIfPresent(String.self, forKey: .inputHintLower)
+            ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(description, forKey: .description)
+        try c.encode(inputHint, forKey: .inputHint)
+    }
+
+    public var cleanName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+    }
+
+    public var insertionText: String {
+        "/\(cleanName) "
+    }
+
+    public static func matching(for composerText: String, in commands: [SlashCommand]) -> [SlashCommand] {
+        guard !commands.isEmpty, composerText.hasPrefix("/") else { return [] }
+        let afterSlash = String(composerText.dropFirst())
+        if afterSlash.contains(where: \.isWhitespace) {
+            return []
+        }
+        let valid = commands.filter { !$0.cleanName.isEmpty }
+        if afterSlash.isEmpty {
+            return valid
+        }
+        let query = afterSlash.lowercased()
+        let prefixMatches = valid.filter { $0.cleanName.lowercased().hasPrefix(query) }
+        let prefixKeys = Set(prefixMatches.map { $0.cleanName.lowercased() })
+        let containsMatches = valid.filter { cmd in
+            let lower = cmd.cleanName.lowercased()
+            guard !prefixKeys.contains(lower) else { return false }
+            return lower.contains(query) || cmd.description.lowercased().contains(query)
+        }
+        return prefixMatches + containsMatches
+    }
+}
+
+public struct ServiceTierOption: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public var displayName: String {
+        name.isEmpty ? id : name
+    }
+}
+
+public struct PRCheck: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(name)|\(runID)|\(url)" }
+    public let name: String
+    public let url: String
+    public let runID: String
+    public let state: String
+
+    public init(name: String, url: String = "", runID: String = "", state: String = "") {
+        self.name = name
+        self.url = url
+        self.runID = runID
+        self.state = state
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name = "Name"
+        case url = "URL"
+        case runID = "RunID"
+        case state = "State"
+        case nameLower = "name"
+        case urlLower = "url"
+        case runIDLower = "run_id"
+        case stateLower = "state"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+            ?? c.decodeIfPresent(String.self, forKey: .nameLower)
+            ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url)
+            ?? c.decodeIfPresent(String.self, forKey: .urlLower)
+            ?? ""
+        self.runID = try c.decodeIfPresent(String.self, forKey: .runID)
+            ?? c.decodeIfPresent(String.self, forKey: .runIDLower)
+            ?? ""
+        self.state = try c.decodeIfPresent(String.self, forKey: .state)
+            ?? c.decodeIfPresent(String.self, forKey: .stateLower)
+            ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(url, forKey: .url)
+        try c.encode(runID, forKey: .runID)
+        try c.encode(state, forKey: .state)
+    }
+
+    public var normalizedState: String {
+        state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+}
+
+public struct PRComment: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(path):\(line):\(url):\(body.prefix(24))" }
+    public let path: String
+    public let body: String
+    public let url: String
+    public let line: Int
+    public let outdated: Bool
+
+    public init(path: String = "", body: String, url: String = "", line: Int = 0, outdated: Bool = false) {
+        self.path = path
+        self.body = body
+        self.url = url
+        self.line = line
+        self.outdated = outdated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path = "Path"
+        case body = "Body"
+        case url = "URL"
+        case line = "Line"
+        case outdated = "Outdated"
+        case pathLower = "path"
+        case bodyLower = "body"
+        case urlLower = "url"
+        case lineLower = "line"
+        case outdatedLower = "outdated"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try c.decodeIfPresent(String.self, forKey: .path)
+            ?? c.decodeIfPresent(String.self, forKey: .pathLower)
+            ?? ""
+        self.body = try c.decodeIfPresent(String.self, forKey: .body)
+            ?? c.decodeIfPresent(String.self, forKey: .bodyLower)
+            ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url)
+            ?? c.decodeIfPresent(String.self, forKey: .urlLower)
+            ?? ""
+        self.line = try c.decodeIfPresent(Int.self, forKey: .line)
+            ?? c.decodeIfPresent(Int.self, forKey: .lineLower)
+            ?? 0
+        self.outdated = try c.decodeIfPresent(Bool.self, forKey: .outdated)
+            ?? c.decodeIfPresent(Bool.self, forKey: .outdatedLower)
+            ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(path, forKey: .path)
+        try c.encode(body, forKey: .body)
+        try c.encode(url, forKey: .url)
+        try c.encode(line, forKey: .line)
+        try c.encode(outdated, forKey: .outdated)
+    }
+}
+
+public struct PRDetails: Hashable, Codable, Sendable {
+    public let found: Bool
+    public let number: String
+    public let url: String
+    public let title: String
+    public let state: String
+    public let reviewDecision: String
+    public let headRefName: String
+    public let headRefOID: String
+    public let isDraft: Bool
+    public let ci: String
+    public let checks: [PRCheck]
+    public let comments: [PRComment]
+    public let partial: Bool
+
+    public init(
+        found: Bool = false,
+        number: String = "",
+        url: String = "",
+        title: String = "",
+        state: String = "",
+        reviewDecision: String = "",
+        headRefName: String = "",
+        headRefOID: String = "",
+        isDraft: Bool = false,
+        ci: String = "",
+        checks: [PRCheck] = [],
+        comments: [PRComment] = [],
+        partial: Bool = false
+    ) {
+        self.found = found
+        self.number = number
+        self.url = url
+        self.title = title
+        self.state = state
+        self.reviewDecision = reviewDecision
+        self.headRefName = headRefName
+        self.headRefOID = headRefOID
+        self.isDraft = isDraft
+        self.ci = ci
+        self.checks = checks
+        self.comments = comments
+        self.partial = partial
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case found, number, url, title, state, ci, checks, comments, partial
+        case reviewDecision = "review_decision"
+        case headRefName = "head_ref_name"
+        case headRefOID = "head_ref_oid"
+        case isDraft = "is_draft"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.found = try c.decodeIfPresent(Bool.self, forKey: .found) ?? false
+        self.number = try c.decodeIfPresent(String.self, forKey: .number) ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        self.reviewDecision = try c.decodeIfPresent(String.self, forKey: .reviewDecision) ?? ""
+        self.headRefName = try c.decodeIfPresent(String.self, forKey: .headRefName) ?? ""
+        self.headRefOID = try c.decodeIfPresent(String.self, forKey: .headRefOID) ?? ""
+        self.isDraft = try c.decodeIfPresent(Bool.self, forKey: .isDraft) ?? false
+        self.ci = try c.decodeIfPresent(String.self, forKey: .ci) ?? ""
+        self.checks = try c.decodeIfPresent([PRCheck].self, forKey: .checks) ?? []
+        self.comments = try c.decodeIfPresent([PRComment].self, forKey: .comments) ?? []
+        self.partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+    }
+}
+
+public struct PRRunRerunResult: Hashable, Codable, Sendable {
+    public let ok: Bool
+    public let output: String
+
+    public init(ok: Bool = true, output: String = "") {
+        self.ok = ok
+        self.output = output
+    }
+
+    private enum CodingKeys: String, CodingKey { case ok, output }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
+    }
+}
+
+public struct GitCommitResult: Hashable, Codable, Sendable {
+    public let ok: Bool
+    public let output: String
+
+    public init(ok: Bool = true, output: String = "") {
+        self.ok = ok
+        self.output = output
+    }
+
+    private enum CodingKeys: String, CodingKey { case ok, output }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
+    }
+}
+
+public struct CreatePRResult: Hashable, Codable, Sendable {
+    public let number: String
+    public let url: String
+
+    public init(number: String, url: String = "") {
+        self.number = number
+        self.url = url
+    }
+
+    private enum CodingKeys: String, CodingKey { case number, url }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.number = try c.decodeIfPresent(String.self, forKey: .number) ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+    }
+}
+
+public func coveEffortDisplayLabel(_ raw: String, l10n: CoveL10n = .current) -> String {
+    switch raw.lowercased() {
+    case "low": l10n.t("model.effort.low")
+    case "medium": l10n.t("model.effort.medium")
+    case "high": l10n.t("model.effort.high")
+    case "xhigh", "extra_high", "extra-high": l10n.t("model.effort.xhigh")
+    case "max": l10n.t("model.effort.max")
+    case "ultra": l10n.t("model.effort.ultra")
+    default: raw
+    }
+}
+
 public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public var title: String
@@ -673,6 +1008,16 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var queuedMessages: [ChatTurn]? = nil
     public var canManageQueue: Bool? = nil
     public var unread: Bool? = nil
+    public var serviceTier: String = ""
+    public var currentTier: String = ""
+    public var serviceTiers: [ServiceTierOption]? = nil
+    public var availableCommands: [SlashCommand]? = nil
+    public var reviewNotes: [ReviewNote] = []
+
+    /// Mirrors Android's `effectiveServiceTier`: explicit selection wins over host-reported current tier.
+    public var effectiveServiceTier: String {
+        serviceTier.isEmpty ? currentTier : serviceTier
+    }
 
     var hasPendingQuestion: Bool {
         messages.last.map { $0.isStreaming && $0.questions?.contains { $0.async != true } == true } ?? false
@@ -727,6 +1072,20 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public var supportsTerminals: Bool { hasCapability("terminals") }
     public var supportsFileRange: Bool { hasCapability("file_range") }
     public var advertisesBots: Bool { hasCapability("bots") }
+    public var supportsBotAttachments: Bool { hasCapability("bot_attachments") }
+    /// Older hosts predating capability negotiation omit `capabilities`; keep file/notes entry points available there.
+    public var supportsFiles: Bool { hasCapability("files") || capabilities.isEmpty }
+    public var supportsReviewNotes: Bool { hasCapability("review_notes") || capabilities.isEmpty }
+    public var supportsPR: Bool {
+        hasCapability("pr")
+            || capabilities.isEmpty
+            || (!hasCapability("files") && !hasCapability("review_notes") && !hasCapability("service_tier"))
+    }
+    public var supportsServiceTier: Bool {
+        hasCapability("service_tier")
+            || capabilities.isEmpty
+            || (!hasCapability("files") && !hasCapability("pr") && !hasCapability("review_notes"))
+    }
 }
 
 public struct HostRepo: Identifiable, Hashable, Codable, Sendable {
@@ -831,6 +1190,8 @@ public struct NewTaskDraft: Sendable {
     public var prompt: String
     public var permissionMode: PermissionMode
     public var model: HostModelOption?
+    public var effort: String
+    public var serviceTier: String
 
     public init(
         repoName: String = "",
@@ -840,7 +1201,9 @@ public struct NewTaskDraft: Sendable {
         provider: AgentProvider = .claude,
         prompt: String = "",
         permissionMode: PermissionMode = .host,
-        model: HostModelOption? = nil
+        model: HostModelOption? = nil,
+        effort: String = "",
+        serviceTier: String = ""
     ) {
         self.model = model
         self.repoName = repoName
@@ -850,6 +1213,8 @@ public struct NewTaskDraft: Sendable {
         self.provider = provider
         self.prompt = prompt
         self.permissionMode = permissionMode
+        self.effort = effort
+        self.serviceTier = serviceTier
     }
 }
 

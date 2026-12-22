@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -55,6 +56,8 @@ fun BotWorkerDetailScreen(
     var activeTab by remember(workerId) { mutableStateOf(initialTab) }
     var selectedFileId by remember(workerId) { mutableStateOf("") }
     val draftText = state.botWorkerDraft(botId, workerId)
+    val workerChips = state.botWorkerAttachments[BotLaneKey(botId, workerId)].orEmpty()
+    val sendingAttachments = "worker:$botId:$workerId" in state.sendingBotAttachmentKeys
 
     LaunchedEffect(workerId) {
         if (state.workerDiffsById[workerId] == null) {
@@ -117,6 +120,10 @@ fun BotWorkerDetailScreen(
         }
         HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
 
+        CoveConnectionBanner(state = state.connectionState) {
+            scope.launch { store.reconnectNow() }
+        }
+
         if (activeTab == BotWorkerTab.DIFF) {
             val activeFile = diffFiles.firstOrNull { it.id == selectedFileId } ?: diffFiles.firstOrNull()
             val totalAdded = if (diffFiles.isEmpty()) worker.added else diffFiles.sumOf { it.added }
@@ -142,6 +149,20 @@ fun BotWorkerDetailScreen(
                         Text("+$totalAdded", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = pal.success)
                         Text("-$totalDeleted", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = pal.danger)
                         Spacer(Modifier.weight(1f))
+                        if (activeFile != null) {
+                            Text(
+                                text = if (state.diffWrapLines) l10n.t("diff.wrapOn") else l10n.t("diff.wrapOff"),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = pal.textSecondary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(pal.surface)
+                                    .border(1.dp, pal.border, CircleShape)
+                                    .clickable { store.toggleDiffWrapLines() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                         Icon(
                             Icons.Rounded.Refresh,
                             l10n.t("diff.refreshStatus"),
@@ -182,14 +203,48 @@ fun BotWorkerDetailScreen(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            diffFiles.forEach { f ->
-                                BotLaneChip(f.name, f.id == activeFile?.id) { selectedFileId = f.id }
+                            diffFiles.forEach { file ->
+                                val selected = file.id == activeFile?.id
+                                val kindBg = when {
+                                    selected -> Color.White.copy(alpha = 0.18f)
+                                    file.changeKind == "A" -> pal.successBg
+                                    else -> pal.warningBg
+                                }
+                                val kindFg = when {
+                                    selected -> pal.primaryText
+                                    file.changeKind == "A" -> pal.success
+                                    else -> pal.warning
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) pal.primaryBg else pal.surface)
+                                        .border(1.dp, if (selected) Color.Transparent else pal.border, CircleShape)
+                                        .clickable { selectedFileId = file.id }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(kindBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(file.changeKind, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = kindFg)
+                                    }
+                                    Text(file.name, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, color = if (selected) pal.primaryText else pal.textSecondary)
+                                    Text("+${file.added} -${file.deleted}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = (if (selected) pal.primaryText else pal.textSecondary).copy(alpha = 0.72f))
+                                }
                             }
                         }
                     }
 
                     if (activeFile != null) {
-                        item {
+                        item(key = "diff-${activeFile.id}") {
+                            val ext = activeFile.name.substringAfterLast('.', "go")
+                            val hScroll = rememberScrollState()
                             val shape = RoundedCornerShape(14.dp)
                             Column(
                                 modifier = Modifier
@@ -199,37 +254,60 @@ fun BotWorkerDetailScreen(
                                     .border(1.dp, pal.border, shape)
                             ) {
                                 Text(
-                                    text = "${activeFile.hunkHeader} · ${activeFile.path}",
+                                    text = "${activeFile.path} · ${activeFile.hunkHeader}",
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = pal.textMuted,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(pal.diffHunkBg)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
-                                activeFile.lines.forEach { line ->
-                                    val bg = when (line.kind) {
-                                        DiffLine.Kind.ADDITION -> pal.diffAddBg
-                                        DiffLine.Kind.DELETION -> pal.diffDelBg
-                                        DiffLine.Kind.CONTEXT -> Color.Transparent
-                                    }
-                                    val fg = when (line.kind) {
-                                        DiffLine.Kind.ADDITION -> pal.success
-                                        DiffLine.Kind.DELETION -> pal.danger
-                                        DiffLine.Kind.CONTEXT -> pal.textSecondary
-                                    }
-                                    val pfx = when (line.kind) {
-                                        DiffLine.Kind.ADDITION -> "+"
-                                        DiffLine.Kind.DELETION -> "-"
-                                        DiffLine.Kind.CONTEXT -> " "
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 8.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                                SelectionContainer {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(if (!state.diffWrapLines) Modifier.horizontalScroll(hScroll) else Modifier)
+                                            .padding(bottom = 6.dp)
                                     ) {
-                                        Text("${line.lineNumber}", fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted, modifier = Modifier.width(28.dp), textAlign = TextAlign.End)
-                                        Text("$pfx ${line.text}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = fg, modifier = Modifier.weight(1f))
+                                        activeFile.lines.forEach { line ->
+                                            val (sign, bg, signColor) = when (line.kind) {
+                                                DiffLine.Kind.ADDITION -> Triple("+", pal.diffAddBg, pal.success)
+                                                DiffLine.Kind.DELETION -> Triple("-", pal.diffDelBg, pal.danger)
+                                                DiffLine.Kind.CONTEXT -> Triple(" ", Color.Transparent, pal.textMuted)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(bg)
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Text(
+                                                    text = "${line.lineNumber}",
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = pal.textMuted.copy(alpha = 0.65f),
+                                                    textAlign = TextAlign.End,
+                                                    modifier = Modifier.width(34.dp).padding(end = 8.dp)
+                                                )
+                                                Text(
+                                                    text = sign,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = signColor,
+                                                    modifier = Modifier.width(14.dp)
+                                                )
+                                                Text(
+                                                    text = CoveSyntaxHighlighter.highlightLine(line.text, ext, pal),
+                                                    fontSize = 11.5.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    softWrap = state.diffWrapLines
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -250,12 +328,21 @@ fun BotWorkerDetailScreen(
                 items(worker.messages, key = { it.id }) { msg ->
                     if (msg.kind == "user") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            Box(
+                            Column(
                                 modifier = Modifier
+                                    .widthIn(max = 310.dp)
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(pal.surfaceMuted)
-                                    .padding(horizontal = 13.dp, vertical = 10.dp)
-                            ) { Text(msg.text, fontSize = 14.sp, color = pal.text) }
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (msg.text.isNotEmpty()) {
+                                    Text(msg.text, fontSize = 14.sp, color = pal.text)
+                                }
+                                if (msg.attachmentMeta.isNotEmpty()) {
+                                    BotMessageAttachmentList(store = store, message = msg)
+                                }
+                            }
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -268,65 +355,92 @@ fun BotWorkerDetailScreen(
                             } else {
                                 CoveMarkdownView(markdown = msg.text)
                             }
+                            if (msg.attachmentMeta.isNotEmpty()) {
+                                BotMessageAttachmentList(store = store, message = msg)
+                            }
                         }
                     }
                 }
             }
 
             HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(pal.background)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(pal.surface)
-                    .border(1.dp, pal.border, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(Modifier.weight(1f)) {
-                    if (draftText.isEmpty()) {
-                        Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
+                BotAttachmentChipStrip(
+                    chips = workerChips,
+                    onRemove = { chipId -> store.removeBotWorkerAttachment(botId, workerId, chipId) }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.surface)
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (draftText.isEmpty()) {
+                            Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
+                        }
+                        BasicTextField(
+                            value = draftText,
+                            onValueChange = { store.setBotWorkerDraft(botId, workerId, it) },
+                            textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                            cursorBrush = SolidColor(pal.text),
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = { store.setBotWorkerDraft(botId, workerId, it) },
-                        textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                        cursorBrush = SolidColor(pal.text),
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (isStreaming) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.danger)
-                            .clickable { scope.launch { store.cancelBotWorker(bot.id, worker.id) } },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                    if (state.supportsBotAttachments) {
+                        BotAttachmentPickerButton(
+                            store = store,
+                            enabled = !isStreaming,
+                            onPicked = { name, data, isImage ->
+                                store.addBotWorkerAttachment(botId, workerId, name, data, isImage)
+                            }
+                        )
                     }
-                } else {
-                    val canSend = draftText.isNotBlank()
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
-                            .clickable(enabled = canSend) {
-                                val text = draftText
-                                store.setBotWorkerDraft(botId, workerId, "")
-                                scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                    if (isStreaming) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.danger)
+                                .clickable { scope.launch { store.cancelBotWorker(bot.id, worker.id) } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        val hasUploads = workerChips.any { it.attachmentData != null }
+                        val canSend = (draftText.isNotBlank() || hasUploads) && !sendingAttachments
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
+                                .clickable(enabled = canSend) {
+                                    val text = draftText
+                                    store.setBotWorkerDraft(botId, workerId, "")
+                                    scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (sendingAttachments) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = pal.primaryText)
+                            } else {
+                                Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
             }

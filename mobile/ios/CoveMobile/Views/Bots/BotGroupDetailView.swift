@@ -1,4 +1,7 @@
+import CoreTransferable
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -15,6 +18,10 @@ public struct BotGroupDetailView: View {
 
     @State private var showMentionPicker: Bool = false
     @State private var confirmDelete: Bool = false
+    @State private var showPhotoPicker = false
+    @State private var showFilePicker = false
+    @State private var selectedPhoto: PhotosPickerItem? = nil
+    @State private var loadingAttachment = false
 
     public init(store: CoveStore, groupID: String) {
         self.store = store
@@ -81,6 +88,10 @@ public struct BotGroupDetailView: View {
                         Rectangle().fill(pal.borderSubtle).frame(height: 1)
                     }
 
+                    CoveConnectionBanner(state: store.connectionState) {
+                        Task { await store.reconnectNow() }
+                    }
+
                     // Member @mention quick strip
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -120,25 +131,37 @@ public struct BotGroupDetailView: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 ForEach(group.messages) { msg in
                                     if msg.kind == "user" {
-                                        Text(msg.text)
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(pal.text)
-                                            .padding(.horizontal, 13)
-                                            .padding(.vertical, 10)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                                    .fill(pal.surfaceMuted)
-                                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(pal.borderSubtle, lineWidth: 1))
-                                            )
-                                            .frame(maxWidth: .infinity, alignment: .trailing)
-                                            .contextMenu {
-                                                Button {
-                                                    UIPasteboard.general.string = msg.text
-                                                    store.showToast(title: l10n.t("bots.copied"), subtitle: "")
-                                                } label: {
-                                                    Label(l10n.t("bots.copyMessage"), systemImage: "doc.on.doc")
-                                                }
+                                        VStack(alignment: .trailing, spacing: 5) {
+                                            if !msg.text.isEmpty {
+                                                Text(msg.text)
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(pal.text)
+                                                    .padding(.horizontal, 13)
+                                                    .padding(.vertical, 10)
+                                                    .background(
+                                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                            .fill(pal.surfaceMuted)
+                                                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(pal.borderSubtle, lineWidth: 1))
+                                                    )
+                                                    .contextMenu {
+                                                        Button {
+                                                            UIPasteboard.general.string = msg.text
+                                                            store.showToast(title: l10n.t("bots.copied"), subtitle: "")
+                                                        } label: {
+                                                            Label(l10n.t("bots.copyMessage"), systemImage: "doc.on.doc")
+                                                        }
+                                                    }
                                             }
+                                            if !msg.attachments.isEmpty {
+                                                BotMessageAttachmentsView(
+                                                    store: store,
+                                                    botScope: "bot:group:\(group.id)",
+                                                    messageID: msg.id,
+                                                    attachments: msg.attachments
+                                                )
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
                                     } else {
                                         let senderBot = store.bot(id: msg.botID) ?? members.first
                                         VStack(alignment: .leading, spacing: 6) {
@@ -181,6 +204,14 @@ public struct BotGroupDetailView: View {
                                                     )
                                             } else {
                                                 CoveMarkdownView(msg.text, baseFontSize: 14)
+                                            }
+                                            if !msg.attachments.isEmpty {
+                                                BotMessageAttachmentsView(
+                                                    store: store,
+                                                    botScope: "bot:group:\(group.id)",
+                                                    messageID: msg.id,
+                                                    attachments: msg.attachments
+                                                )
                                             }
                                         }
                                         .contextMenu {
@@ -257,6 +288,14 @@ public struct BotGroupDetailView: View {
                         }
 
                         VStack(spacing: 6) {
+                            let lane = BotAttachmentLane.group(groupID: group.id)
+                            let chips = store.botChips(for: lane)
+                            let sendingAttachment = store.isSendingBotAttachment(lane: lane)
+                            let supportsAttachments = store.supportsBotAttachments
+                            let hasUploads = chips.contains { $0.attachmentData != nil }
+                            if supportsAttachments {
+                                BotAttachmentChipsRow(store: store, lane: lane)
+                            }
                             TextField(
                                 l10n.t("bots.groupComposerPlaceholder"),
                                 text: Binding(
@@ -272,7 +311,31 @@ public struct BotGroupDetailView: View {
                                     showMentionPicker = val.hasSuffix("@")
                                 }
 
-                            HStack {
+                            HStack(spacing: 6) {
+                                if supportsAttachments {
+                                    Menu {
+                                        Button(l10n.t("bots.attachPhotos"), systemImage: "photo") {
+                                            showPhotoPicker = true
+                                        }
+                                        Button(l10n.t("bots.attachFiles"), systemImage: "folder") {
+                                            showFilePicker = true
+                                        }
+                                    } label: {
+                                        Group {
+                                            if loadingAttachment {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Image(systemName: "paperclip")
+                                                    .font(.system(size: 14, weight: .medium))
+                                            }
+                                        }
+                                        .foregroundStyle(pal.textSecondary)
+                                        .frame(width: 26, height: 26)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(loadingAttachment || sendingAttachment)
+                                    .accessibilityLabel(l10n.t("bots.attach"))
+                                }
                                 Button {
                                     showMentionPicker.toggle()
                                 } label: {
@@ -287,22 +350,32 @@ public struct BotGroupDetailView: View {
 
                                 Spacer()
 
-                                let currentDraft = store.botGroupDraft(groupID: group.id)
-                                let canSend = !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                Button {
-                                    let text = currentDraft
-                                    store.setBotGroupDraft("", groupID: group.id)
-                                    showMentionPicker = false
-                                    Task { await store.sendBotGroupMessage(groupID: group.id, text: text) }
-                                } label: {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(pal.primaryText)
+                                if sendingAttachment {
+                                    ProgressView()
+                                        .controlSize(.small)
                                         .frame(width: 30, height: 30)
-                                        .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                                        .accessibilityLabel(l10n.t("detail.send"))
+                                } else {
+                                    let currentDraft = store.botGroupDraft(groupID: group.id)
+                                    let canSend = (!currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasUploads)
+                                        && !loadingAttachment && !sendingAttachment
+                                    Button {
+                                        let text = currentDraft
+                                        let pendingChips = store.botChips(for: lane)
+                                        store.setBotGroupDraft("", groupID: group.id)
+                                        store.clearBotChips(for: lane)
+                                        showMentionPicker = false
+                                        Task { await store.sendBotGroupMessage(groupID: group.id, text: text, chips: pendingChips) }
+                                    } label: {
+                                        Image(systemName: "arrow.up")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(pal.primaryText)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                                    }
+                                    .disabled(!canSend)
+                                    .buttonStyle(.plain)
                                 }
-                                .disabled(!canSend)
-                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.horizontal, 12)
@@ -333,6 +406,45 @@ public struct BotGroupDetailView: View {
         }
         .enableNativePopGesture()
         .toolbar(.hidden, for: .navigationBar)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhoto, matching: .images, preferredItemEncoding: .compatible)
+        .onChange(of: selectedPhoto) { _, item in
+            guard let item else { return }
+            importBotAttachment {
+                guard let photo = try await item.loadTransferable(type: PickedAttachment.self) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return photo
+            }
+            selectedPhoto = nil
+        }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+            importBotAttachment {
+                let url = try result.get()
+                return try await Task.detached {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try PickedAttachment.read(url)
+                }.value
+            }
+        }
+    }
+
+    private func importBotAttachment(_ load: @escaping () async throws -> PickedAttachment) {
+        guard store.supportsBotAttachments, store.botGroup(id: groupID) != nil else { return }
+        let lane = BotAttachmentLane.group(groupID: groupID)
+        loadingAttachment = true
+        Task {
+            defer { loadingAttachment = false }
+            do {
+                let item = try await load()
+                guard store.botGroup(id: groupID) != nil else { return }
+                store.addBotAttachment(lane: lane, name: item.name, data: item.data, isImage: item.isImage)
+            } catch {
+                let key = (error as? CocoaError)?.code == .fileReadTooLarge
+                    ? "bots.attachmentLimit" : "bots.attachmentReadFailed"
+                store.showToast(title: l10n.t("bots.attach"), subtitle: l10n.t(key))
+            }
+        }
     }
 
     private func insertMention(_ name: String) {

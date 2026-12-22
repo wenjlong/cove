@@ -259,6 +259,78 @@ func TestGoalDiscoveryFeedbackAndReview(t *testing.T) {
 	}
 }
 
+func TestGoalOwnerAnswerResumesOnOwnerWithoutPeerHijack(t *testing.T) {
+	m, id := goalFixture(t)
+	peer, err := m.CreateBot(CreateBotInput{Name: "mock-peer", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	goalChange(t, m, id, GoalChange{Action: "settings", Mode: "auto", Limit: 6})
+	g := goalChange(t, m, id, GoalChange{Action: "create", Objective: "review mock scope", Helper: peer.ID}).Goals[0]
+	now := time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)
+
+	var calls []string
+	var prompts []string
+	step := 0
+	m.SetGoalExecutor(func(_ context.Context, b *Bot, prompt, _ string) (string, error) {
+		calls = append(calls, b.ID)
+		prompts = append(prompts, prompt)
+		step++
+		switch step {
+		case 1:
+			return `{"plan":"scope","progress":"paused","question":"use staging or prod?","hours":2}`, nil
+		case 2:
+			return `{"plan":"verify","progress":"checked staging","next":"ask peer","ask":"verify staging mock","hours":1}`, nil
+		case 3:
+			return "peer staging evidence", nil
+		default:
+			return `{"plan":"finish","progress":"all verified","done":true}`, nil
+		}
+	})
+
+	goalTick(m, now)
+	paused := m.GoalBoards()[id].Goals[0]
+	if paused.Status != "paused" || paused.Journal[0].Finding != "use staging or prod?" {
+		t.Fatalf("expected paused question, got %+v", paused)
+	}
+
+	if err := m.ChangeGoal(id, GoalChange{Action: "answer", ID: g.ID, Text: "   "}); err == nil {
+		t.Fatal("accepted empty goal answer")
+	}
+
+	answered := goalChange(t, m, id, GoalChange{Action: "answer", ID: g.ID, Text: "Use staging only"}).Goals[0]
+	if answered.Status != "active" || answered.Answer != "Use staging only" || answered.Ask != "" || !answered.NextRun.IsZero() {
+		t.Fatalf("unexpected goal after answer: %+v", answered)
+	}
+
+	// Next tick must run on the owner bot with the owner's answer (not the peer).
+	goalTick(m, now.Add(time.Minute))
+	if calls[1] != id {
+		t.Fatalf("answer turn ran on %q, want owner %q", calls[1], id)
+	}
+	if !strings.Contains(prompts[1], "Use staging only") {
+		t.Fatalf("owner answer missing from prompt: %s", prompts[1])
+	}
+	afterAnswer := m.GoalBoards()[id].Goals[0]
+	if afterAnswer.Answer != "" || afterAnswer.Ask != "verify staging mock" {
+		t.Fatalf("expected answer cleared and peer ask preserved, got %+v", afterAnswer)
+	}
+
+	// Peer-bot auto dispatch still works on the subsequent tick.
+	goalTick(m, now.Add(2*time.Hour))
+	if calls[2] != peer.ID {
+		t.Fatalf("peer dispatch ran on %q, want peer %q", calls[2], peer.ID)
+	}
+
+	goalTick(m, now.Add(3*time.Hour))
+	if m.GoalBoards()[id].Goals[0].Status != "done" {
+		t.Fatalf("expected done goal, got %+v", m.GoalBoards()[id].Goals[0])
+	}
+	if err := m.ChangeGoal(id, GoalChange{Action: "answer", ID: g.ID, Text: "late"}); err == nil {
+		t.Fatal("accepted answer on closed goal")
+	}
+}
+
 func TestGoalDeliveryPreservesOtherHostsChanges(t *testing.T) {
 	m, id := goalFixture(t)
 	goalChange(t, m, id, GoalChange{Action: "create", Objective: "track mock report"})

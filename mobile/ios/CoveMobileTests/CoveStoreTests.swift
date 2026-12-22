@@ -256,6 +256,43 @@ struct CoveStoreTests {
         return store
     }
 
+    @Test func prGitActionsRequireLiveModeAndHostSupport() async {
+        let store = await makeLoadedStore()
+        #expect(store.supportsPRGitActions)
+        store.host?.capabilities = ["files"]
+        #expect(!store.supportsPRGitActions)
+        store.host?.capabilities = ["pr"]
+        #expect(store.supportsPRGitActions)
+        store.isLiveMode = false
+        #expect(!store.supportsPRGitActions)
+    }
+
+    @Test func backendProtocolDefaultsRejectUnsupportedPRAndGitCalls() async {
+        let backend = SyntheticBackendClient()
+        let calls: [(String, () async throws -> Void)] = [
+            ("fetchThreadPR", { _ = try await backend.fetchThreadPR(threadID: "t1") }),
+            ("refreshThreadPR", { _ = try await backend.refreshThreadPR(threadID: "t1") }),
+            ("fetchPRRunLogs", { _ = try await backend.fetchPRRunLogs(threadID: "t1", runID: "r1") }),
+            ("rerunPRRun", { _ = try await backend.rerunPRRun(threadID: "t1", runID: "r1") }),
+            ("commitThreadChanges", { _ = try await backend.commitThreadChanges(threadID: "t1", message: "fix") }),
+            ("createThreadPR", { _ = try await backend.createThreadPR(threadID: "t1", title: "Fix", body: "Body") })
+        ]
+        for (name, call) in calls {
+            do {
+                try await call()
+                Issue.record("expected \(name) default to throw")
+            } catch let error as CoveRemoteError {
+                guard case .httpError(let code, _) = error else {
+                    Issue.record("unexpected \(name) error: \(error)")
+                    continue
+                }
+                #expect(code == 501)
+            } catch {
+                Issue.record("unexpected \(name) error: \(error)")
+            }
+        }
+    }
+
     @Test func unpairedStoreStartsCleanWithoutMockData() {
         let store = CoveStore()
         #expect(!store.isLiveMode)

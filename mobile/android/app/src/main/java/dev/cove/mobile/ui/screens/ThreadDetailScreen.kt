@@ -18,6 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
@@ -62,7 +64,13 @@ import androidx.compose.ui.unit.sp
 import dev.cove.mobile.model.*
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
+import dev.cove.mobile.store.closeThreadFileEditor
+import dev.cove.mobile.store.openTerminals
 import dev.cove.mobile.ui.components.*
+import dev.cove.mobile.ui.sheets.GitCreatePRSheet
+import dev.cove.mobile.ui.sheets.ThreadFilesSheet
+import dev.cove.mobile.ui.sheets.ThreadPRSheet
+import dev.cove.mobile.ui.sheets.ThreadReviewNotesSheet
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 import kotlinx.coroutines.CancellationException
@@ -86,6 +94,14 @@ fun ThreadDetailScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val thread = state.thread(threadId)
     val expandedActivities = remember(threadId) { mutableStateMapOf<Pair<String, String>, Boolean>() }
+    var showPRSheet by remember(threadId) { mutableStateOf(false) }
+    var showCreatePRSheet by remember(threadId) { mutableStateOf(false) }
+    var showFilesSheet by remember(threadId) { mutableStateOf(false) }
+    var showNotesSheet by remember(threadId) { mutableStateOf(false) }
+    val supportsPR = state.isLiveMode && (state.host?.supportsPR != false)
+    val supportsFiles = state.isLiveMode && (state.host?.supportsFiles != false)
+    val supportsReviewNotes = state.isLiveMode && (state.host?.supportsReviewNotes != false)
+    val supportsTerminals = state.isLiveMode && state.host?.supportsTerminals == true
 
     BackHandler { store.closeThread() }
 
@@ -162,7 +178,83 @@ fun ThreadDetailScreen(
                     }
                 }
 
-                CoveStatusPill(thread.status, thread.prNumber)
+                if (supportsTerminals) {
+                    IconButton(
+                        onClick = { store.openTerminals(thread.id) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Terminal,
+                            contentDescription = l10n.t("terminal.title"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (supportsFiles) {
+                    IconButton(
+                        onClick = { showFilesSheet = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.FolderOpen,
+                            contentDescription = l10n.t("files.title"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (supportsReviewNotes) {
+                    IconButton(
+                        onClick = { showNotesSheet = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Comment,
+                            contentDescription = l10n.t("notes.title"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = if (supportsPR) {
+                        Modifier.clickable { showPRSheet = true }
+                    } else Modifier
+                ) {
+                    CoveStatusPill(thread.status, thread.prNumber)
+                }
+                if (supportsPR && thread.prNumber == null) {
+                    IconButton(
+                        onClick = { showPRSheet = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.MergeType,
+                            contentDescription = l10n.t("pr.sheetTitle"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (showPRSheet) {
+                ThreadPRSheet(
+                    store = store,
+                    state = state,
+                    thread = thread,
+                    onOpenCreatePR = { showCreatePRSheet = true },
+                    onDismiss = { showPRSheet = false }
+                )
+            }
+            if (showCreatePRSheet) {
+                GitCreatePRSheet(
+                    store = store,
+                    thread = thread,
+                    onDismiss = { showCreatePRSheet = false }
+                )
             }
 
             CoveSegmented(
@@ -200,6 +292,27 @@ fun ThreadDetailScreen(
                 DiffReviewView(store = store, state = state, thread = thread)
             }
         }
+    }
+
+    if (showFilesSheet) {
+        ThreadFilesSheet(
+            store = store,
+            state = state,
+            thread = thread,
+            onDismiss = {
+                showFilesSheet = false
+                store.closeThreadFileEditor(thread.id)
+            }
+        )
+    }
+    if (showNotesSheet) {
+        ThreadReviewNotesSheet(
+            store = store,
+            state = state,
+            thread = thread,
+            initialPath = state.selectedDiffFile(thread)?.path.orEmpty(),
+            onDismiss = { showNotesSheet = false }
+        )
     }
 }
 
@@ -826,7 +939,12 @@ private fun ComposerDock(
         importAttachment(it, photo = false)
     }
     var modelMenuOpen by remember { mutableStateOf(false) }
+    var tierMenuOpen by remember { mutableStateOf(false) }
     var permMenuOpen by remember { mutableStateOf(false) }
+    val draftText = state.composerTextFor(thread.id)
+    val slashMatches = remember(thread.availableCommands, draftText) {
+        filterSlashCommands(thread.availableCommands, draftText)
+    }
     val permissions = state.composerChoices(thread)
     val selectedPermission = state.composerPermission(thread)
     val activePermission = if (selectedPermission == PermissionMode.HOST) {
@@ -838,8 +956,61 @@ private fun ComposerDock(
             .fillMaxWidth()
             .background(pal.background)
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        AnimatedVisibility(visible = slashMatches.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .shadow(6.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(pal.surface)
+                    .border(1.dp, pal.border, RoundedCornerShape(16.dp)),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                items(slashMatches, key = { it.name }) { cmd ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { store.setComposerText(thread.id, "/${cmd.name} ") }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "/${cmd.name}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.text
+                        )
+                        if (cmd.inputHint.isNotBlank()) {
+                            Text(
+                                text = cmd.inputHint,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = pal.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (cmd.description.isNotBlank()) {
+                            Text(
+                                text = cmd.description,
+                                fontSize = 11.5.sp,
+                                color = pal.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -926,7 +1097,6 @@ private fun ComposerDock(
                 }
             }
 
-            val draftText = state.composerTextFor(thread.id)
             Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 if (draftText.isEmpty()) {
                     Text(l10n.t("detail.composerPlaceholder"), fontSize = 14.5.sp, color = pal.textMuted)
@@ -973,96 +1143,161 @@ private fun ComposerDock(
                         })
                     }
                 }
-                // Model & Effort Picker
-                Box {
-                    val options = state.modelsFor(thread.provider)
-                    val activeLabel = buildString {
-                        append(thread.model.ifEmpty { thread.provider.displayName })
-                        if (thread.effort.isNotEmpty()) append(" · ${thread.effort}")
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(pal.surfaceMuted)
-                            .border(1.dp, pal.border, CircleShape)
-                            .clickable { modelMenuOpen = true }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        ProviderBrandIcon(thread.provider, size = 12.dp)
-                        Text(activeLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Icons.Rounded.UnfoldMore, null, tint = pal.textMuted, modifier = Modifier.size(12.dp))
-                    }
-                    DropdownMenu(
-                        expanded = modelMenuOpen,
-                        onDismissRequest = { modelMenuOpen = false },
-                        containerColor = pal.surface
-                    ) {
-                        options.forEach { opt ->
-                            if (opt.efforts.isEmpty()) {
-                                val sel = thread.modelID == opt.id
-                                DropdownMenuItem(
-                                    text = { Text(opt.label, color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
-                                    trailingIcon = if (sel) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
-                                    onClick = {
-                                        modelMenuOpen = false
-                                        scope.launch { store.updateThreadModel(thread.id, opt.id, opt.label, opt.defaultEffort) }
-                                    }
-                                )
-                            } else {
-                                opt.efforts.forEach { level ->
-                                    val sel = thread.modelID == opt.id && thread.effort.equals(level, ignoreCase = true)
+                // Scrollable chip row so model, speed tier, and permission pickers never crowd the send button.
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Model & Effort Picker
+                    Box {
+                        val options = state.modelsFor(thread.provider)
+                        val activeLabel = buildString {
+                            append(thread.model.ifEmpty { thread.provider.displayName })
+                            if (thread.effort.isNotEmpty()) append(" · ${thread.effort}")
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(pal.surfaceMuted)
+                                .border(1.dp, pal.border, CircleShape)
+                                .clickable { modelMenuOpen = true }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            ProviderBrandIcon(thread.provider, size = 12.dp)
+                            Text(activeLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Rounded.UnfoldMore, null, tint = pal.textMuted, modifier = Modifier.size(12.dp))
+                        }
+                        DropdownMenu(
+                            expanded = modelMenuOpen,
+                            onDismissRequest = { modelMenuOpen = false },
+                            containerColor = pal.surface
+                        ) {
+                            options.forEach { opt ->
+                                if (opt.efforts.isEmpty()) {
+                                    val sel = thread.modelID == opt.id
                                     DropdownMenuItem(
-                                        text = { Text("${opt.label} · $level", color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
+                                        text = { Text(opt.label, color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
                                         trailingIcon = if (sel) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
                                         onClick = {
                                             modelMenuOpen = false
-                                            scope.launch { store.updateThreadModel(thread.id, opt.id, opt.label, level) }
+                                            scope.launch { store.updateThreadModel(thread.id, opt.id, opt.label, opt.defaultEffort) }
+                                        }
+                                    )
+                                } else {
+                                    opt.efforts.forEach { level ->
+                                        val sel = thread.modelID == opt.id && thread.effort.equals(level, ignoreCase = true)
+                                        DropdownMenuItem(
+                                            text = { Text("${opt.label} · $level", color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
+                                            trailingIcon = if (sel) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
+                                            onClick = {
+                                                modelMenuOpen = false
+                                                scope.launch { store.updateThreadModel(thread.id, opt.id, opt.label, level) }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Speed / Fast Mode (service_tier) Picker
+                    if (thread.serviceTiers.isNotEmpty()) {
+                        val activeTier = thread.effectiveServiceTier
+                        val activeTierLabel = thread.serviceTiers.firstOrNull { it.id == activeTier }?.name
+                            ?: l10n.t("tier.default")
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(pal.surfaceMuted)
+                                    .border(1.dp, pal.border, CircleShape)
+                                    .clickable { tierMenuOpen = true }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.Bolt, null, tint = pal.textSecondary, modifier = Modifier.size(12.dp))
+                                Text(activeTierLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Icon(Icons.Rounded.KeyboardArrowUp, null, tint = pal.textMuted, modifier = Modifier.size(13.dp))
+                            }
+                            DropdownMenu(
+                                expanded = tierMenuOpen,
+                                onDismissRequest = { tierMenuOpen = false },
+                                containerColor = pal.surface
+                            ) {
+                                val defaultSelected = activeTier.isEmpty()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            l10n.t("tier.default"),
+                                            color = pal.text,
+                                            fontWeight = if (defaultSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = if (defaultSelected) {
+                                        { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        tierMenuOpen = false
+                                        scope.launch { store.updateThreadServiceTier(thread.id, "") }
+                                    }
+                                )
+                                HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                                thread.serviceTiers.forEach { tier ->
+                                    val sel = activeTier == tier.id
+                                    DropdownMenuItem(
+                                        text = { Text(tier.name, color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
+                                        trailingIcon = if (sel) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
+                                        onClick = {
+                                            tierMenuOpen = false
+                                            scope.launch { store.updateThreadServiceTier(thread.id, tier.id) }
                                         }
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                // Permission Mode Picker
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(pal.surfaceMuted)
-                            .border(1.dp, pal.border, CircleShape)
-                            .clickable { permMenuOpen = true }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(l10n.permissionTitle(activePermission), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Icons.Rounded.KeyboardArrowUp, null, tint = pal.textMuted, modifier = Modifier.size(13.dp))
-                    }
-                    DropdownMenu(
-                        expanded = permMenuOpen,
-                        onDismissRequest = { permMenuOpen = false },
-                        containerColor = pal.surface
-                    ) {
-                        permissions.forEach { mode ->
-                            val sel = selectedPermission == mode
-                            DropdownMenuItem(
-                                text = {
-                                    Text(l10n.permissionTitle(mode), color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
-                                },
-                                onClick = {
-                                    store.selectComposerPermission(mode, thread)
-                                    permMenuOpen = false
-                                }
-                            )
+                    // Permission Mode Picker
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(pal.surfaceMuted)
+                                .border(1.dp, pal.border, CircleShape)
+                                .clickable { permMenuOpen = true }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(l10n.permissionTitle(activePermission), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Rounded.KeyboardArrowUp, null, tint = pal.textMuted, modifier = Modifier.size(13.dp))
+                        }
+                        DropdownMenu(
+                            expanded = permMenuOpen,
+                            onDismissRequest = { permMenuOpen = false },
+                            containerColor = pal.surface
+                        ) {
+                            permissions.forEach { mode ->
+                                val sel = selectedPermission == mode
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(l10n.permissionTitle(mode), color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                                    },
+                                    onClick = {
+                                        store.selectComposerPermission(mode, thread)
+                                        permMenuOpen = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
-
-                Spacer(Modifier.weight(1f))
 
                 val queueDraft = state.isLiveMode && thread.status != ThreadStatus.READY
                 val hasDraft = state.composerTextFor(thread.id).isNotBlank() || chips.any { it.attachmentData != null }
@@ -1209,11 +1444,11 @@ private fun AgentQuestionCard(
     }
 }
 
-private data class PickedAttachment(val name: String, val bytes: ByteArray, val isImage: Boolean)
+internal data class PickedAttachment(val name: String, val bytes: ByteArray, val isImage: Boolean)
 
-private class AttachmentTooLarge : IOException()
+internal class AttachmentTooLarge : IOException()
 
-private fun readAttachment(resolver: ContentResolver, uri: Uri, photo: Boolean): PickedAttachment {
+internal fun readAttachment(resolver: ContentResolver, uri: Uri, photo: Boolean): PickedAttachment {
     val mime = resolver.getType(uri)
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null

@@ -175,6 +175,15 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 	if mgr.GoalBoards()[created.ID].Goals[0].Status != "paused" {
 		t.Fatal("remote pause not applied")
 	}
+	if err := h.ChangeBotGoal(ctx, created.ID, bots.GoalChange{Action: "answer", ID: snap.Goals[created.ID].Goals[0].ID, Text: "Use staging"}); err != nil {
+		t.Fatal(err)
+	}
+	if g := mgr.GoalBoards()[created.ID].Goals[0]; g.Status != "active" || g.Answer != "Use staging" || g.Ask != "" {
+		t.Fatalf("remote answer not applied: %+v", g)
+	}
+	if err := h.ChangeBotGoal(ctx, created.ID, bots.GoalChange{Action: "answer", ID: snap.Goals[created.ID].Goals[0].ID, Text: "  "}); err == nil {
+		t.Fatal("remote empty answer should fail")
+	}
 	// 2. PatchBot (soul, avatar, permission, toggle upkeep).
 	soul := "# Custom Soul\nBe concise."
 	avatar := "owl"
@@ -1567,5 +1576,94 @@ func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 	}
 	if got := snapAfter.Bots[0].Connectors; len(got) != 1 || got[0].ID != conns[1].ID {
 		t.Fatalf("expected only second custom MCP to remain, got %+v", got)
+	}
+}
+
+func TestRemoteBotsConnectorStatusKeyedByKey(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Remote Status Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	botMulti, err := mgr.CreateBot(bots.CreateBotInput{Name: "MultiConn", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(botMulti.ID, bots.ConnectorConfig{ID: "mcp-a", Kind: bots.ConnectorMCP, Enabled: true, Target: "https://a.example.test/mcp"}, "sec-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(botMulti.ID, bots.ConnectorConfig{ID: "mcp-b", Kind: bots.ConnectorMCP, Enabled: true, Target: "https://b.example.test/mcp"}, "sec-b"); err != nil {
+		t.Fatal(err)
+	}
+	botSingle, err := mgr.CreateBot(bots.CreateBotInput{Name: "SingleConn", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(botSingle.ID, bots.ConnectorConfig{ID: "tg-main", Kind: bots.ConnectorTelegram, Enabled: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	botSingleMCP, err := mgr.CreateBot(bots.CreateBotInput{Name: "SingleMCP", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(botSingleMCP.ID, bots.ConnectorConfig{ID: "mcp-a", Kind: bots.ConnectorMCP, Enabled: true, Target: "https://single.example.test/mcp"}, "sec-single"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Connectors().ApplyResidentStatus(map[string]string{
+		botMulti.ID + ":mcp-a":     "connected",
+		botMulti.ID + ":mcp-b":     "retrying",
+		botSingle.ID + ":tg-main":  "connected",
+		botSingleMCP.ID + ":mcp-a": "connected",
+	})
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	if got := snap.ConnectorStatus[botMulti.ID+":mcp-a"]; got != "connected" {
+		t.Errorf("ConnectorStatus[%s:mcp-a] = %q, want connected", botMulti.ID, got)
+	}
+	if got := snap.ConnectorStatus[botMulti.ID+":mcp-b"]; got != "retrying" {
+		t.Errorf("ConnectorStatus[%s:mcp-b] = %q, want retrying", botMulti.ID, got)
+	}
+	if _, hasAmbiguous := snap.ConnectorStatus[botMulti.ID+":mcp"]; hasAmbiguous {
+		t.Errorf("expected ambiguous legacy key %s:mcp to be omitted, got %q", botMulti.ID, snap.ConnectorStatus[botMulti.ID+":mcp"])
+	}
+	if got := snap.ConnectorStatus[botSingle.ID+":tg-main"]; got != "connected" {
+		t.Errorf("ConnectorStatus[%s:tg-main] = %q, want connected", botSingle.ID, got)
+	}
+	if got := snap.ConnectorStatus[botSingle.ID+":telegram"]; got != "connected" {
+		t.Errorf("legacy ConnectorStatus[%s:telegram] = %q, want connected", botSingle.ID, got)
+	}
+	if got := snap.ConnectorStatus[botSingleMCP.ID+":mcp-a"]; got != "connected" {
+		t.Errorf("ConnectorStatus[%s:mcp-a] = %q, want connected", botSingleMCP.ID, got)
+	}
+	if got := snap.ConnectorStatus[botSingleMCP.ID+":mcp"]; got != "connected" {
+		t.Errorf("legacy ConnectorStatus[%s:mcp] for single MCP instance = %q, want connected", botSingleMCP.ID, got)
 	}
 }

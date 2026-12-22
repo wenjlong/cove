@@ -230,6 +230,16 @@ func (m *Manager) ChangeGoal(id string, c GoalChange) error {
 			}
 			g.Objective, g.Helper, g.HelperCreatedAt = c.Objective, c.Helper, helperCreatedAt
 			g.Ask, g.Answer = "", ""
+		case "answer":
+			answer := strings.TrimSpace(c.Text)
+			if answer == "" || len(answer) > 4096 {
+				return errors.New("invalid goal answer")
+			}
+			// Clear any pending peer-bot ask so the next scheduled turn runs on the
+			// owner bot with the owner's answer instead of dispatching to a helper.
+			g.Answer = answer
+			g.Ask = ""
+			g.Status = "active"
 		case "pause":
 			g.Status = "paused"
 		case "resume":

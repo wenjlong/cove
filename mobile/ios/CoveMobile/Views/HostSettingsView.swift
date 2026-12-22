@@ -6,6 +6,8 @@ public struct HostSettingsView: View {
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
     @State private var pendingRevokeDevice: PairedDeviceInfo? = nil
+    @State private var confirmDisconnectHost: Bool = false
+    @State private var pendingRemoveHost: SavedHost? = nil
 
     public init(store: CoveStore) {
         self.store = store
@@ -47,6 +49,11 @@ public struct HostSettingsView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     hostHeroCard
+
+                    if !store.savedHosts.isEmpty {
+                        sectionTitle(l10n.t("host.secHosts"))
+                        savedHostsCard
+                    }
 
                     sectionTitle(l10n.t("host.secPush"))
                     groupedCard {
@@ -205,6 +212,131 @@ public struct HostSettingsView: View {
                 }
             }
         }
+        .alert(
+            l10n.tf("host.disconnectConfirmTitle", ["name": store.host?.name ?? ""]),
+            isPresented: $confirmDisconnectHost
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {}
+            Button(l10n.t("host.disconnect"), role: .destructive) {
+                store.disconnectHost()
+            }
+        } message: {
+            Text(l10n.t("host.disconnectConfirmDesc"))
+        }
+        .alert(
+            pendingRemoveHost.map { l10n.tf("host.removeHostConfirmTitle", ["name": $0.displayName]) } ?? l10n.t("host.removeHost"),
+            isPresented: Binding(
+                get: { pendingRemoveHost != nil },
+                set: { if !$0 { pendingRemoveHost = nil } }
+            )
+        ) {
+            if let host = pendingRemoveHost {
+                Button(l10n.t("host.removeHost"), role: .destructive) {
+                    let id = host.id
+                    pendingRemoveHost = nil
+                    Task { await store.removeHost(id: id) }
+                }
+                Button(l10n.t("common.cancel"), role: .cancel) {
+                    pendingRemoveHost = nil
+                }
+            }
+        } message: {
+            Text(pendingRemoveHost?.id == store.activeHostID
+                ? l10n.t("host.removeActiveHostConfirmDesc")
+                : l10n.t("host.removeHostConfirmDesc"))
+        }
+    }
+
+    private var savedHostsCard: some View {
+        groupedCard {
+            ForEach(Array(store.savedHosts.enumerated()), id: \.element.id) { idx, saved in
+                let isActive = saved.id == store.activeHostID
+                HStack(spacing: 10) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(isActive ? pal.text : pal.textSecondary)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(saved.displayName)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(pal.text)
+                                .lineLimit(1)
+                            if isActive {
+                                Text(l10n.t("host.currentHost"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(pal.success)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(pal.successBg))
+                            }
+                        }
+                        Text(saved.credentials.baseURL)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 6)
+                    if !isActive || store.host == nil {
+                        Button {
+                            Task { await store.switchHost(id: saved.id) }
+                        } label: {
+                            Text(l10n.t("host.switchTo"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(pal.text)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule()
+                                        .fill(pal.surfaceMuted)
+                                        .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(l10n.t("host.switchTo")) \(saved.displayName)")
+                    }
+                    Button {
+                        pendingRemoveHost = saved
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(pal.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(l10n.t("host.removeHost")) \(saved.displayName)")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                if idx < store.savedHosts.count - 1 {
+                    divider
+                }
+            }
+            divider
+            Button {
+                store.showQRPairingSheet = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(pal.textSecondary)
+                    Text(l10n.t("host.addHost"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(pal.text)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.textMuted)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     @ViewBuilder
@@ -360,7 +492,7 @@ public struct HostSettingsView: View {
                         }
                     }
                     CoveSecondaryButton(l10n.t("host.disconnect")) {
-                        store.disconnectHost()
+                        confirmDisconnectHost = true
                     }
                 }
             }

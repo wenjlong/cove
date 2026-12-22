@@ -46,6 +46,7 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
     class Unauthorized : CoveRemoteException("Device authorization expired")
     class ForbiddenScope(val requiredScope: String, message: String) : CoveRemoteException(message)
     class WorktreeIgnored(val count: Int, message: String) : CoveRemoteException(message)
+    class ControlConflict(val controllerName: String, message: String) : CoveRemoteException(message)
     class BotsUnsupported : CoveRemoteException("Remote host does not support Bots API")
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
 }
@@ -58,6 +59,9 @@ internal fun CoveRemoteException.localizedText(l10n: CoveL10n): String = when (t
     is CoveRemoteException.Unauthorized -> l10n.t("error.unauthorized")
     is CoveRemoteException.ForbiddenScope -> l10n.tf("error.forbiddenScope", mapOf("scope" to requiredScope))
     is CoveRemoteException.WorktreeIgnored -> message.orEmpty()
+    is CoveRemoteException.ControlConflict -> if (controllerName.isNotBlank()) {
+        l10n.tf("error.controlConflict", mapOf("device" to controllerName))
+    } else message.orEmpty()
     is CoveRemoteException.BotsUnsupported -> l10n.t("error.botsUnsupported")
     is CoveRemoteException.HttpError -> l10n.tf("error.httpError", mapOf("code" to "$code", "body" to body))
 }
@@ -129,7 +133,7 @@ internal fun formatRemoteError(error: Throwable, l10n: CoveL10n): String =
 
 class LiveCoveServeClient(
     val credentials: PairedHostCredentials,
-    private val httpClient: OkHttpClient = defaultHttpClient(),
+    internal val httpClient: OkHttpClient = defaultHttpClient(),
     internal val sseClient: OkHttpClient = defaultSSEClient(),
     internal val l10nProvider: (() -> CoveL10n?)? = null
 ) : CoveBackendClient {
@@ -259,7 +263,7 @@ class LiveCoveServeClient(
             }
         }
 
-        private fun validateResponse(code: Int, bodyStr: String) {
+        internal fun validateResponse(code: Int, bodyStr: String) {
             if (code == 401) throw CoveRemoteException.Unauthorized()
             if (code !in 200..299) {
                 val error = runCatching { json.decodeFromString(ErrorDTO.serializer(), bodyStr) }.getOrNull()
@@ -270,6 +274,9 @@ class LiveCoveServeClient(
                 }
                 val ignored = error?.ignoredPaths ?: 0
                 if (code == 409 && ignored > 0) throw CoveRemoteException.WorktreeIgnored(ignored, errMsg)
+                if (code == 409 && error?.code == "control_conflict") {
+                    throw CoveRemoteException.ControlConflict(error.controller?.deviceName.orEmpty(), errMsg)
+                }
                 throw CoveRemoteException.HttpError(code, errMsg)
             }
         }
@@ -562,10 +569,13 @@ class LiveCoveServeClient(
             put("provider", draft.provider.apiId)
             put("prompt", draft.prompt)
             if (draft.permissionMode.wireValue.isNotEmpty()) put("permission_mode", draft.permissionMode.wireValue)
+            val chosenEffort = draft.effort.ifEmpty { draft.model?.effectiveDefaultEffort.orEmpty() }
             draft.model?.let { model ->
                 put("model_label", model.label)
                 put("model_id", model.id)
-                put("effort", model.defaultEffort)
+            }
+            if (chosenEffort.isNotEmpty() || draft.model != null) {
+                put("effort", chosenEffort)
             }
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
@@ -596,6 +606,64 @@ class LiveCoveServeClient(
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
     }
 
+    override suspend fun updateThreadServiceTier(threadID: String, serviceTier: String): AgentThread = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("service_tier", serviceTier)
+        }
+        val body = send("PATCH", listOf("api", "v1", "threads", threadID), emptyMap(), payload)
+        json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
+    }
+
+    override suspend fun fetchThreadPR(threadID: String): PRDetails = withContext(Dispatchers.IO) {
+        val body = send("GET", listOf("api", "v1", "threads", threadID, "pr"), emptyMap(), null)
+        json.decodeFromString(PRDetailsDTO.serializer(), body).toDomain()
+    }
+
+    override suspend fun refreshThreadPR(threadID: String): PRDetails = withContext(Dispatchers.IO) {
+        val body = send("POST", listOf("api", "v1", "threads", threadID, "pr", "refresh"), emptyMap(), buildJsonObject {})
+        json.decodeFromString(PRDetailsDTO.serializer(), body).toDomain()
+    }
+
+    override suspend fun fetchPRRunLogs(threadID: String, runID: String): String = withContext(Dispatchers.IO) {
+        val body = send("GET", listOf("api", "v1", "threads", threadID, "pr", "runs", runID, "logs"), emptyMap(), null)
+        json.decodeFromString(PRRunLogsDTO.serializer(), body).logs
+    }
+
+    override suspend fun rerunPRRun(threadID: String, runID: String): GitCommitResult = withContext(Dispatchers.IO) {
+        val body = send("POST", listOf("api", "v1", "threads", threadID, "pr", "runs", runID, "rerun"), emptyMap(), buildJsonObject {})
+        val dto = json.decodeFromString(GitActionResultDTO.serializer(), body)
+        GitCommitResult(ok = dto.ok, output = dto.output)
+    }
+
+    override suspend fun commitThreadChanges(threadID: String, message: String): GitCommitResult = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("message", message) }
+        val body = send(
+            "POST",
+            listOf("api", "v1", "threads", threadID, "git", "commit"),
+            emptyMap(),
+            payload,
+            softControlHeaders()
+        )
+        val dto = json.decodeFromString(GitActionResultDTO.serializer(), body)
+        GitCommitResult(ok = dto.ok, output = dto.output)
+    }
+
+    override suspend fun createThreadPR(threadID: String, title: String, body: String): GitPRResult = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("title", title)
+            put("body", body)
+        }
+        val resp = send(
+            "POST",
+            listOf("api", "v1", "threads", threadID, "git", "pr"),
+            emptyMap(),
+            payload,
+            softControlHeaders()
+        )
+        val dto = json.decodeFromString(GitPRResultDTO.serializer(), resp)
+        GitPRResult(number = dto.number, url = dto.url)
+    }
+
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {
         withContext(Dispatchers.IO) {
             val query = buildMap {
@@ -605,6 +673,32 @@ class LiveCoveServeClient(
             send("DELETE", listOf("api", "v1", "threads", threadID), query, null)
         }
     }
+
+    override suspend fun listThreadFiles(threadID: String, path: String): List<HostFileEntry> =
+        listThreadFilesImpl(threadID, path)
+
+    override suspend fun readThreadFile(threadID: String, path: String): HostFileContent =
+        readThreadFileImpl(threadID, path)
+
+    override suspend fun writeThreadFile(threadID: String, path: String, content: String, force: Boolean) =
+        writeThreadFileImpl(threadID, path, content, force)
+
+    override suspend fun upsertReviewNote(threadID: String, note: ReviewNote): List<ReviewNote> =
+        upsertReviewNoteImpl(threadID, note)
+
+    override suspend fun deleteReviewNote(threadID: String, noteID: String): List<ReviewNote> =
+        deleteReviewNoteImpl(threadID, noteID)
+
+    override suspend fun listTerminals(threadID: String): List<TerminalInfo> = listTerminalsImpl(threadID)
+
+    override suspend fun createTerminal(input: TerminalCreateInput): TerminalInfo = createTerminalImpl(input)
+
+    override suspend fun deleteTerminal(id: String) = deleteTerminalImpl(id)
+
+    override suspend fun takeTerminalControl(id: String): TerminalInfo = takeTerminalControlImpl(id)
+
+    override suspend fun openTerminalSocket(id: String, callbacks: TerminalSocketCallbacks): TerminalSocketHandle =
+        openTerminalSocketImpl(id, callbacks)
 
     override suspend fun fetchDevices(): List<PairedDeviceInfo> = withContext(Dispatchers.IO) {
         val body = send("GET", listOf("api", "v1", "devices"), emptyMap(), null)
@@ -627,14 +721,29 @@ class LiveCoveServeClient(
     override suspend fun deleteBotChat(botId: String, chatId: String) = deleteBotChatImpl(botId, chatId)
     override suspend fun resetBotChat(botId: String, chatId: String) = resetBotChatImpl(botId, chatId)
     override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) = sendBotChatMessageImpl(botId, chatId, text)
+    override suspend fun sendBotChatMessageWithAttachments(
+        botId: String,
+        chatId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotChatMessageWithAttachmentsImpl(botId, chatId, text, attachments)
+
     override suspend fun cancelBotChat(botId: String, chatId: String) = cancelBotChatImpl(botId, chatId)
     override suspend fun dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker = dispatchBotWorkerImpl(botId, chatId, repo, prompt)
     override suspend fun fetchBotWorkerDiff(botId: String, workerId: String): List<DiffFile> = fetchBotWorkerDiffImpl(botId, workerId)
     override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) = sendBotWorkerMessageImpl(botId, workerId, text)
+    override suspend fun sendBotWorkerMessageWithAttachments(
+        botId: String,
+        workerId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotWorkerMessageWithAttachmentsImpl(botId, workerId, text, attachments)
+
     override suspend fun cancelBotWorker(botId: String, workerId: String) = cancelBotWorkerImpl(botId, workerId)
     override suspend fun resolveBotItem(botId: String, itemId: String, decision: String) = resolveBotItemImpl(botId, itemId, decision)
     override suspend fun changeBotGoal(botId: String, change: BotGoalChange) = changeBotGoalImpl(botId, change)
     override suspend fun addBotAutomation(botId: String, draft: BotAutomationDraft): BotAutomation = addBotAutomationImpl(botId, draft)
+    override suspend fun updateBotAutomation(botId: String, autoId: String, draft: BotAutomationDraft): BotAutomation = updateBotAutomationImpl(botId, autoId, draft)
     override suspend fun deleteBotAutomation(botId: String, autoId: String) = deleteBotAutomationImpl(botId, autoId)
     override suspend fun toggleBotAutomation(botId: String, autoId: String): Boolean = toggleBotAutomationImpl(botId, autoId)
     override suspend fun runBotAutomation(botId: String, autoId: String) = runBotAutomationImpl(botId, autoId)
@@ -644,13 +753,18 @@ class LiveCoveServeClient(
     override suspend fun tidyBotMemory(botId: String) = tidyBotMemoryImpl(botId)
     override suspend fun undoBotMemoryTidy(botId: String) = undoBotMemoryTidyImpl(botId)
     override suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String) = configureBotConnectorImpl(botId, connector, secret)
-    override suspend fun removeBotConnector(botId: String, kind: String) = removeBotConnectorImpl(botId, kind)
+    override suspend fun removeBotConnector(botId: String, kind: String, id: String) = removeBotConnectorImpl(botId, kind, id)
     override suspend fun allowBlockedBotSender(botId: String, messageId: String) = allowBlockedBotSenderImpl(botId, messageId)
     override suspend fun addBotAllowedUser(botId: String, user: BotAllowedUser) = addBotAllowedUserImpl(botId, user)
     override suspend fun keepOnlyBotOwner(botId: String) = keepOnlyBotOwnerImpl(botId)
     override suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup = createBotGroupImpl(name, memberBotIds, routingMode)
     override suspend fun deleteBotGroup(id: String) = deleteBotGroupImpl(id)
     override suspend fun sendBotGroupMessage(groupId: String, text: String) = sendBotGroupMessageImpl(groupId, text)
+    override suspend fun sendBotGroupMessageWithAttachments(
+        groupId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotGroupMessageWithAttachmentsImpl(groupId, text, attachments)
 
     fun streamEvents(sinceSeq: Long, onConnected: () -> Unit): Flow<CoveSSEFrame> = callbackFlow {
         val urlBuilder = baseUrl.newBuilder().addPathSegments("api/v1/events")
@@ -715,7 +829,8 @@ class LiveCoveServeClient(
         method: String,
         pathSegments: List<String>,
         query: Map<String, String>,
-        body: JsonObject?
+        body: JsonObject?,
+        headers: Map<String, String> = emptyMap()
     ): String {
         val ub = baseUrl.newBuilder()
         pathSegments.forEach { ub.addPathSegment(it) }
@@ -723,6 +838,7 @@ class LiveCoveServeClient(
         val rb = Request.Builder()
             .url(ub.build())
             .header("Authorization", "Bearer ${credentials.token}")
+        headers.forEach { (k, v) -> rb.header(k, v) }
 
         when (method) {
             "GET" -> rb.get()
@@ -779,8 +895,15 @@ internal object RelativeTimeFormatter {
 // MARK: - Wire DTOs aligned 1:1 with internal/core/types.go
 
 @Serializable
+private data class ErrorControllerDTO(
+    @SerialName("device_name") val deviceName: String = ""
+)
+
+@Serializable
 private data class ErrorDTO(
     val error: String = "",
+    val code: String = "",
+    val controller: ErrorControllerDTO? = null,
     @SerialName("ignored_paths") val ignoredPaths: Int = 0,
     @SerialName("required_scope") val requiredScope: String = ""
 )
@@ -1031,6 +1154,91 @@ private data class DiffFileDTO(
 private data class DiffListDTO(val files: List<DiffFileDTO> = emptyList())
 
 @Serializable
+private data class SlashCommandDTO(
+    @SerialName("Name") val name: String = "",
+    @SerialName("Description") val description: String = "",
+    @SerialName("InputHint") val inputHint: String = ""
+) {
+    fun toDomain(): SlashCommand? {
+        val clean = name.trim().removePrefix("/")
+        if (clean.isEmpty()) return null
+        return SlashCommand(name = clean, description = description, inputHint = inputHint)
+    }
+}
+
+@Serializable
+private data class ServiceTierDTO(
+    val id: String = "",
+    val name: String = ""
+) {
+    fun toDomain(): ServiceTierOption? =
+        if (id.isBlank()) null else ServiceTierOption(id = id, name = name.ifBlank { id })
+}
+
+@Serializable
+private data class PRCheckDTO(
+    @SerialName("Name") val name: String = "",
+    @SerialName("URL") val url: String = "",
+    @SerialName("RunID") val runId: String = "",
+    @SerialName("State") val state: String = ""
+) {
+    fun toDomain() = PRCheck(name = name, url = url, runId = runId, state = state)
+}
+
+@Serializable
+private data class PRCommentDTO(
+    @SerialName("Path") val path: String = "",
+    @SerialName("Body") val body: String = "",
+    @SerialName("URL") val url: String = "",
+    @SerialName("Line") val line: Int = 0,
+    @SerialName("Outdated") val outdated: Boolean = false
+) {
+    fun toDomain() = PRComment(path = path, body = body, url = url, line = line, outdated = outdated)
+}
+
+@Serializable
+private data class PRDetailsDTO(
+    val found: Boolean = false,
+    val number: String = "",
+    val url: String = "",
+    val title: String = "",
+    val state: String = "",
+    @SerialName("review_decision") val reviewDecision: String = "",
+    @SerialName("head_ref_name") val headRefName: String = "",
+    @SerialName("head_ref_oid") val headRefOid: String = "",
+    @SerialName("is_draft") val isDraft: Boolean = false,
+    val ci: String = "",
+    val checks: List<PRCheckDTO>? = null,
+    val comments: List<PRCommentDTO>? = null,
+    val partial: Boolean = false
+) {
+    fun toDomain() = PRDetails(
+        found = found,
+        number = number,
+        url = url,
+        title = title,
+        state = state,
+        reviewDecision = reviewDecision,
+        headRefName = headRefName,
+        headRefOid = headRefOid,
+        isDraft = isDraft,
+        ci = ci,
+        checks = checks.orEmpty().map { it.toDomain() },
+        comments = comments.orEmpty().map { it.toDomain() },
+        partial = partial
+    )
+}
+
+@Serializable
+private data class PRRunLogsDTO(val logs: String = "")
+
+@Serializable
+private data class GitActionResultDTO(val ok: Boolean = false, val output: String = "")
+
+@Serializable
+private data class GitPRResultDTO(val number: String = "", val url: String = "")
+
+@Serializable
 private data class ThreadDTO(
     val id: String = "",
     val title: String = "",
@@ -1043,6 +1251,10 @@ private data class ThreadDTO(
     @SerialName("model_id") val modelId: String = "",
     val model: String = "",
     val effort: String = "",
+    @SerialName("service_tier") val serviceTier: String = "",
+    @SerialName("current_tier") val currentTier: String = "",
+    @SerialName("service_tiers") val serviceTiers: List<ServiceTierDTO>? = null,
+    @SerialName("available_commands") val availableCommands: List<SlashCommandDTO>? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     val permissions: List<PermissionOptionDTO>? = null,
     val status: String = "ready",
@@ -1050,10 +1262,12 @@ private data class ThreadDTO(
     val added: Int = 0,
     val deleted: Int = 0,
     @SerialName("pr_number") val prNumber: String = "",
+    @SerialName("pr_url") val prUrl: String = "",
     val messages: List<MessageDTO>? = null,
     @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     @SerialName("can_manage_queue") val canManageQueue: Boolean = false,
     val diffs: List<DiffFileDTO>? = null,
+    @SerialName("review_notes") val reviewNotes: List<ReviewNoteDTO>? = null,
     val unread: Boolean = false
 ) {
     fun toDomain(l10n: CoveL10n? = null): AgentThread {
@@ -1071,6 +1285,10 @@ private data class ThreadDTO(
             modelID = modelId,
             model = model.ifEmpty { prov.defaultModel },
             effort = effort,
+            serviceTier = serviceTier,
+            currentTier = currentTier,
+            serviceTiers = serviceTiers.orEmpty().mapNotNull { it.toDomain() },
+            availableCommands = availableCommands.orEmpty().mapNotNull { it.toDomain() },
             hostPermissionMode = permissionMode,
             permissions = permissions?.map { it.toDomain() },
             status = ThreadStatus.fromApi(status),
@@ -1078,8 +1296,10 @@ private data class ThreadDTO(
             added = added,
             deleted = deleted,
             prNumber = prNumber.ifEmpty { null },
+            prUrl = prUrl.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
             diffs = diffs.orEmpty().map { it.toDomain() },
+            reviewNotes = reviewNotes.orEmpty().map { it.toDomain() },
             queuedMessages = queuedMessages?.map { it.toDomain() },
             canManageQueue = canManageQueue,
             unread = unread

@@ -289,6 +289,7 @@ type CreateThreadInput struct {
 	ModelID        *string `json:"model_id,omitempty"` // An explicit empty ID selects the CLI default.
 	ModelLabel     string  `json:"model_label,omitempty"`
 	Effort         string  `json:"effort,omitempty"`
+	ServiceTier    *string `json:"service_tier,omitempty"`
 	Prompt         string  `json:"prompt"`
 	PermissionMode string  `json:"permission_mode,omitempty"`
 }
@@ -303,6 +304,7 @@ type UpdateThreadInput struct {
 	ModelID        string  `json:"model_id,omitempty"`
 	ModelLabel     string  `json:"model_label,omitempty"`
 	Effort         string  `json:"effort,omitempty"`
+	ServiceTier    *string `json:"service_tier,omitempty"`
 }
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.

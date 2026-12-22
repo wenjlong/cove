@@ -34,6 +34,13 @@ public protocol CoveBackendClient: Sendable {
     func cancelThread(threadID: String) async throws
     func createThread(draft: NewTaskDraft) async throws -> AgentThread
     func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread
+    func updateThreadServiceTier(threadID: String, serviceTier: String) async throws -> AgentThread
+    func fetchThreadPR(threadID: String) async throws -> PRDetails
+    func refreshThreadPR(threadID: String) async throws -> PRDetails
+    func fetchPRRunLogs(threadID: String, runID: String) async throws -> String
+    func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult
+    func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult
+    func createThreadPR(threadID: String, title: String, body: String) async throws -> CreatePRResult
     func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws
     func fetchDevices() async throws -> [PairedDeviceInfo]
     func revokeDevice(id: String) async throws
@@ -57,6 +64,7 @@ public protocol CoveBackendClient: Sendable {
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws
     func changeBotGoal(botID: String, change: BotGoalChange) async throws
     func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation
+    func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async throws -> BotAutomation
     func deleteBotAutomation(botID: String, autoID: String) async throws
     func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool
     func runBotAutomation(botID: String, autoID: String) async throws
@@ -67,16 +75,54 @@ public protocol CoveBackendClient: Sendable {
     func undoBotMemoryTidy(botID: String) async throws
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws
     func removeBotConnector(botID: String, kind: String) async throws
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws
     func allowBlockedBotSender(botID: String, messageID: String) async throws
     func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws
     func keepOnlyBotOwner(botID: String) async throws
     func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup
     func deleteBotGroup(id: String) async throws
     func sendBotGroupMessage(groupID: String, text: String) async throws
+    func sendBotChatMessageAttachments(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws
+    func sendBotWorkerMessageAttachments(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws
+    func sendBotGroupMessageAttachments(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws
+
+    // Remote PTY terminals (`/api/v1/terminals`, gated on `terminals` capability + `terminal` scope)
+    func listTerminals(threadID: String?) async throws -> [RemoteTerminalInfo]
+    func createTerminal(threadID: String?, kind: String, cols: Int, rows: Int, reuse: Bool) async throws -> RemoteTerminalInfo
+    func deleteTerminal(id: String) async throws
+    func takeTerminalControl(id: String) async throws -> RemoteTerminalInfo
+
+    // Thread file browser/editor & review notes
+    func listThreadFiles(threadID: String, path: String) async throws -> [ThreadFileEntry]
+    func readThreadFile(threadID: String, path: String) async throws -> ThreadFileContent
+    func writeThreadFile(threadID: String, path: String, content: String) async throws
+    func upsertReviewNote(threadID: String, note: ReviewNote) async throws -> [ReviewNote]
+    func deleteReviewNote(threadID: String, noteID: String) async throws -> [ReviewNote]
 }
 
 public extension CoveBackendClient {
     func cancelThread(threadID: String) async throws {}
+    func updateThreadServiceTier(threadID: String, serviceTier: String) async throws -> AgentThread {
+        throw CoveRemoteError.httpError(501, "Service tier switching unsupported")
+    }
+    func fetchThreadPR(threadID: String) async throws -> PRDetails {
+        throw CoveRemoteError.httpError(501, "Pull request status unsupported")
+    }
+    func refreshThreadPR(threadID: String) async throws -> PRDetails {
+        throw CoveRemoteError.httpError(501, "Pull request refresh unsupported")
+    }
+    func fetchPRRunLogs(threadID: String, runID: String) async throws -> String {
+        throw CoveRemoteError.httpError(501, "Pull request run logs unsupported")
+    }
+    func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult {
+        throw CoveRemoteError.httpError(501, "Pull request rerun unsupported")
+    }
+    func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult {
+        throw CoveRemoteError.httpError(501, "Git commit unsupported")
+    }
+    func createThreadPR(threadID: String, title: String, body: String) async throws -> CreatePRResult {
+        throw CoveRemoteError.httpError(501, "Pull request creation unsupported")
+    }
     func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
     func revokeDevice(id: String) async throws {}
 
@@ -101,7 +147,38 @@ public extension CoveBackendClient {
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws {}
     func changeBotGoal(botID: String, change: BotGoalChange) async throws {}
     func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
-        BotAutomation(id: UUID().uuidString, trigger: draft.trigger, title: draft.title, prompt: draft.prompt, schedule: draft.schedule, cronExpr: draft.cronExpr, precheck: draft.precheck, silentWhenOK: draft.silentWhenOK, enabled: true)
+        BotAutomation(
+            id: UUID().uuidString,
+            trigger: draft.trigger,
+            title: draft.title,
+            prompt: draft.prompt,
+            schedule: draft.schedule,
+            cronExpr: draft.cronExpr,
+            once: draft.once,
+            runAt: draft.runAt,
+            eventSource: draft.eventSource,
+            eventFilter: draft.eventFilter,
+            precheck: draft.precheck,
+            silentWhenOK: draft.silentWhenOK,
+            enabled: true
+        )
+    }
+    func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
+        BotAutomation(
+            id: autoID,
+            trigger: draft.trigger,
+            title: draft.title,
+            prompt: draft.prompt,
+            schedule: draft.schedule,
+            cronExpr: draft.cronExpr,
+            once: draft.once,
+            runAt: draft.runAt,
+            eventSource: draft.eventSource,
+            eventFilter: draft.eventFilter,
+            precheck: draft.precheck,
+            silentWhenOK: draft.silentWhenOK,
+            enabled: true
+        )
     }
     func deleteBotAutomation(botID: String, autoID: String) async throws {}
     func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool { true }
@@ -113,6 +190,9 @@ public extension CoveBackendClient {
     func undoBotMemoryTidy(botID: String) async throws {}
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws {}
     func removeBotConnector(botID: String, kind: String) async throws {}
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws {
+        try await removeBotConnector(botID: botID, kind: kind)
+    }
     func allowBlockedBotSender(botID: String, messageID: String) async throws {}
     func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws {}
     func keepOnlyBotOwner(botID: String) async throws {}
@@ -121,6 +201,67 @@ public extension CoveBackendClient {
     }
     func deleteBotGroup(id: String) async throws {}
     func sendBotGroupMessage(groupID: String, text: String) async throws {}
+
+    func sendBotChatMessageAttachments(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        if attachments.isEmpty {
+            try await sendBotChatMessage(botID: botID, chatID: chatID, text: text)
+            return
+        }
+        throw CoveRemoteError.httpError(501, "Bot attachments unsupported")
+    }
+    func sendBotWorkerMessageAttachments(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        if attachments.isEmpty {
+            try await sendBotWorkerMessage(botID: botID, workerID: workerID, text: text)
+            return
+        }
+        throw CoveRemoteError.httpError(501, "Bot attachments unsupported")
+    }
+    func sendBotGroupMessageAttachments(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        if attachments.isEmpty {
+            try await sendBotGroupMessage(groupID: groupID, text: text)
+            return
+        }
+        throw CoveRemoteError.httpError(501, "Bot attachments unsupported")
+    }
+
+    func sendBotChatMessage(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        try await sendBotChatMessageAttachments(botID: botID, chatID: chatID, text: text, attachments: attachments)
+    }
+    func sendBotWorkerMessage(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        try await sendBotWorkerMessageAttachments(botID: botID, workerID: workerID, text: text, attachments: attachments)
+    }
+    func sendBotGroupMessage(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        try await sendBotGroupMessageAttachments(groupID: groupID, text: text, attachments: attachments)
+    }
+
+    func listTerminals(threadID: String?) async throws -> [RemoteTerminalInfo] {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+    func createTerminal(threadID: String?, kind: String, cols: Int, rows: Int, reuse: Bool) async throws -> RemoteTerminalInfo {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+    func deleteTerminal(id: String) async throws {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+    func takeTerminalControl(id: String) async throws -> RemoteTerminalInfo {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+
+    func listThreadFiles(threadID: String, path: String) async throws -> [ThreadFileEntry] {
+        throw CoveRemoteError.httpError(501, "File browsing unsupported")
+    }
+    func readThreadFile(threadID: String, path: String) async throws -> ThreadFileContent {
+        throw CoveRemoteError.httpError(501, "File reading unsupported")
+    }
+    func writeThreadFile(threadID: String, path: String, content: String) async throws {
+        throw CoveRemoteError.httpError(501, "File writing unsupported")
+    }
+    func upsertReviewNote(threadID: String, note: ReviewNote) async throws -> [ReviewNote] {
+        throw CoveRemoteError.httpError(501, "Review notes unsupported")
+    }
+    func deleteReviewNote(threadID: String, noteID: String) async throws -> [ReviewNote] {
+        throw CoveRemoteError.httpError(501, "Review notes unsupported")
+    }
 }
 
 extension CoveBackendClient {

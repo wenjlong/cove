@@ -34,9 +34,38 @@ interface CoveBackendClient {
         effort: String
     ): AgentThread
 
+    suspend fun updateThreadServiceTier(threadID: String, serviceTier: String): AgentThread =
+        throw CoveRemoteException.NotConnected()
+
+    // PR & Git API (`/api/v1/threads/{id}/pr*` and `/api/v1/threads/{id}/git/*`)
+    suspend fun fetchThreadPR(threadID: String): PRDetails = PRDetails(found = false)
+    suspend fun refreshThreadPR(threadID: String): PRDetails = PRDetails(found = false)
+    suspend fun fetchPRRunLogs(threadID: String, runID: String): String = ""
+    suspend fun rerunPRRun(threadID: String, runID: String): GitCommitResult = GitCommitResult(ok = false)
+    suspend fun commitThreadChanges(threadID: String, message: String): GitCommitResult = GitCommitResult(ok = false)
+    suspend fun createThreadPR(threadID: String, title: String, body: String): GitPRResult =
+        throw CoveRemoteException.NotConnected()
+
     suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean = false)
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}
+
+    // Thread files & review notes (`/api/v1/threads/{id}/files|file|review-notes`)
+    suspend fun listThreadFiles(threadID: String, path: String = ""): List<HostFileEntry> = emptyList()
+    suspend fun readThreadFile(threadID: String, path: String): HostFileContent =
+        throw CoveRemoteException.NotConnected()
+    suspend fun writeThreadFile(threadID: String, path: String, content: String, force: Boolean = false) {}
+    suspend fun upsertReviewNote(threadID: String, note: ReviewNote): List<ReviewNote> = emptyList()
+    suspend fun deleteReviewNote(threadID: String, noteID: String): List<ReviewNote> = emptyList()
+
+    // Remote PTY terminals (`/api/v1/terminals*`)
+    suspend fun listTerminals(threadID: String = ""): List<TerminalInfo> = emptyList()
+    suspend fun createTerminal(input: TerminalCreateInput): TerminalInfo =
+        throw CoveRemoteException.NotConnected()
+    suspend fun deleteTerminal(id: String) {}
+    suspend fun takeTerminalControl(id: String): TerminalInfo =
+        throw CoveRemoteException.NotConnected()
+    suspend fun openTerminalSocket(id: String, callbacks: TerminalSocketCallbacks): TerminalSocketHandle? = null
 
     // Bots API (`/api/v1/bots/*`)
     suspend fun fetchBotsSnapshot(): BotsSnapshot = BotsSnapshot()
@@ -58,6 +87,13 @@ interface CoveBackendClient {
     suspend fun deleteBotChat(botId: String, chatId: String) {}
     suspend fun resetBotChat(botId: String, chatId: String) {}
     suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {}
+    suspend fun sendBotChatMessageWithAttachments(
+        botId: String,
+        chatId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotChatMessage(botId, chatId, text)
+
     suspend fun cancelBotChat(botId: String, chatId: String) {}
     suspend fun dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker = BotWorker(
         id = java.util.UUID.randomUUID().toString(),
@@ -70,6 +106,13 @@ interface CoveBackendClient {
     )
     suspend fun fetchBotWorkerDiff(botId: String, workerId: String): List<DiffFile> = emptyList()
     suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {}
+    suspend fun sendBotWorkerMessageWithAttachments(
+        botId: String,
+        workerId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotWorkerMessage(botId, workerId, text)
+
     suspend fun cancelBotWorker(botId: String, workerId: String) {}
     suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {}
     suspend fun changeBotGoal(botId: String, change: BotGoalChange) {}
@@ -82,7 +125,26 @@ interface CoveBackendClient {
         cronExpr = draft.cronExpr,
         precheck = draft.precheck,
         silentWhenOK = draft.silentWhenOK,
-        enabled = true
+        enabled = true,
+        once = draft.once,
+        runAt = draft.runAt,
+        eventSource = draft.eventSource,
+        eventFilter = draft.eventFilter
+    )
+    suspend fun updateBotAutomation(botId: String, autoId: String, draft: BotAutomationDraft): BotAutomation = BotAutomation(
+        id = autoId,
+        trigger = draft.trigger,
+        title = draft.title,
+        prompt = draft.prompt,
+        schedule = draft.schedule,
+        cronExpr = draft.cronExpr,
+        precheck = draft.precheck,
+        silentWhenOK = draft.silentWhenOK,
+        enabled = true,
+        once = draft.once,
+        runAt = draft.runAt,
+        eventSource = draft.eventSource,
+        eventFilter = draft.eventFilter
     )
     suspend fun deleteBotAutomation(botId: String, autoId: String) {}
     suspend fun toggleBotAutomation(botId: String, autoId: String): Boolean = true
@@ -93,7 +155,7 @@ interface CoveBackendClient {
     suspend fun tidyBotMemory(botId: String) {}
     suspend fun undoBotMemoryTidy(botId: String) {}
     suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String = "") {}
-    suspend fun removeBotConnector(botId: String, kind: String) {}
+    suspend fun removeBotConnector(botId: String, kind: String, id: String = "") {}
     suspend fun allowBlockedBotSender(botId: String, messageId: String) {}
     suspend fun addBotAllowedUser(botId: String, user: BotAllowedUser) {}
     suspend fun keepOnlyBotOwner(botId: String) {}
@@ -105,6 +167,11 @@ interface CoveBackendClient {
     )
     suspend fun deleteBotGroup(id: String) {}
     suspend fun sendBotGroupMessage(groupId: String, text: String) {}
+    suspend fun sendBotGroupMessageWithAttachments(
+        groupId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotGroupMessage(groupId, text)
 }
 
 internal suspend fun CoveBackendClient.devicesAfterPairing(

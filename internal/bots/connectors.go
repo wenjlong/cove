@@ -320,7 +320,7 @@ func (tc *TelegramConnector) Start(ctx context.Context) error {
 			}
 			_, err := tc.PollOnce(runCtx)
 			if runCtx.Err() == nil {
-				tc.manager.Connectors().report(tc.botID, tc, err)
+				tc.manager.Connectors().report(tc, err)
 			}
 			select {
 			case <-runCtx.Done():
@@ -663,7 +663,7 @@ func (fc *FeishuConnector) runWSLoop(ctx context.Context) {
 		wsURL, err := fc.FetchWSEndpoint(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
-				fc.manager.Connectors().report(fc.botID, fc, err)
+				fc.manager.Connectors().report(fc, err)
 			}
 			select {
 			case <-ctx.Done():
@@ -675,7 +675,7 @@ func (fc *FeishuConnector) runWSLoop(ctx context.Context) {
 		}
 		backoff = 2 * time.Second
 		if err := fc.serveWSConn(ctx, wsURL); err != nil && ctx.Err() == nil {
-			fc.manager.Connectors().report(fc.botID, fc, err)
+			fc.manager.Connectors().report(fc, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -695,7 +695,7 @@ func (fc *FeishuConnector) serveWSConn(ctx context.Context, wsURL string) error 
 		return err
 	}
 	defer ws.Close()
-	fc.manager.Connectors().report(fc.botID, fc, nil)
+	fc.manager.Connectors().report(fc, nil)
 
 	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stopClose()
@@ -1218,7 +1218,7 @@ type ConnectorSupervisor struct {
 	manager   *Manager
 	ctx       context.Context
 	cancel    context.CancelFunc
-	active    map[string]runningConnector // key: botID + ":" + kind
+	active    map[string]runningConnector // key: ConnectorStatusKey (botID:connector Key)
 }
 
 // NewConnectorSupervisor constructs a supervisor bound to Manager.
@@ -1302,8 +1302,13 @@ func (cs *ConnectorSupervisor) State(b *Bot, c ConnectorConfig) string {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if state := cs.status[b.ID+":"+string(c.Kind)]; state != "" {
+	if state := cs.status[ConnectorStatusKey(b.ID, c)]; state != "" {
 		return state
+	}
+	if c.Key() != string(c.Kind) {
+		if state := cs.status[LegacyConnectorStatusKey(b.ID, c.Kind)]; state != "" {
+			return state
+		}
 	}
 	return "offline"
 }
@@ -1324,11 +1329,17 @@ func (cs *ConnectorSupervisor) Connected(b *Bot, kind ConnectorKind) bool {
 	return false
 }
 
-func (cs *ConnectorSupervisor) report(id string, conn Connector, err error) {
-	key := id + ":" + string(conn.Kind())
+func (cs *ConnectorSupervisor) report(conn Connector, err error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if cs.active[key].conn != conn {
+	key := ""
+	for k, rc := range cs.active {
+		if rc.conn == conn {
+			key = k
+			break
+		}
+	}
+	if key == "" {
 		return
 	}
 	state := "connected"
@@ -1372,7 +1383,7 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			if !c.Enabled {
 				continue
 			}
-			key := b.ID + ":" + string(c.Kind)
+			key := ConnectorStatusKey(b.ID, c)
 			switch c.Kind {
 			case ConnectorTelegram:
 				tok, err := cs.manager.secrets.Get(c.SecretRef)

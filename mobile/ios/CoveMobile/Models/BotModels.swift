@@ -19,6 +19,7 @@ public enum BotDetailTab: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum BotConfigSection: String, CaseIterable, Identifiable, Sendable {
+    case profile
     case connectors
     case memory
     case security
@@ -177,6 +178,10 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
     public var prompt: String
     public var schedule: String
     public var cronExpr: String
+    public var once: Bool
+    public var runAt: String
+    public var eventSource: String
+    public var eventFilter: String
     public var precheck: String
     public var silentWhenOK: Bool
     public var enabled: Bool
@@ -189,6 +194,10 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
         prompt: String = "",
         schedule: String,
         cronExpr: String = "",
+        once: Bool = false,
+        runAt: String = "",
+        eventSource: String = "",
+        eventFilter: String = "",
         precheck: String = "",
         silentWhenOK: Bool = false,
         enabled: Bool,
@@ -200,6 +209,10 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
         self.prompt = prompt
         self.schedule = schedule
         self.cronExpr = cronExpr
+        self.once = once
+        self.runAt = runAt
+        self.eventSource = eventSource
+        self.eventFilter = eventFilter
         self.precheck = precheck
         self.silentWhenOK = silentWhenOK
         self.enabled = enabled
@@ -213,6 +226,10 @@ public struct BotAutomationDraft: Sendable {
     public var trigger: String
     public var schedule: String
     public var cronExpr: String
+    public var once: Bool
+    public var runAt: String
+    public var eventSource: String
+    public var eventFilter: String
     public var precheck: String
     public var silentWhenOK: Bool
 
@@ -222,6 +239,10 @@ public struct BotAutomationDraft: Sendable {
         trigger: String = "Schedule",
         schedule: String = "",
         cronExpr: String = "",
+        once: Bool = false,
+        runAt: String = "",
+        eventSource: String = "",
+        eventFilter: String = "",
         precheck: String = "",
         silentWhenOK: Bool = false
     ) {
@@ -230,6 +251,10 @@ public struct BotAutomationDraft: Sendable {
         self.trigger = trigger
         self.schedule = schedule
         self.cronExpr = cronExpr
+        self.once = once
+        self.runAt = runAt
+        self.eventSource = eventSource
+        self.eventFilter = eventFilter
         self.precheck = precheck
         self.silentWhenOK = silentWhenOK
     }
@@ -252,7 +277,10 @@ public struct BotActivityEntry: Identifiable, Hashable, Codable, Sendable {
 }
 
 public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { "\(kind)-\(hookID)-\(target)" }
+    public var id: String {
+        connectorID.isEmpty ? "\(kind)-\(hookID)-\(target)" : connectorID
+    }
+    public var connectorID: String
     public var kind: String
     public var enabled: Bool
     public var target: String
@@ -261,6 +289,14 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
     public var secretRef: String
     public var settings: [String: String]
 
+    public static let knownKinds: [String] = [
+        "github", "feishu", "telegram", "slack", "discord",
+        "linear", "notion", "sentry", "datadog", "posthog",
+        "gitlab", "vercel", "cloudflare", "supabase", "neon",
+        "netlify", "atlassian", "clickup", "google", "intercom",
+        "zendesk", "composio", "context7", "webhook", "mcp"
+    ]
+
     public init(
         kind: String,
         enabled: Bool,
@@ -268,8 +304,10 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
         workspace: String = "",
         hookID: String = "",
         secretRef: String = "",
-        settings: [String: String] = [:]
+        settings: [String: String] = [:],
+        connectorID: String = ""
     ) {
+        self.connectorID = connectorID
         self.kind = kind
         self.enabled = enabled
         self.target = target
@@ -383,6 +421,122 @@ public struct BotCreateOffer: Hashable, Codable, Sendable {
     }
 }
 
+/// Host-safe attachment/deliverable metadata on a Bot message (`WireBotAttachment`).
+public struct BotAttachment: Identifiable, Hashable, Codable, Sendable {
+    public var index: Int
+    public var name: String
+    public var size: Int64
+    public var mimeType: String
+    public var isImage: Bool
+    public var url: String
+
+    public var id: String {
+        url.isEmpty ? "att-\(index)-\(name)" : url
+    }
+
+    public init(
+        index: Int,
+        name: String,
+        size: Int64 = 0,
+        mimeType: String = "",
+        isImage: Bool = false,
+        url: String = ""
+    ) {
+        self.index = index
+        self.name = name
+        self.size = size
+        self.mimeType = mimeType
+        self.isImage = isImage
+        self.url = url
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index, name, size
+        case mimeType = "mime_type"
+        case isImage = "is_image"
+        case url
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? ""
+        self.isImage = try c.decodeIfPresent(Bool.self, forKey: .isImage) ?? false
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(index, forKey: .index)
+        try c.encode(name, forKey: .name)
+        try c.encode(size, forKey: .size)
+        try c.encode(mimeType, forKey: .mimeType)
+        try c.encode(isImage, forKey: .isImage)
+        try c.encode(url, forKey: .url)
+    }
+
+    public var fileExtension: String {
+        (name as NSString).pathExtension.lowercased()
+    }
+
+    public var formattedSize: String? {
+        guard size > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    public var symbolName: String {
+        switch fileExtension {
+        case "pdf": "doc.richtext"
+        case "xls", "xlsx", "csv", "tsv", "numbers", "ods": "tablecells"
+        case "ppt", "pptx", "key", "odp": "rectangle.stack"
+        case "zip", "tar", "gz", "tgz", "7z", "rar": "doc.zipper"
+        case "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic": "photo"
+        case "mp4", "mov", "webm", "mkv": "film"
+        case "mp3", "wav", "m4a", "flac", "ogg": "waveform"
+        default: "doc.text"
+        }
+    }
+
+    /// Adapts this attachment to the shared `CoveChatFileCard` model.
+    public func asChatFile(idPrefix: String) -> ChatFile {
+        ChatFile(
+            id: "\(idPrefix)-\(index)",
+            name: name,
+            path: nil,
+            size: size > 0 ? size : nil,
+            version: nil,
+            mimeType: mimeType.isEmpty ? nil : mimeType,
+            links: nil,
+            attached: true
+        )
+    }
+
+    /// Adapts this image attachment to the shared `ChatImage`/`ChatImagePreview` pipeline.
+    public func asChatImage(idPrefix: String) -> ChatImage {
+        ChatImage(id: "\(idPrefix)-\(index)", alt: name, url: nil, markdown: nil, width: nil, height: nil)
+    }
+}
+
+/// Payload for multipart Bot attachment uploads.
+public struct BotAttachmentUpload: Hashable, Sendable {
+    public var name: String
+    public var data: Data
+
+    public init(name: String, data: Data) {
+        self.name = name
+        self.data = data
+    }
+}
+
+/// Identifies one Bot composer attachment lane so chips never leak across chats/groups/workers.
+public enum BotAttachmentLane: Hashable, Sendable {
+    case chat(botID: String, chatID: String)
+    case group(groupID: String)
+    case worker(botID: String, workerID: String)
+}
+
 public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var kind: String // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
@@ -406,6 +560,15 @@ public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
     public var workerRef: String
     public var itemRef: String
     public var timeText: String
+    public var attachments: [BotAttachment]
+
+    public var imageAttachments: [BotAttachment] {
+        attachments.filter(\.isImage)
+    }
+
+    public var fileAttachments: [BotAttachment] {
+        attachments.filter { !$0.isImage }
+    }
 
     public var durationLabel: String {
         guard durationMS > 0 else { return "" }
@@ -503,7 +666,8 @@ public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
         createBotOffer: BotCreateOffer? = nil,
         workerRef: String = "",
         itemRef: String = "",
-        timeText: String = ""
+        timeText: String = "",
+        attachments: [BotAttachment] = []
     ) {
         self.id = id
         self.kind = kind
@@ -527,6 +691,7 @@ public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
         self.workerRef = workerRef
         self.itemRef = itemRef
         self.timeText = timeText
+        self.attachments = attachments
     }
 }
 

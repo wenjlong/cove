@@ -1,10 +1,11 @@
+import CryptoKit
 import Foundation
 
 extension LiveCoveServeClient {
     // MARK: - Bots REST API (`/api/v1/bots/*`)
 
     private func botEndpoint(_ botID: String, suffix: String = "") -> String {
-        let escaped = botID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botID
+        let escaped = Self.encodePathSegment(botID)
         return "api/v1/bots/\(escaped)\(suffix)"
     }
 
@@ -195,11 +196,43 @@ extension LiveCoveServeClient {
             "trigger": draft.trigger,
             "schedule": draft.schedule,
             "enabled": true,
+            "once": draft.once,
             "silent_when_ok": draft.silentWhenOK
         ]
         if !draft.cronExpr.isEmpty { body["cron"] = draft.cronExpr }
+        let trimmedRunAt = draft.runAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRunAt.isEmpty { body["run_at"] = trimmedRunAt }
+        if !draft.eventSource.isEmpty { body["event_source"] = draft.eventSource }
+        if !draft.eventFilter.isEmpty { body["event_filter"] = draft.eventFilter }
         if !draft.precheck.isEmpty { body["precheck"] = draft.precheck }
         let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations"), body: body)
+        return try Self.makeDecoder().decode(BotAutomationDTO.self, from: data).toDomain()
+    }
+
+    public func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
+        let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
+        let trimmedRunAt = draft.runAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Host PATCH unconditionally overwrites precheck, silent_when_ok, once, run_at,
+        // cron, event_source, and event_filter, so always transmit the full set.
+        // Go's time.Time rejects empty string "", so use RFC3339 zero time when unset.
+        var body: [String: Any] = [
+            "precheck": draft.precheck,
+            "silent_when_ok": draft.silentWhenOK,
+            "once": draft.once,
+            "run_at": trimmedRunAt.isEmpty ? "0001-01-01T00:00:00Z" : trimmedRunAt,
+            "cron": draft.cronExpr,
+            "event_source": draft.eventSource,
+            "event_filter": draft.eventFilter
+        ]
+        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTrigger = draft.trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSchedule = draft.schedule.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { body["title"] = trimmedTitle }
+        if !trimmedPrompt.isEmpty { body["prompt"] = trimmedPrompt }
+        if !trimmedTrigger.isEmpty { body["trigger"] = trimmedTrigger }
+        if !trimmedSchedule.isEmpty { body["schedule"] = trimmedSchedule }
+        let data = try await send(method: "PATCH", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)"), body: body)
         return try Self.makeDecoder().decode(BotAutomationDTO.self, from: data).toDomain()
     }
 
@@ -248,6 +281,8 @@ extension LiveCoveServeClient {
             "kind": connector.kind,
             "enabled": connector.enabled
         ]
+        let trimmedID = connector.connectorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedID.isEmpty { cfg["id"] = trimmedID }
         if !connector.target.isEmpty { cfg["target"] = connector.target }
         if !connector.workspace.isEmpty { cfg["workspace"] = connector.workspace }
         if !connector.hookID.isEmpty { cfg["hook_id"] = connector.hookID }
@@ -259,8 +294,19 @@ extension LiveCoveServeClient {
     }
 
     public func removeBotConnector(botID: String, kind: String) async throws {
+        try await removeBotConnector(botID: botID, kind: kind, connectorID: "")
+    }
+
+    public func removeBotConnector(botID: String, kind: String, connectorID: String) async throws {
         let escapedKind = kind.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? kind
-        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/connectors/\(escapedKind)"), body: nil)
+        let trimmedID = connectorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryItems = trimmedID.isEmpty ? [] : [URLQueryItem(name: "id", value: trimmedID)]
+        _ = try await send(
+            method: "DELETE",
+            path: botEndpoint(botID, suffix: "/connectors/\(escapedKind)"),
+            queryItems: queryItems,
+            body: nil
+        )
     }
 
     public func allowBlockedBotSender(botID: String, messageID: String) async throws {
@@ -308,6 +354,146 @@ extension LiveCoveServeClient {
     public func sendBotGroupMessage(groupID: String, text: String) async throws {
         let escaped = groupID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupID
         _ = try await send(method: "POST", path: "api/v1/bots/groups/\(escaped)/messages", body: ["text": text])
+    }
+
+    // MARK: - Bot Attachments (`internal/remote/bots_attachments.go`)
+
+    private func encodeSegment(_ raw: String) -> String {
+        Self.encodePathSegment(raw)
+    }
+
+    public func sendBotChatMessageAttachments(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        guard !attachments.isEmpty else {
+            try await sendBotChatMessage(botID: botID, chatID: chatID, text: text)
+            return
+        }
+        let path = botEndpoint(botID, suffix: "/chats/\(encodeSegment(chatID))/messages/attachments")
+        _ = try await sendMultipartAttachments(
+            path: path,
+            metadata: ["text": text],
+            uploads: attachments.map { ($0.name, $0.data) }
+        )
+    }
+
+    public func sendBotWorkerMessageAttachments(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        guard !attachments.isEmpty else {
+            try await sendBotWorkerMessage(botID: botID, workerID: workerID, text: text)
+            return
+        }
+        let path = botEndpoint(botID, suffix: "/workers/\(encodeSegment(workerID))/messages/attachments")
+        _ = try await sendMultipartAttachments(
+            path: path,
+            metadata: ["text": text],
+            uploads: attachments.map { ($0.name, $0.data) }
+        )
+    }
+
+    public func sendBotGroupMessageAttachments(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        guard !attachments.isEmpty else {
+            try await sendBotGroupMessage(groupID: groupID, text: text)
+            return
+        }
+        let path = "api/v1/bots/groups/\(encodeSegment(groupID))/messages/attachments"
+        _ = try await sendMultipartAttachments(
+            path: path,
+            metadata: ["text": text],
+            uploads: attachments.map { ($0.name, $0.data) }
+        )
+    }
+
+    /// Resolves a host-relative attachment `url` (e.g. `/api/v1/bots/...`) against the paired base URL.
+    func resolveHostResourceURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let absolute = URL(string: trimmed), let scheme = absolute.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return absolute
+        }
+        let relative = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        return URL(string: relative, relativeTo: baseURL)?.absoluteURL
+    }
+
+    /// Fetches an authenticated host attachment (image preview or deliverable bytes) with a byte cap.
+    func fetchBotAttachmentData(urlString: String, maxBytes: Int = 10 * 1024 * 1024) async throws -> Data {
+        guard let url = resolveHostResourceURL(urlString) else {
+            throw CoveRemoteError.invalidURL
+        }
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await session.data(for: req)
+        try Self.validateHTTP(resp, data: data)
+        guard data.count <= maxBytes else { throw URLError(.dataLengthExceedsMaximum) }
+        return data
+    }
+
+    /// Streams a Bot attachment/deliverable into the host-scoped cache preserving its filename.
+    func downloadBotAttachment(
+        urlString: String,
+        name: String,
+        size: Int64 = 0,
+        cacheKey: String,
+        cacheBaseDirectory: URL? = nil
+    ) async throws -> URL {
+        let maxBytes: Int64 = 50 * 1024 * 1024
+        guard let url = resolveHostResourceURL(urlString) else {
+            throw CoveRemoteError.invalidURL
+        }
+        let safeSegment: (String) -> String = { raw in
+            let cleaned = raw.unicodeScalars.map { scalar -> Character in
+                let c = Character(scalar)
+                if CharacterSet.controlCharacters.contains(scalar) || c == "/" || c == "\\" || c == ":" {
+                    return "_"
+                }
+                return c
+            }
+            let str = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+            return str.isEmpty || str == "." || str == ".." ? "file" : str
+        }
+        let rootDir = cacheBaseDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let hostDigest = SHA256.hash(data: Data(credentials.baseURL.utf8))
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let keyDigest = SHA256.hash(data: Data(cacheKey.utf8))
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let slotDir = rootDir
+            .appendingPathComponent("CoveDownloadedFiles", isDirectory: true)
+            .appendingPathComponent(hostDigest, isDirectory: true)
+            .appendingPathComponent("bot-\(keyDigest)", isDirectory: true)
+        let targetURL = slotDir.appendingPathComponent(safeSegment(name), isDirectory: false)
+
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
+           let existingSize = attrs[.size] as? Int64,
+           existingSize > 0,
+           size <= 0 || existingSize == size {
+            return targetURL
+        }
+
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        let (tempURL, response) = try await session.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let errData = (try? Data(contentsOf: tempURL, options: .mappedIfSafe))?.prefix(4096) ?? Data()
+            try Self.validateHTTP(http, data: Data(errData))
+            throw URLError(.badServerResponse)
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let downloadedSize = (attrs[.size] as? Int64) ?? 0
+        guard downloadedSize > 0, downloadedSize <= maxBytes else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        try FileManager.default.createDirectory(at: slotDir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            try FileManager.default.removeItem(at: targetURL)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: targetURL)
+        return targetURL
     }
 }
 
@@ -417,19 +603,29 @@ private struct BotAutomationDTO: Decodable {
     let prompt: String?
     let schedule: String?
     let cron: String?
+    let once: Bool?
+    let run_at: String?
+    let event_source: String?
+    let event_filter: String?
     let precheck: String?
     let silent_when_ok: Bool?
     let enabled: Bool?
     let last_run: String?
 
     func toDomain() -> BotAutomation {
-        BotAutomation(
+        let rawRunAt = (run_at ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRunAt = rawRunAt.hasPrefix("0001-01-01") ? "" : rawRunAt
+        return BotAutomation(
             id: id ?? UUID().uuidString,
             trigger: trigger ?? "Schedule",
             title: title ?? "",
             prompt: prompt ?? "",
             schedule: schedule ?? "",
             cronExpr: cron ?? "",
+            once: once ?? false,
+            runAt: normalizedRunAt,
+            eventSource: event_source ?? "",
+            eventFilter: event_filter ?? "",
             precheck: precheck ?? "",
             silentWhenOK: silent_when_ok ?? false,
             enabled: enabled ?? false,
@@ -457,6 +653,7 @@ private struct BotActivityEntryDTO: Decodable {
 }
 
 private struct BotConnectorDTO: Decodable {
+    let id: String?
     let kind: String?
     let enabled: Bool?
     let target: String?
@@ -473,7 +670,8 @@ private struct BotConnectorDTO: Decodable {
             workspace: workspace ?? "",
             hookID: hook_id ?? "",
             secretRef: secret_ref ?? "",
-            settings: settings ?? [:]
+            settings: settings ?? [:],
+            connectorID: id ?? ""
         )
     }
 }
@@ -543,6 +741,7 @@ private struct WireBotMessageDTO: Decodable {
     let worker_ref: String?
     let item_ref: String?
     let created_at: String?
+    let attachment_meta: [BotAttachment]?
 
     func toDomain() -> BotMessage {
         BotMessage(
@@ -567,7 +766,8 @@ private struct WireBotMessageDTO: Decodable {
             createBotOffer: create_bot_offer?.toDomain(),
             workerRef: worker_ref ?? "",
             itemRef: item_ref ?? "",
-            timeText: RelativeTimeFormatter.format(isoString: created_at)
+            timeText: RelativeTimeFormatter.format(isoString: created_at),
+            attachments: attachment_meta ?? []
         )
     }
 }

@@ -7,6 +7,11 @@ public struct DiffReviewView: View {
     public let thread: AgentThread
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
+    @State private var showCommitSheet = false
+    @State private var showCreatePRSheet = false
+    @State private var showPRSheet = false
+    @State private var pendingCreatePR = false
+    @State private var showReviewNotes = false
 
     public init(store: CoveStore, thread: AgentThread) {
         self.store = store
@@ -36,6 +41,31 @@ public struct DiffReviewView: View {
                     }
 
                     Spacer(minLength: 4)
+
+                    if store.host?.supportsReviewNotes != false {
+                        Button {
+                            showReviewNotes = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "note.text")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(thread.reviewNotes.isEmpty
+                                    ? l10n.t("notes.shortLabel")
+                                    : "\(thread.reviewNotes.count)")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(pal.textSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(
+                                Capsule()
+                                    .fill(pal.surface)
+                                    .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                            )
+                        }
+                        .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+                        .accessibilityLabel(l10n.t("notes.title"))
+                    }
 
                     if let file = activeFile {
                         Button {
@@ -199,9 +229,105 @@ public struct DiffReviewView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if store.supportsPRGitActions, thread.workspace != "quick" {
+                stickyGitActionBar
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(pal.background)
+        .onChange(of: store.supportsPRGitActions) { _, allowed in
+            if !allowed {
+                showCommitSheet = false
+                showCreatePRSheet = false
+                showPRSheet = false
+                pendingCreatePR = false
+            }
+        }
+        .sheet(isPresented: $showCommitSheet) {
+            GitCommitSheet(store: store, thread: thread)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $showCreatePRSheet) {
+            CreatePRSheet(store: store, thread: thread)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $showReviewNotes) {
+            ReviewNotesSheet(store: store, threadID: thread.id)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $showPRSheet, onDismiss: {
+            if pendingCreatePR {
+                pendingCreatePR = false
+                showCreatePRSheet = true
+            }
+        }) {
+            ThreadPRSheet(
+                store: store,
+                threadID: thread.id,
+                onRequestCreatePR: {
+                    pendingCreatePR = true
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(24)
+        }
+    }
+
+    private var stickyGitActionBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                showPRSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.pull")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(thread.prNumber.map { l10n.tf("status.pr", ["number": $0]) } ?? l10n.t("pr.shortLabel"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(pal.border, lineWidth: 1)
+                        )
+                )
+            }
+            .buttonStyle(CovePressButtonStyle(pressedScale: 0.96, haptic: true))
+
+            CoveSecondaryButton(l10n.t("git.commitShort")) {
+                showCommitSheet = true
+            }
+            .disabled(thread.diffs.isEmpty)
+            .opacity(thread.diffs.isEmpty ? 0.45 : 1.0)
+
+            if thread.prNumber == nil {
+                CovePrimaryButton(l10n.t("git.createPR"), systemImage: "arrow.triangle.pull") {
+                    showCreatePRSheet = true
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(
+            pal.background.opacity(0.95)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                }
+        )
     }
 
     private func diffLineRow(_ line: DiffLine, language: String) -> some View {

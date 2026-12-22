@@ -186,6 +186,101 @@ func TestHeadlessPreservesSpeed(t *testing.T) {
 	}
 }
 
+func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+	runner := &fakeRunner{}
+	e, err := NewEngine(Options{
+		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
+		HookPort:  "0",
+		Runner:    runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	// 1. CreateThread propagates ServiceTier to Thread and initial RunRequest.
+	th, err := e.CreateThread(t.Context(), CreateThreadInput{
+		WorkspaceMode: "quick",
+		Provider:      "codex",
+		ModelID:       strPtr("gpt-5.4"),
+		Effort:        "high",
+		ServiceTier:   strPtr("priority"),
+		Prompt:        "Check speed tier",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.ServiceTier != "priority" {
+		t.Fatalf("created thread ServiceTier = %q, want priority", th.ServiceTier)
+	}
+	runner.mu.Lock()
+	gotReqTier := runner.lastReq.ServiceTier
+	runner.mu.Unlock()
+	if gotReqTier != "priority" {
+		t.Fatalf("RunRequest.ServiceTier = %q, want priority", gotReqTier)
+	}
+
+	// 2. UpdateThread with only ServiceTier updates tier without wiping model/effort.
+	updated, err := e.UpdateThread(t.Context(), th.ID, UpdateThreadInput{ServiceTier: strPtr("fast")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ServiceTier != "fast" || updated.ModelID != "gpt-5.4" || updated.Effort != "high" {
+		t.Fatalf("tier-only update corrupted thread: %+v", updated)
+	}
+
+	// 3. Changing ModelID together with ServiceTier applies the requested ServiceTier.
+	updated, err = e.UpdateThread(t.Context(), th.ID, UpdateThreadInput{ModelID: "gpt-5.5", ServiceTier: strPtr("priority")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ModelID != "gpt-5.5" || updated.ServiceTier != "priority" {
+		t.Fatalf("model+tier update mismatch: %+v", updated)
+	}
+
+	// 4. Changing ModelID alone clears ServiceTier (existing behavior).
+	updated, err = e.UpdateThread(t.Context(), th.ID, UpdateThreadInput{ModelID: "gpt-5.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ServiceTier != "" {
+		t.Fatalf("expected ServiceTier cleared on model change, got %q", updated.ServiceTier)
+	}
+
+	// 5. EventSessionConfig propagates ServiceTiers & CurrentTier (and clears unsupported Hermes tier).
+	hth := &Thread{
+		ID:          "hermes-tier",
+		Provider:    "hermes",
+		Workspace:   "quick",
+		SessionID:   "hs-1",
+		ServiceTier: "stale",
+		serviceTier: "stale",
+		Messages:    []Message{{ID: "hm-1", Role: "assistant"}},
+	}
+	e2 := &Engine{
+		prefsPath:  filepath.Join(t.TempDir(), "hermes.json"),
+		threads:    []*Thread{hth},
+		activeRuns: map[string]*activeRun{hth.ID: {messageID: "hm-1"}},
+		bus:        NewEventBus(8),
+	}
+	e2.applyAgentEvent(hth.ID, "hm-1", agent.Event{
+		Kind:      agent.EventSessionConfig,
+		SessionID: "hs-1",
+		SessionConfig: &agent.SessionConfig{
+			ServiceTiers: []agent.ServiceTier{{ID: "normal", Name: "Normal"}, {ID: "fast", Name: "Fast"}},
+			CurrentTier:  "normal",
+		},
+	})
+	got, err := e2.ThreadByID(hth.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ServiceTiers) != 2 || got.CurrentTier != "normal" || got.ServiceTier != "" {
+		t.Fatalf("EventSessionConfig mismatch: tiers=%+v current=%q selected=%q", got.ServiceTiers, got.CurrentTier, got.ServiceTier)
+	}
+}
+
 func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
 	const threadID = "mock-thread"
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")

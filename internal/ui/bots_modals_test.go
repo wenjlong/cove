@@ -15,6 +15,12 @@ func newTestRemoteBotHost(t *testing.T, a *App, snap remote.BotsSnapshot) (*remo
 	t.Helper()
 	h := remote.Host{URL: "http://127.0.0.1:0", Name: "Test Remote"}
 	rw := a.ensureRemoteSession(h)
+	// This test drives remote state directly and renders before mounting a tester.
+	// Cancel the real loopback connect loops so they cannot race signal updates
+	// with the headless frame.
+	if rw.cancel != nil {
+		rw.cancel()
+	}
 	rh := rw.ensureBotsHost()
 	rh.loaded = true
 	rh.applySnapshot(snap)

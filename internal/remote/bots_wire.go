@@ -13,9 +13,22 @@ import (
 // BotMessage.Streaming as json:"-" so bot.json stays lightweight on disk.
 // These wire types carry the complete runtime state over /api/v1/bots/*.
 
+// WireBotAttachment describes an attachment on a BotMessage with host-safe
+// metadata and an authenticated relative API URL for preview/download.
+// Legacy BotMessage.Attachments ([]string) remains unchanged for compatibility.
+type WireBotAttachment struct {
+	Index    int    `json:"index"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size,omitempty"`
+	MIMEType string `json:"mime_type,omitempty"`
+	IsImage  bool   `json:"is_image,omitempty"`
+	URL      string `json:"url"`
+}
+
 type wireBotMessage struct {
 	bots.BotMessage
-	Streaming bool `json:"streaming,omitempty"`
+	Streaming      bool                `json:"streaming,omitempty"`
+	AttachmentMeta []WireBotAttachment `json:"attachment_meta,omitempty"`
 }
 
 type wireBotChat struct {

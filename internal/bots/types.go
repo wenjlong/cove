@@ -219,6 +219,18 @@ type ActivityEntry struct {
 	Status  string    `json:"status"` // "ok" | "warn" | "error"
 }
 
+// ConnectorStatusKey returns the per-Bot connector status map key for a
+// connector instance: "<botID>:<connector Key()>".
+func ConnectorStatusKey(botID string, c ConnectorConfig) string {
+	return botID + ":" + c.Key()
+}
+
+// LegacyConnectorStatusKey returns the pre-instance-ID status map key
+// "<botID>:<kind>" retained for single-instance/older callers.
+func LegacyConnectorStatusKey(botID string, kind ConnectorKind) string {
+	return botID + ":" + string(kind)
+}
+
 // ConnectorConfig holds non-secret settings for one Bot connector.
 // Tokens/secrets are referenced via SecretRef and stored in SecretStore.
 type ConnectorConfig struct {

@@ -22,6 +22,7 @@ public enum CoveRemoteError: LocalizedError, Equatable {
     case httpError(Int, String)
     case forbiddenScope(String, String)
     case worktreeIgnored(Int, String)
+    case controlConflict(String, String)
     case botsUnsupported
     case unauthorized
 
@@ -38,6 +39,8 @@ public enum CoveRemoteError: LocalizedError, Equatable {
         case .unauthorized: l10n.t("errors.unauthorized")
         case .forbiddenScope(let scope, _): l10n.tf("errors.forbiddenScope", ["scope": scope])
         case .worktreeIgnored(_, let message): message
+        case .controlConflict(let controller, let message):
+            controller.isEmpty ? message : l10n.tf("errors.controlConflict", ["device": controller])
         case .botsUnsupported: l10n.t("bots.unsupportedTitle")
         case .httpError(let code, let msg): l10n.tf("errors.http", ["code": "\(code)", "message": msg])
         }
@@ -164,10 +167,10 @@ public struct CoveSSEParser: Sendable {
 public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     public let credentials: PairedHostCredentials
     let baseURL: URL
-    private let session: URLSession
+    let session: URLSession
     let sseSession: URLSession
 
-    public init(credentials: PairedHostCredentials, session: URLSession = .shared) throws {
+    public init(credentials: PairedHostCredentials, session: URLSession = .shared, sseSession: URLSession? = nil) throws {
         guard let url = Self.normalizeBaseURL(credentials.baseURL) else {
             throw CoveRemoteError.invalidURL
         }
@@ -176,12 +179,16 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         self.baseURL = url
         self.session = session
 
-        let sseCfg = URLSessionConfiguration.ephemeral
-        // Apple's CFNetwork rejects Double.infinity as an immediate timeout; use a finite 24h ceiling.
-        sseCfg.timeoutIntervalForRequest = 86_400
-        sseCfg.timeoutIntervalForResource = 86_400
-        sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.sseSession = URLSession(configuration: sseCfg)
+        if let sseSession {
+            self.sseSession = sseSession
+        } else {
+            let sseCfg = URLSessionConfiguration.ephemeral
+            // Apple's CFNetwork rejects Double.infinity as an immediate timeout; use a finite 24h ceiling.
+            sseCfg.timeoutIntervalForRequest = 86_400
+            sseCfg.timeoutIntervalForResource = 86_400
+            sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            self.sseSession = URLSession(configuration: sseCfg)
+        }
     }
 
     // MARK: - URL & Pairing Helpers
@@ -489,7 +496,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         }
     }
 
-    private func sendMultipartAttachments(
+    func sendMultipartAttachments(
         path: String,
         metadata: [String: Any],
         uploads: [(name: String, data: Data)]
@@ -540,7 +547,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         )
     }
 
-    public func createThread(draft: NewTaskDraft) async throws -> AgentThread {
+    static func createThreadPayload(from draft: NewTaskDraft) -> [String: Any] {
         var payload: [String: Any] = [
             "workspace_mode": draft.workspaceMode.apiValue,
             "base_branch": draft.baseBranch,
@@ -550,10 +557,21 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         if !draft.permissionMode.wireValue.isEmpty {
             payload["permission_mode"] = draft.permissionMode.wireValue
         }
+        let explicitEffort = draft.effort.trimmingCharacters(in: .whitespacesAndNewlines)
         if let model = draft.model {
             payload["model_label"] = model.label
             payload["model_id"] = model.id
-            payload["effort"] = model.defaultEffort
+            let modelEffort = model.defaultEffort.isEmpty ? (model.efforts.first ?? "") : model.defaultEffort
+            let resolvedEffort = explicitEffort.isEmpty ? modelEffort : explicitEffort
+            if !resolvedEffort.isEmpty {
+                payload["effort"] = resolvedEffort
+            }
+        } else if !explicitEffort.isEmpty {
+            payload["effort"] = explicitEffort
+        }
+        let tier = draft.serviceTier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tier.isEmpty {
+            payload["service_tier"] = tier
         }
         if !draft.repoPath.isEmpty {
             payload["repo_path"] = draft.repoPath
@@ -561,11 +579,14 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         if !draft.repoName.isEmpty {
             payload["repo_name"] = draft.repoName
         }
+        return payload
+    }
 
+    public func createThread(draft: NewTaskDraft) async throws -> AgentThread {
         let data = try await send(
             method: "POST",
             path: "api/v1/threads",
-            body: payload
+            body: Self.createThreadPayload(from: draft)
         )
         let dto = try Self.makeDecoder().decode(ThreadDTO.self, from: data)
         return dto.toDomain()
@@ -582,7 +603,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     public func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread {
         let data = try await send(
             method: "PATCH",
-            path: "api/v1/threads/\(threadID)",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))",
             body: [
                 "model_id": modelID,
                 "model_label": modelLabel,
@@ -591,6 +612,83 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         )
         let dto = try Self.makeDecoder().decode(ThreadDTO.self, from: data)
         return dto.toDomain()
+    }
+
+    public func updateThreadServiceTier(threadID: String, serviceTier: String) async throws -> AgentThread {
+        let data = try await send(
+            method: "PATCH",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))",
+            body: [
+                "service_tier": serviceTier
+            ],
+            headers: Self.softControlHeaders
+        )
+        let dto = try Self.makeDecoder().decode(ThreadDTO.self, from: data)
+        return dto.toDomain()
+    }
+
+    public func fetchThreadPR(threadID: String) async throws -> PRDetails {
+        let data = try await send(
+            method: "GET",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))/pr",
+            body: nil
+        )
+        return try Self.makeDecoder().decode(PRDetails.self, from: data)
+    }
+
+    public func refreshThreadPR(threadID: String) async throws -> PRDetails {
+        let data = try await send(
+            method: "POST",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))/pr/refresh",
+            body: [:]
+        )
+        return try Self.makeDecoder().decode(PRDetails.self, from: data)
+    }
+
+    public func fetchPRRunLogs(threadID: String, runID: String) async throws -> String {
+        let data = try await send(
+            method: "GET",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))/pr/runs/\(Self.encodePathSegment(runID))/logs",
+            body: nil
+        )
+        let dto = try Self.makeDecoder().decode(PRRunLogsDTO.self, from: data)
+        return dto.logs ?? ""
+    }
+
+    public func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult {
+        let data = try await send(
+            method: "POST",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))/pr/runs/\(Self.encodePathSegment(runID))/rerun",
+            body: [:]
+        )
+        return try Self.makeDecoder().decode(PRRunRerunResult.self, from: data)
+    }
+
+    public func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult {
+        let data = try await send(
+            method: "POST",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))/git/commit",
+            body: ["message": message],
+            headers: Self.softControlHeaders
+        )
+        return try Self.makeDecoder().decode(GitCommitResult.self, from: data)
+    }
+
+    public func createThreadPR(threadID: String, title: String, body: String) async throws -> CreatePRResult {
+        let data = try await send(
+            method: "POST",
+            path: "api/v1/threads/\(Self.encodePathSegment(threadID))/git/pr",
+            body: ["title": title, "body": body],
+            headers: Self.softControlHeaders
+        )
+        return try Self.makeDecoder().decode(CreatePRResult.self, from: data)
+    }
+
+    static let softControlHeaders = ["X-Cove-Control-Mode": "soft"]
+
+    static func encodePathSegment(_ raw: String) -> String {
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
     }
 
     public func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws {
@@ -689,7 +787,8 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         method: String,
         path: String,
         queryItems: [URLQueryItem] = [],
-        body: [String: Any]?
+        body: [String: Any]?,
+        headers: [String: String] = [:]
     ) async throws -> Data {
         let targetURL: URL
         if queryItems.isEmpty {
@@ -703,6 +802,9 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         req.httpMethod = method
         req.timeoutInterval = 20
         req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        for (name, value) in headers {
+            req.setValue(value, forHTTPHeaderField: name)
+        }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -712,7 +814,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return data
     }
 
-    private static func validateHTTP(_ resp: URLResponse, data: Data) throws {
+    static func validateHTTP(_ resp: URLResponse, data: Data) throws {
         guard let http = resp as? HTTPURLResponse else { return }
         if http.statusCode == 401 {
             throw CoveRemoteError.unauthorized
@@ -724,6 +826,10 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
                 ?? "unknown error"
             if http.statusCode == 403, let scope = error?.required_scope, !scope.isEmpty {
                 throw CoveRemoteError.forbiddenScope(scope, msg)
+            }
+            if http.statusCode == 409, error?.code == "control_conflict" {
+                let controller = error?.controller?.device_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                throw CoveRemoteError.controlConflict(controller, msg)
             }
             if http.statusCode == 409, let count = error?.ignored_paths, count > 0 {
                 throw CoveRemoteError.worktreeIgnored(count, msg)
@@ -823,10 +929,20 @@ enum RelativeTimeFormatter {
 
 // MARK: - Wire DTOs aligned 1:1 with `internal/core/types.go`
 
+private struct ControllerDTO: Decodable {
+    let device_name: String?
+}
+
 private struct ErrorDTO: Decodable {
     let error: String
+    let code: String?
     let ignored_paths: Int?
     let required_scope: String?
+    let controller: ControllerDTO?
+}
+
+private struct PRRunLogsDTO: Decodable {
+    let logs: String?
 }
 
 private struct HostInfoDTO: Decodable {
@@ -1105,6 +1221,11 @@ private struct ThreadDTO: Decodable {
     let model: String
     let model_id: String?
     let effort: String?
+    let service_tier: String?
+    let current_tier: String?
+    let service_tiers: [ServiceTierOption]?
+    let available_commands: [SlashCommand]?
+    let review_notes: [ReviewNote]?
     let permission_mode: String?
     let permissions: [PermissionOptionDTO]?
     let status: String
@@ -1150,7 +1271,12 @@ private struct ThreadDTO: Decodable {
             diffs: (diffs ?? []).map { $0.toDomain() },
             queuedMessages: queued_messages?.map { $0.toDomain() },
             canManageQueue: can_manage_queue,
-            unread: unread
+            unread: unread,
+            serviceTier: service_tier ?? "",
+            currentTier: current_tier ?? "",
+            serviceTiers: service_tiers,
+            availableCommands: available_commands,
+            reviewNotes: review_notes ?? []
         )
     }
 }

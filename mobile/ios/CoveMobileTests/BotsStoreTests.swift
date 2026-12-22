@@ -698,4 +698,214 @@ struct BotsStoreTests {
             #expect(auth.promptCount == before, "expected biometric skip for \(label)")
         }
     }
+
+    private static func readRequestBody(_ request: URLRequest) -> [String: Any]? {
+        let data: Data?
+        if let body = request.httpBody {
+            data = body
+        } else if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buf = Data()
+            let chunkSize = 4096
+            let temp = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+            defer { temp.deallocate() }
+            while stream.hasBytesAvailable {
+                let read = stream.read(temp, maxLength: chunkSize)
+                if read <= 0 { break }
+                buf.append(temp, count: read)
+            }
+            data = buf
+        } else {
+            data = nil
+        }
+        guard let data, !data.isEmpty else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    @Test func liveClientUpdateBotAutomationSendsFullPatchPayloadAndDecodesFields() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockBotsURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let creds = PairedHostCredentials(baseURL: "http://127.0.0.1:8420", token: "tok", deviceID: "dev1", hostName: "Synth")
+        let client = try LiveCoveServeClient(credentials: creds, session: session)
+
+        var capturedBodies: [[String: Any]] = []
+        var capturedMethods: [String] = []
+        var capturedPaths: [String] = []
+
+        MockBotsURLProtocol.handler = { req in
+            capturedMethods.append(req.httpMethod ?? "")
+            capturedPaths.append(req.url?.path ?? "")
+            if let body = Self.readRequestBody(req) {
+                capturedBodies.append(body)
+            }
+            let json = """
+            {
+              "id": "a1",
+              "trigger": "Event",
+              "title": "CI Watch",
+              "prompt": "Report failures",
+              "schedule": "github.ci_failed",
+              "cron": "",
+              "once": false,
+              "run_at": "0001-01-01T00:00:00Z",
+              "event_source": "github.ci_failed",
+              "event_filter": "wenjlong/cove",
+              "precheck": "gh run list",
+              "silent_when_ok": false,
+              "enabled": true
+            }
+            """
+            return (200, Data(json.utf8))
+        }
+
+        let updated = try await client.updateBotAutomation(
+            botID: "b1",
+            autoID: "a1",
+            draft: BotAutomationDraft(
+                title: "CI Watch",
+                prompt: "Report failures",
+                trigger: "Event",
+                schedule: "github.ci_failed",
+                cronExpr: "",
+                once: false,
+                runAt: "",
+                eventSource: "github.ci_failed",
+                eventFilter: "wenjlong/cove",
+                precheck: "gh run list",
+                silentWhenOK: false
+            )
+        )
+
+        #expect(capturedMethods.first == "PATCH")
+        #expect(capturedPaths.first == "/api/v1/bots/b1/automations/a1")
+        let sent = try #require(capturedBodies.first)
+        #expect(sent["precheck"] as? String == "gh run list")
+        #expect(sent["silent_when_ok"] as? Bool == false)
+        #expect(sent["once"] as? Bool == false)
+        #expect(sent["run_at"] as? String == "0001-01-01T00:00:00Z")
+        #expect(sent["cron"] as? String == "")
+        #expect(sent["event_source"] as? String == "github.ci_failed")
+        #expect(sent["event_filter"] as? String == "wenjlong/cove")
+
+        #expect(updated.id == "a1")
+        #expect(updated.eventSource == "github.ci_failed")
+        #expect(updated.eventFilter == "wenjlong/cove")
+        #expect(updated.precheck == "gh run list")
+        #expect(updated.silentWhenOK == false)
+        #expect(updated.once == false)
+        #expect(updated.runAt == "")
+    }
+
+    @Test func liveClientGoalAnswerAndConnectorMultiInstanceWireContracts() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockBotsURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let creds = PairedHostCredentials(baseURL: "http://127.0.0.1:8420", token: "tok", deviceID: "dev1", hostName: "Synth")
+        let client = try LiveCoveServeClient(credentials: creds, session: session)
+
+        var capturedRequests: [(method: String, path: String, query: String, body: [String: Any]?)] = []
+
+        MockBotsURLProtocol.handler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+            let query = req.url?.query ?? ""
+            capturedRequests.append((method, path, query, Self.readRequestBody(req)))
+
+            if method == "GET" && path == "/api/v1/bots/snapshot" {
+                let json = """
+                {
+                  "connector_status": {
+                    "b1:mcp:mcp_2": "auth expired",
+                    "b1:mcp": "legacy status",
+                    "b1:telegram": "connected"
+                  },
+                  "bots": [{
+                    "id": "b1", "name": "Whale", "slug": "whale", "provider": "claude",
+                    "connectors": [
+                      {"id": "mcp_2", "kind": "mcp", "enabled": true, "target": "https://mcp.example/sse", "settings": {"name": "Custom Docs"}},
+                      {"kind": "telegram", "enabled": true, "target": "@bot"}
+                    ]
+                  }],
+                  "goals": {
+                    "b1": {
+                      "mode": "suggest",
+                      "limit": 6,
+                      "goals": [{"id": "g1", "objective": "Release v1", "status": "active", "ask": "Which branch?", "answer": "main"}]
+                    }
+                  },
+                  "groups": []
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            return (200, Data("{\"ok\":true}".utf8))
+        }
+
+        let snap = try await client.fetchBotsSnapshot()
+        #expect(snap.goals["b1"]?.goals.first?.ask == "Which branch?")
+        #expect(snap.goals["b1"]?.goals.first?.answer == "main")
+        #expect(snap.bots[0].connectors.count == 2)
+        #expect(snap.bots[0].connectors[0].connectorID == "mcp_2")
+        #expect(snap.bots[0].connectors[0].id == "mcp_2")
+        #expect(snap.bots[0].connectors[1].connectorID == "")
+
+        try await client.changeBotGoal(
+            botID: "b1",
+            change: BotGoalChange(action: "answer", id: "g1", text: "Use main branch")
+        )
+        let conn = BotConnector(
+            kind: "mcp",
+            enabled: true,
+            target: "https://mcp.example/sse",
+            workspace: "team-1",
+            settings: ["name": "Docs"],
+            connectorID: "mcp_2"
+        )
+        try await client.configureBotConnector(botID: "b1", connector: conn, secret: "tok-123")
+        try await client.removeBotConnector(botID: "b1", kind: "mcp", connectorID: "mcp_2")
+        try await client.removeBotConnector(botID: "b1", kind: "telegram")
+
+        let goalReq = try #require(capturedRequests.first(where: { $0.path == "/api/v1/bots/b1/goals" }))
+        #expect(goalReq.method == "POST")
+        #expect(goalReq.body?["action"] as? String == "answer")
+        #expect(goalReq.body?["id"] as? String == "g1")
+        #expect(goalReq.body?["text"] as? String == "Use main branch")
+
+        let cfgReq = try #require(capturedRequests.first(where: { $0.method == "POST" && $0.path == "/api/v1/bots/b1/connectors" }))
+        let cfgDict = try #require(cfgReq.body?["config"] as? [String: Any])
+        #expect(cfgDict["id"] as? String == "mcp_2")
+        #expect(cfgDict["kind"] as? String == "mcp")
+        #expect(cfgDict["workspace"] as? String == "team-1")
+        #expect((cfgDict["settings"] as? [String: String])?["name"] == "Docs")
+        #expect(cfgReq.body?["secret"] as? String == "tok-123")
+
+        let delScoped = try #require(capturedRequests.first(where: { $0.method == "DELETE" && $0.path == "/api/v1/bots/b1/connectors/mcp" }))
+        #expect(delScoped.query == "id=mcp_2")
+
+        let delLegacy = try #require(capturedRequests.first(where: { $0.method == "DELETE" && $0.path == "/api/v1/bots/b1/connectors/telegram" }))
+        #expect(delLegacy.query.isEmpty)
+    }
+
+    @MainActor
+    @Test func connectorStatusLookupPrefersInstanceIDAndFallsBackToKind() {
+        let suite = UserDefaults(suiteName: "bots.connstatus.\(UUID().uuidString)")!
+        let store = CoveStore(client: SyntheticBotsBackend(), defaults: suite)
+        store.botConnectorStatus = [
+            "b1:mcp_2": "auth expired",
+            "b1:tg-main": "connected",
+            "b1:telegram": "retrying",
+            "b1:mcp": "legacy status",
+            "b1:slack": "   "
+        ]
+
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "mcp", connectorID: "mcp_2") == "auth expired")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "mcp", connectorID: "mcp_missing") == "legacy status")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "mcp") == "legacy status")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "telegram", connectorID: "tg-main") == "connected")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "telegram") == "retrying")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "slack") == nil)
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "github") == nil)
+    }
 }

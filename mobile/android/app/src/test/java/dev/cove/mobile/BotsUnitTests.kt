@@ -521,6 +521,14 @@ class BotsUnitTests {
             override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
                 throw CoveRemoteException.Unauthorized()
             }
+            override suspend fun sendBotChatMessageWithAttachments(
+                botId: String,
+                chatId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
+                throw CoveRemoteException.Unauthorized()
+            }
         }
         val store = CoveStore(
             client = failingClient,
@@ -547,10 +555,33 @@ class BotsUnitTests {
             override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
                 throw CoveRemoteException.HttpError(500, "chat failed")
             }
+            override suspend fun sendBotChatMessageWithAttachments(
+                botId: String,
+                chatId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
+                throw CoveRemoteException.HttpError(500, "chat failed")
+            }
             override suspend fun sendBotGroupMessage(groupId: String, text: String) {
                 throw CoveRemoteException.HttpError(500, "group failed")
             }
+            override suspend fun sendBotGroupMessageWithAttachments(
+                groupId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
+                throw CoveRemoteException.HttpError(500, "group failed")
+            }
             override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {
+                throw CoveRemoteException.HttpError(500, "worker failed")
+            }
+            override suspend fun sendBotWorkerMessageWithAttachments(
+                botId: String,
+                workerId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
                 throw CoveRemoteException.HttpError(500, "worker failed")
             }
         }
@@ -618,5 +649,231 @@ class BotsUnitTests {
         assertEquals(4, bio.calls)
         assertEquals(originalItem, store.state.value.bot("bot-1")!!.items.first())
         assertNotNull(store.state.value.toast)
+    }
+
+    @Test
+    fun updateBotAutomationSendsFullOverwritePayload() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+
+            // 1. Clearing fields must explicitly send all overwritten keys so host PATCH clears them
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"id":"a1","trigger":"Schedule","title":"Morning","prompt":"Run","schedule":"0 9 * * *","cron":"","precheck":"","silent_when_ok":false,"once":false,"event_source":"","event_filter":"","enabled":true}"""
+                )
+            )
+            val cleared = client.updateBotAutomation(
+                "b1",
+                "a1",
+                BotAutomationDraft(
+                    title = "Morning",
+                    prompt = "Run",
+                    trigger = "Schedule",
+                    schedule = "0 9 * * *",
+                    cronExpr = "",
+                    precheck = "",
+                    silentWhenOK = false,
+                    once = false,
+                    runAt = "",
+                    eventSource = "",
+                    eventFilter = ""
+                )
+            )
+            assertEquals("a1", cleared.id)
+            assertFalse(cleared.once)
+            assertFalse(cleared.silentWhenOK)
+
+            val req1 = server.takeRequest()
+            assertEquals("PATCH", req1.method)
+            assertEquals("/api/v1/bots/b1/automations/a1", req1.path)
+            val body1 = req1.body.readUtf8()
+            assertTrue(body1.contains("\"precheck\":\"\""))
+            assertTrue(body1.contains("\"silent_when_ok\":false"))
+            assertTrue(body1.contains("\"once\":false"))
+            assertTrue(body1.contains("\"run_at\":null"))
+            assertTrue(body1.contains("\"cron\":\"\""))
+            assertTrue(body1.contains("\"event_source\":\"\""))
+            assertTrue(body1.contains("\"event_filter\":\"\""))
+
+            // 2. Populated event/once fields are encoded and decoded back into BotAutomation
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"id":"a2","trigger":"Once","title":"Release","prompt":"Ship","schedule":"","once":true,"run_at":"2026-12-25T09:00:00Z","event_source":"github.ci_failed","event_filter":"org/repo","precheck":"git status","silent_when_ok":true,"enabled":true}"""
+                )
+            )
+            val updated = client.updateBotAutomation(
+                "b1",
+                "a2",
+                BotAutomationDraft(
+                    title = "Release",
+                    prompt = "Ship",
+                    trigger = "Once",
+                    schedule = "",
+                    cronExpr = "",
+                    precheck = "git status",
+                    silentWhenOK = true,
+                    once = true,
+                    runAt = "2026-12-25T09:00:00Z",
+                    eventSource = "github.ci_failed",
+                    eventFilter = "org/repo"
+                )
+            )
+            assertTrue(updated.once)
+            assertEquals("2026-12-25T09:00:00Z", updated.runAt)
+            assertEquals("github.ci_failed", updated.eventSource)
+            assertEquals("org/repo", updated.eventFilter)
+            assertEquals("git status", updated.precheck)
+            assertTrue(updated.silentWhenOK)
+
+            val req2 = server.takeRequest()
+            val body2 = req2.body.readUtf8()
+            assertTrue(body2.contains("\"once\":true"))
+            assertTrue(body2.contains("\"run_at\":\"2026-12-25T09:00:00Z\""))
+            assertTrue(body2.contains("\"event_source\":\"github.ci_failed\""))
+            assertTrue(body2.contains("\"event_filter\":\"org/repo\""))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun goalAnswerRequestSendsActionAnswerAndText() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "bots": [{"id": "b1", "name": "Alpha", "slug": "alpha"}],
+                      "goals": {
+                        "b1": {
+                          "mode": "suggest",
+                          "limit": 6,
+                          "goals": [{
+                            "id": "g1",
+                            "objective": "Ship release",
+                            "status": "active",
+                            "ask": "Should I deploy v2?",
+                            "answer": "Wait for green CI"
+                          }]
+                        }
+                      },
+                      "groups": []
+                    }
+                    """.trimIndent()
+                )
+            )
+            val snap = client.fetchBotsSnapshot()
+            val goal = snap.goals["b1"]!!.goals.first()
+            assertEquals("Should I deploy v2?", goal.ask)
+            assertEquals("Wait for green CI", goal.answer)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{}"""))
+            client.changeBotGoal("b1", BotGoalChange(action = "answer", id = "g1", text = "Proceed with v2"))
+            val req = server.takeRequest()
+            assertEquals("POST", req.method)
+            assertEquals("/api/v1/bots/b1/goals", req.path)
+            val body = req.body.readUtf8()
+            assertTrue(body.contains("\"action\":\"answer\""))
+            assertTrue(body.contains("\"id\":\"g1\""))
+            assertTrue(body.contains("\"text\":\"Proceed with v2\""))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun connectorStatusLookupPrefersInstanceIdWithFallback() {
+        val state = CoveUiState(
+            botConnectorStatus = mapOf(
+                "b1:mcp_2" to "error: timeout",
+                "b1:tg-main" to "connected",
+                "b1:telegram" to "retrying",
+                "b1:mcp" to "connected",
+                "b1:discord" to "   "
+            )
+        )
+        assertEquals("error: timeout", state.connectorStatusMessage("b1", "mcp", "mcp_2"))
+        assertEquals("connected", state.connectorStatusMessage("b1", "mcp", "mcp-3"))
+        assertEquals("connected", state.connectorStatusMessage("b1", "mcp"))
+        assertEquals("connected", state.connectorStatusMessage("b1", "telegram", "tg-main"))
+        assertEquals("retrying", state.connectorStatusMessage("b1", "telegram", ""))
+        assertNull(state.connectorStatusMessage("b1", "discord", ""))
+        assertNull(state.connectorStatusMessage("b1", "slack", ""))
+    }
+
+    @Test
+    fun goalAwaitsAnswerOnlyWhileOpenAndUnanswered() {
+        val open = BotGoal(id = "g1", objective = "Ship release", status = "active", ask = "Deploy?")
+        assertTrue(open.awaitsAnswer)
+        assertTrue(open.copy(status = "paused").awaitsAnswer)
+        assertFalse(open.copy(answer = "Yes").awaitsAnswer)
+        assertFalse(open.copy(status = "stopped").awaitsAnswer)
+        assertFalse(open.copy(status = "done").awaitsAnswer)
+        assertFalse(open.copy(ask = "").awaitsAnswer)
+        assertTrue(open.copy(status = "stopped").isClosed)
+        assertFalse(open.isClosed)
+    }
+
+    @Test
+    fun configureAndRemoveConnectorIncludeInstanceId() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "bots": [{
+                        "id": "b1", "name": "Alpha", "slug": "alpha",
+                        "connectors": [{"id": "mcp-2", "kind": "mcp", "enabled": true, "target": "https://example.test", "settings": {"name": "Linear MCP"}}]
+                      }],
+                      "groups": []
+                    }
+                    """.trimIndent()
+                )
+            )
+            val snap = client.fetchBotsSnapshot()
+            val conn = snap.bots.first().connectors.first()
+            assertEquals("mcp-2", conn.instanceId)
+            assertEquals("mcp-2", conn.id)
+            assertEquals("Linear MCP", conn.displayName)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{}"""))
+            client.configureBotConnector("b1", conn, secret = "s3cr3t")
+            val cfgReq = server.takeRequest()
+            assertEquals("POST", cfgReq.method)
+            assertEquals("/api/v1/bots/b1/connectors", cfgReq.path)
+            val cfgBody = cfgReq.body.readUtf8()
+            assertTrue(cfgBody.contains("\"id\":\"mcp-2\""))
+            assertTrue(cfgBody.contains("\"secret\":\"s3cr3t\""))
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"removed":"mcp","id":"mcp-2"}"""))
+            client.removeBotConnector("b1", "mcp", "mcp-2")
+            val delReq = server.takeRequest()
+            assertEquals("DELETE", delReq.method)
+            assertEquals("/api/v1/bots/b1/connectors/mcp?id=mcp-2", delReq.path)
+        } finally {
+            server.shutdown()
+        }
     }
 }

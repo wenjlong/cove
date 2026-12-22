@@ -53,6 +53,7 @@ fun HostSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingRevoke by remember { mutableStateOf<PairedDeviceInfo?>(null) }
+    var confirmDisconnect by remember { mutableStateOf(false) }
     var langMenuOpen by remember { mutableStateOf(false) }
     var pendingTestNotification by remember { mutableStateOf(false) }
 
@@ -112,7 +113,7 @@ fun HostSettingsScreen(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 112.dp)
         ) {
-            HostHeroCard(store = store, state = state)
+            HostHeroCard(store = store, state = state, onRequestDisconnect = { confirmDisconnect = true })
 
             SettingsSectionTitle(l10n.t("host.secPush"))
             SettingsGroupCard {
@@ -339,6 +340,37 @@ fun HostSettingsScreen(
         }
     }
 
+    if (confirmDisconnect) {
+        AlertDialog(
+            onDismissRequest = { confirmDisconnect = false },
+            containerColor = pal.surface,
+            titleContentColor = pal.text,
+            textContentColor = pal.textSecondary,
+            title = {
+                Text(
+                    l10n.tf("host.disconnectConfirmTitle", mapOf("name" to (state.host?.name ?: "Host"))),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pal.text
+                )
+            },
+            text = { Text(l10n.t("host.disconnectConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDisconnect = false
+                    store.disconnectHost()
+                }) {
+                    Text(l10n.t("host.disconnect"), color = pal.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisconnect = false }) {
+                    Text(l10n.t("common.cancel"), color = pal.textSecondary)
+                }
+            }
+        )
+    }
+
     pendingRevoke?.let { dev ->
         AlertDialog(
             onDismissRequest = { pendingRevoke = null },
@@ -370,7 +402,7 @@ fun HostSettingsScreen(
 }
 
 @Composable
-private fun HostHeroCard(store: CoveStore, state: CoveUiState) {
+private fun HostHeroCard(store: CoveStore, state: CoveUiState, onRequestDisconnect: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val scope = rememberCoroutineScope()
@@ -551,7 +583,7 @@ private fun HostHeroCard(store: CoveStore, state: CoveUiState) {
                     }
                 }
                 CoveSecondaryButton(l10n.t("host.disconnect"), modifier = Modifier.weight(1f)) {
-                    store.disconnectHost()
+                    onRequestDisconnect()
                 }
             }
         }

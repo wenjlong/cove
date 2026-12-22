@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cove.mobile.store.*
 import dev.cove.mobile.ui.components.BotMascotAvatar
+import dev.cove.mobile.ui.components.CoveConnectionBanner
 import dev.cove.mobile.ui.components.CoveMarkdownView
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
@@ -127,6 +128,10 @@ fun BotGroupDetailScreen(
             }
         }
         HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+
+        CoveConnectionBanner(state = state.connectionState) {
+            scope.launch { store.reconnectNow() }
+        }
 
         // Member @mention quick strip
         Row(

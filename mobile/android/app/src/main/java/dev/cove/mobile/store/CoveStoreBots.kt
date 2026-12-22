@@ -525,6 +525,26 @@ suspend fun CoveStore.addBotAutomation(botId: String, draft: BotAutomationDraft)
     }
 }
 
+suspend fun CoveStore.updateBotAutomation(botId: String, autoId: String, draft: BotAutomationDraft) {
+    val activeClient = client ?: return
+    val cleanTitle = draft.title.trim()
+    if (cleanTitle.isEmpty()) return
+    try {
+        val updated = activeClient.updateBotAutomation(botId, autoId, draft.copy(title = cleanTitle))
+        _state.update { cur ->
+            cur.copy(bots = cur.bots.map { b ->
+                if (b.id != botId) b else b.copy(automations = b.automations.map { au ->
+                    if (au.id == autoId) updated else au
+                })
+            })
+        }
+        showToast(l10n.t("bots.toastAutoUpdated"), cleanTitle)
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), formatRemoteError(e, l10n))
+    }
+}
+
 suspend fun CoveStore.deleteBotAutomation(botId: String, autoId: String) {
     val activeClient = client ?: return
     try {
@@ -640,6 +660,17 @@ suspend fun CoveStore.undoBotMemoryTidy(botId: String) {
     }
 }
 
+suspend fun CoveStore.configureBotConnector(botId: String, connector: BotConnector, secret: String = "") {
+    val activeClient = client ?: return
+    try {
+        activeClient.configureBotConnector(botId, connector, secret)
+        showToast(l10n.t("bots.toastConnectorSaved"), connector.displayName)
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), formatRemoteError(e, l10n))
+    }
+}
+
 suspend fun CoveStore.toggleBotConnector(botId: String, connector: BotConnector) {
     val activeClient = client ?: return
     try {
@@ -650,10 +681,10 @@ suspend fun CoveStore.toggleBotConnector(botId: String, connector: BotConnector)
     }
 }
 
-suspend fun CoveStore.removeBotConnector(botId: String, kind: String) {
+suspend fun CoveStore.removeBotConnector(botId: String, kind: String, id: String = "") {
     val activeClient = client ?: return
     try {
-        activeClient.removeBotConnector(botId, kind)
+        activeClient.removeBotConnector(botId, kind, id)
         showToast(l10n.t("bots.toastConnectorRemoved"), kind)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {

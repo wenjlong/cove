@@ -82,7 +82,26 @@ interface CoveBackendClient {
         cronExpr = draft.cronExpr,
         precheck = draft.precheck,
         silentWhenOK = draft.silentWhenOK,
-        enabled = true
+        enabled = true,
+        once = draft.once,
+        runAt = draft.runAt,
+        eventSource = draft.eventSource,
+        eventFilter = draft.eventFilter
+    )
+    suspend fun updateBotAutomation(botId: String, autoId: String, draft: BotAutomationDraft): BotAutomation = BotAutomation(
+        id = autoId,
+        trigger = draft.trigger,
+        title = draft.title,
+        prompt = draft.prompt,
+        schedule = draft.schedule,
+        cronExpr = draft.cronExpr,
+        precheck = draft.precheck,
+        silentWhenOK = draft.silentWhenOK,
+        enabled = true,
+        once = draft.once,
+        runAt = draft.runAt,
+        eventSource = draft.eventSource,
+        eventFilter = draft.eventFilter
     )
     suspend fun deleteBotAutomation(botId: String, autoId: String) {}
     suspend fun toggleBotAutomation(botId: String, autoId: String): Boolean = true
@@ -93,7 +112,7 @@ interface CoveBackendClient {
     suspend fun tidyBotMemory(botId: String) {}
     suspend fun undoBotMemoryTidy(botId: String) {}
     suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String = "") {}
-    suspend fun removeBotConnector(botId: String, kind: String) {}
+    suspend fun removeBotConnector(botId: String, kind: String, id: String = "") {}
     suspend fun allowBlockedBotSender(botId: String, messageId: String) {}
     suspend fun addBotAllowedUser(botId: String, user: BotAllowedUser) {}
     suspend fun keepOnlyBotOwner(botId: String) {}

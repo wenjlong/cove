@@ -99,6 +99,10 @@ fun BotsHomeScreen(
             HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
         }
 
+        CoveConnectionBanner(state = state.connectionState) {
+            scope.launch { store.reconnectNow() }
+        }
+
         PullToRefreshBox(
             isRefreshing = state.isBotsSyncing,
             onRefresh = { scope.launch { store.refreshBotsSnapshot(silent = true) } },

@@ -90,7 +90,11 @@ data class BotAutomation(
     val precheck: String = "",
     val silentWhenOK: Boolean = false,
     val enabled: Boolean,
-    val lastRun: String = ""
+    val lastRun: String = "",
+    val once: Boolean = false,
+    val runAt: String = "",
+    val eventSource: String = "",
+    val eventFilter: String = ""
 )
 
 data class BotAutomationDraft(
@@ -100,7 +104,11 @@ data class BotAutomationDraft(
     val schedule: String = "",
     val cronExpr: String = "",
     val precheck: String = "",
-    val silentWhenOK: Boolean = false
+    val silentWhenOK: Boolean = false,
+    val once: Boolean = false,
+    val runAt: String = "",
+    val eventSource: String = "",
+    val eventFilter: String = ""
 )
 
 data class BotActivityEntry(
@@ -118,9 +126,20 @@ data class BotConnector(
     val workspace: String = "",
     val hookId: String = "",
     val secretRef: String = "",
-    val settings: Map<String, String> = emptyMap()
+    val settings: Map<String, String> = emptyMap(),
+    val instanceId: String = ""
 ) {
-    val id: String get() = "$kind-$hookId-$target"
+    val id: String get() = instanceId.ifEmpty { "$kind-$hookId-$target" }
+
+    companion object {
+        val knownKinds = listOf(
+            "feishu", "telegram", "slack", "discord", "webhook",
+            "github", "gitlab", "linear", "atlassian", "notion", "clickup",
+            "sentry", "datadog", "posthog",
+            "vercel", "cloudflare", "supabase", "neon", "netlify", "context7",
+            "google", "intercom", "zendesk", "composio", "mcp"
+        )
+    }
 
     val displayName: String
         get() = when (kind.lowercase()) {

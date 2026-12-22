@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -242,12 +243,39 @@ internal suspend fun LiveCoveServeClient.addBotAutomationImpl(botId: String, dra
             put("schedule", draft.schedule)
             put("enabled", true)
             put("silent_when_ok", draft.silentWhenOK)
+            put("once", draft.once)
+            if (draft.runAt.isNotEmpty()) put("run_at", draft.runAt)
             if (draft.cronExpr.isNotEmpty()) put("cron", draft.cronExpr)
             if (draft.precheck.isNotEmpty()) put("precheck", draft.precheck)
+            if (draft.eventSource.isNotEmpty()) put("event_source", draft.eventSource)
+            if (draft.eventFilter.isNotEmpty()) put("event_filter", draft.eventFilter)
         }
         val body = send("POST", listOf("api", "v1", "bots", botId, "automations"), emptyMap(), payload)
         LiveCoveServeClient.json.decodeFromString(BotAutomationDTO.serializer(), body).toDomain()
     }
+
+internal suspend fun LiveCoveServeClient.updateBotAutomationImpl(
+    botId: String,
+    autoId: String,
+    draft: BotAutomationDraft
+): BotAutomation = withContext(Dispatchers.IO) {
+    val payload = buildJsonObject {
+        if (draft.title.isNotEmpty()) put("title", draft.title)
+        if (draft.prompt.isNotEmpty()) put("prompt", draft.prompt)
+        if (draft.trigger.isNotEmpty()) put("trigger", draft.trigger)
+        if (draft.schedule.isNotEmpty()) put("schedule", draft.schedule)
+        // Host PATCH unconditionally overwrites these fields, so always send them explicitly.
+        put("precheck", draft.precheck)
+        put("silent_when_ok", draft.silentWhenOK)
+        put("once", draft.once)
+        if (draft.runAt.isNotEmpty()) put("run_at", draft.runAt) else put("run_at", JsonNull)
+        put("cron", draft.cronExpr)
+        put("event_source", draft.eventSource)
+        put("event_filter", draft.eventFilter)
+    }
+    val body = send("PATCH", listOf("api", "v1", "bots", botId, "automations", autoId), emptyMap(), payload)
+    LiveCoveServeClient.json.decodeFromString(BotAutomationDTO.serializer(), body).toDomain()
+}
 
 internal suspend fun LiveCoveServeClient.deleteBotAutomationImpl(botId: String, autoId: String) {
     withContext(Dispatchers.IO) {
@@ -304,6 +332,7 @@ internal suspend fun LiveCoveServeClient.configureBotConnectorImpl(
 ) {
     withContext(Dispatchers.IO) {
         val cfg = buildJsonObject {
+            if (connector.instanceId.isNotEmpty()) put("id", connector.instanceId)
             put("kind", connector.kind)
             put("enabled", connector.enabled)
             if (connector.target.isNotEmpty()) put("target", connector.target)
@@ -324,9 +353,10 @@ internal suspend fun LiveCoveServeClient.configureBotConnectorImpl(
     }
 }
 
-internal suspend fun LiveCoveServeClient.removeBotConnectorImpl(botId: String, kind: String) {
+internal suspend fun LiveCoveServeClient.removeBotConnectorImpl(botId: String, kind: String, id: String = "") {
     withContext(Dispatchers.IO) {
-        send("DELETE", listOf("api", "v1", "bots", botId, "connectors", kind), emptyMap(), null)
+        val query = if (id.isNotEmpty()) mapOf("id" to id) else emptyMap()
+        send("DELETE", listOf("api", "v1", "bots", botId, "connectors", kind), query, null)
     }
 }
 
@@ -470,6 +500,10 @@ private data class BotAutomationDTO(
     val prompt: String = "",
     val schedule: String = "",
     val cron: String = "",
+    val once: Boolean = false,
+    @SerialName("run_at") val runAt: String = "",
+    @SerialName("event_source") val eventSource: String = "",
+    @SerialName("event_filter") val eventFilter: String = "",
     val precheck: String = "",
     @SerialName("silent_when_ok") val silentWhenOK: Boolean = false,
     val enabled: Boolean = false,
@@ -485,7 +519,11 @@ private data class BotAutomationDTO(
         precheck = precheck,
         silentWhenOK = silentWhenOK,
         enabled = enabled,
-        lastRun = lastRun
+        lastRun = lastRun,
+        once = once,
+        runAt = runAt,
+        eventSource = eventSource,
+        eventFilter = eventFilter
     )
 }
 
@@ -502,6 +540,7 @@ private data class BotActivityEntryDTO(
 
 @Serializable
 private data class BotConnectorDTO(
+    val id: String = "",
     val kind: String = "",
     val enabled: Boolean = false,
     val target: String = "",
@@ -510,7 +549,7 @@ private data class BotConnectorDTO(
     @SerialName("secret_ref") val secretRef: String = "",
     val settings: Map<String, String>? = null
 ) {
-    fun toDomain() = BotConnector(kind, enabled, target, workspace, hookId, secretRef, settings.orEmpty())
+    fun toDomain() = BotConnector(kind, enabled, target, workspace, hookId, secretRef, settings.orEmpty(), id)
 }
 
 @Serializable

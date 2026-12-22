@@ -39,6 +39,9 @@ public struct ThreadDetailView: View {
     @State private var shareFileItem: PreviewedFileItem?
     @State private var downloadingFileIDs: Set<String> = []
     @State private var fileErrorMessage: String?
+    @State private var showPRSheet = false
+    @State private var showCreatePRSheet = false
+    @State private var pendingCreatePR = false
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, threadID: String) {
@@ -84,6 +87,31 @@ public struct ThreadDetailView: View {
         .sheet(item: $shareFileItem) { item in
             CoveActivityShareSheet(url: item.url)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showPRSheet, onDismiss: {
+            if pendingCreatePR {
+                pendingCreatePR = false
+                showCreatePRSheet = true
+            }
+        }) {
+            ThreadPRSheet(
+                store: store,
+                threadID: threadID,
+                onRequestCreatePR: {
+                    pendingCreatePR = true
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $showCreatePRSheet) {
+            if let thread {
+                CreatePRSheet(store: store, thread: thread)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(24)
+            }
         }
         .alert(
             l10n.t("file.download"),
@@ -158,7 +186,33 @@ public struct ThreadDetailView: View {
 
                 Spacer(minLength: 6)
 
-                CoveStatusPill(status: thread.status, prNumber: thread.prNumber)
+                if store.host?.supportsPR != false, thread.workspace != "quick" {
+                    if thread.prNumber != nil {
+                        Button {
+                            showPRSheet = true
+                        } label: {
+                            CoveStatusPill(status: thread.status, prNumber: thread.prNumber)
+                        }
+                        .buttonStyle(CovePressButtonStyle(pressedScale: 0.95))
+                        .accessibilityLabel(l10n.t("pr.title"))
+                    } else {
+                        Button {
+                            showPRSheet = true
+                        } label: {
+                            Image(systemName: "arrow.triangle.pull")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(pal.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.surfaceMuted))
+                        }
+                        .buttonStyle(CovePressButtonStyle(pressedScale: 0.92))
+                        .accessibilityLabel(l10n.t("pr.title"))
+
+                        CoveStatusPill(status: thread.status, prNumber: thread.prNumber)
+                    }
+                } else {
+                    CoveStatusPill(status: thread.status, prNumber: thread.prNumber)
+                }
             }
 
             CoveSegmented(
@@ -881,7 +935,15 @@ public struct ThreadDetailView: View {
         let choices = store.composerChoices(for: thread)
         let selected = store.composerPermission(for: thread)
         let active = selected == .host ? choices.first { $0.wireValue == thread.hostPermissionMode } ?? selected : selected
+        let matchedCommands = SlashCommand.matching(
+            for: store.composerText(for: thread.id),
+            in: thread.availableCommands ?? []
+        )
         return VStack(alignment: .leading, spacing: 7) {
+            if !matchedCommands.isEmpty {
+                slashCommandMenu(matchedCommands, threadID: thread.id)
+            }
+
             if let queued = thread.queuedMessages, !queued.isEmpty {
                 DisclosureGroup {
                     ScrollView {
@@ -973,41 +1035,48 @@ public struct ThreadDetailView: View {
                 .disabled(loadingAttachment || sendingAttachment)
                 .accessibilityLabel(l10n.t("detail.attach"))
 
-                // Model & effort picker synced with desktop Cove's model catalog
-                modelPickerMenu(thread: thread)
+                // Model & effort, optional speed/service tier, and permission controls
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        modelPickerMenu(thread: thread)
 
-                Menu {
-                    ForEach(choices) { mode in
-                        Button {
-                            store.selectComposerPermission(mode, for: thread)
-                        } label: {
-                            if selected == mode {
-                                Label(mode.localizedTitle(l10n), systemImage: "checkmark")
-                            } else {
-                                Text(mode.localizedTitle(l10n))
-                            }
+                        if let tiers = thread.serviceTiers, !tiers.isEmpty {
+                            serviceTierPickerMenu(thread: thread, tiers: tiers)
                         }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(active.localizedTitle(l10n))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 9.5, weight: .semibold))
-                    }
-                    .foregroundStyle(pal.textSecondary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(
-                        Capsule()
-                            .fill(pal.surface)
-                            .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
-                    )
-                }
-                .buttonStyle(.plain)
 
-                Spacer(minLength: 4)
+                        Menu {
+                            ForEach(choices) { mode in
+                                Button {
+                                    store.selectComposerPermission(mode, for: thread)
+                                } label: {
+                                    if selected == mode {
+                                        Label(mode.localizedTitle(l10n), systemImage: "checkmark")
+                                    } else {
+                                        Text(mode.localizedTitle(l10n))
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(active.localizedTitle(l10n))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            .foregroundStyle(pal.textSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(
+                                Capsule()
+                                    .fill(pal.surface)
+                                    .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 let queueDraft = store.isLiveMode && thread.status != .ready
                 let hasDraft = !store.composerText(for: thread.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1085,12 +1154,119 @@ public struct ThreadDetailView: View {
         )
     }
 
+    private func slashCommandMenu(_ commands: [SlashCommand], threadID: String) -> some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 0) {
+                ForEach(Array(commands.enumerated()), id: \.offset) { idx, cmd in
+                    Button {
+                        store.setComposerText(cmd.insertionText, for: threadID)
+                        composerFocused = true
+                    } label: {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("/\(cmd.cleanName)")
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(pal.text)
+                            if !cmd.inputHint.isEmpty {
+                                Text(cmd.inputHint)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(pal.textMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if !cmd.description.isEmpty {
+                                Text(cmd.description)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(pal.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 38)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if idx < commands.count - 1 {
+                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: 180)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(pal.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(pal.border, lineWidth: 1)
+                )
+        )
+    }
+
+    @ViewBuilder
+    private func serviceTierPickerMenu(thread: AgentThread, tiers: [ServiceTierOption]) -> some View {
+        let selectedTier = thread.serviceTier
+        let activeLabel = selectedTier.isEmpty
+            ? l10n.t("tier.default")
+            : (tiers.first(where: { $0.id == selectedTier })?.displayName ?? selectedTier)
+
+        Menu {
+            Button {
+                Task {
+                    await store.updateThreadServiceTier(threadID: thread.id, serviceTier: "")
+                }
+            } label: {
+                if selectedTier.isEmpty {
+                    Label(l10n.t("tier.default"), systemImage: "checkmark")
+                } else {
+                    Text(l10n.t("tier.default"))
+                }
+            }
+
+            Divider()
+
+            ForEach(Array(tiers.enumerated()), id: \.offset) { _, tier in
+                Button {
+                    Task {
+                        await store.updateThreadServiceTier(threadID: thread.id, serviceTier: tier.id)
+                    }
+                } label: {
+                    if selectedTier == tier.id {
+                        Label(tier.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(tier.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(activeLabel)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(pal.textSecondary)
+            .padding(.horizontal, 9.5)
+            .frame(height: 28)
+            .background(
+                Capsule()
+                    .fill(pal.surface)
+                    .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(l10n.t("tier.pickerTitle"))
+    }
+
     @ViewBuilder
     private func modelPickerMenu(thread: AgentThread) -> some View {
         let options = store.models(for: thread.provider)
         let activeTitle: String = {
             let base = thread.model.isEmpty ? thread.provider.displayName : thread.model
-            return thread.effort.isEmpty ? base : "\(base) · \(effortDisplayLabel(thread.effort))"
+            return thread.effort.isEmpty ? base : "\(base) · \(coveEffortDisplayLabel(thread.effort, l10n: l10n))"
         }()
 
         Menu {
@@ -1110,9 +1286,9 @@ public struct ThreadDetailView: View {
                                 }
                             } label: {
                                 if isSelected {
-                                    Label(effortDisplayLabel(level), systemImage: "checkmark")
+                                    Label(coveEffortDisplayLabel(level, l10n: l10n), systemImage: "checkmark")
                                 } else {
-                                    Text(effortDisplayLabel(level))
+                                    Text(coveEffortDisplayLabel(level, l10n: l10n))
                                 }
                             }
                         }
@@ -1162,18 +1338,6 @@ public struct ThreadDetailView: View {
             )
         }
         .buttonStyle(.plain)
-    }
-
-    private func effortDisplayLabel(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "low": "Low"
-        case "medium": "Medium"
-        case "high": "High"
-        case "xhigh", "extra_high", "extra-high": "Extra High"
-        case "max": "Max"
-        case "ultra": "Ultra"
-        default: raw
-        }
     }
 
     private func dismissComposerFocus() {

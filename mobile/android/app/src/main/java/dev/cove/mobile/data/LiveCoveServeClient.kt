@@ -46,6 +46,7 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
     class Unauthorized : CoveRemoteException("Device authorization expired")
     class ForbiddenScope(val requiredScope: String, message: String) : CoveRemoteException(message)
     class WorktreeIgnored(val count: Int, message: String) : CoveRemoteException(message)
+    class ControlConflict(val controllerName: String, message: String) : CoveRemoteException(message)
     class BotsUnsupported : CoveRemoteException("Remote host does not support Bots API")
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
 }
@@ -58,6 +59,9 @@ internal fun CoveRemoteException.localizedText(l10n: CoveL10n): String = when (t
     is CoveRemoteException.Unauthorized -> l10n.t("error.unauthorized")
     is CoveRemoteException.ForbiddenScope -> l10n.tf("error.forbiddenScope", mapOf("scope" to requiredScope))
     is CoveRemoteException.WorktreeIgnored -> message.orEmpty()
+    is CoveRemoteException.ControlConflict -> if (controllerName.isNotBlank()) {
+        l10n.tf("error.controlConflict", mapOf("device" to controllerName))
+    } else message.orEmpty()
     is CoveRemoteException.BotsUnsupported -> l10n.t("error.botsUnsupported")
     is CoveRemoteException.HttpError -> l10n.tf("error.httpError", mapOf("code" to "$code", "body" to body))
 }
@@ -270,6 +274,9 @@ class LiveCoveServeClient(
                 }
                 val ignored = error?.ignoredPaths ?: 0
                 if (code == 409 && ignored > 0) throw CoveRemoteException.WorktreeIgnored(ignored, errMsg)
+                if (code == 409 && error?.code == "control_conflict") {
+                    throw CoveRemoteException.ControlConflict(error.controller?.deviceName.orEmpty(), errMsg)
+                }
                 throw CoveRemoteException.HttpError(code, errMsg)
             }
         }
@@ -562,10 +569,13 @@ class LiveCoveServeClient(
             put("provider", draft.provider.apiId)
             put("prompt", draft.prompt)
             if (draft.permissionMode.wireValue.isNotEmpty()) put("permission_mode", draft.permissionMode.wireValue)
+            val chosenEffort = draft.effort.ifEmpty { draft.model?.effectiveDefaultEffort.orEmpty() }
             draft.model?.let { model ->
                 put("model_label", model.label)
                 put("model_id", model.id)
-                put("effort", model.defaultEffort)
+            }
+            if (chosenEffort.isNotEmpty() || draft.model != null) {
+                put("effort", chosenEffort)
             }
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
@@ -594,6 +604,52 @@ class LiveCoveServeClient(
         }
         val body = send("PATCH", listOf("api", "v1", "threads", threadID), emptyMap(), payload)
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
+    }
+
+    override suspend fun updateThreadServiceTier(threadID: String, serviceTier: String): AgentThread = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("service_tier", serviceTier)
+        }
+        val body = send("PATCH", listOf("api", "v1", "threads", threadID), emptyMap(), payload)
+        json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
+    }
+
+    override suspend fun fetchThreadPR(threadID: String): PRDetails = withContext(Dispatchers.IO) {
+        val body = send("GET", listOf("api", "v1", "threads", threadID, "pr"), emptyMap(), null)
+        json.decodeFromString(PRDetailsDTO.serializer(), body).toDomain()
+    }
+
+    override suspend fun refreshThreadPR(threadID: String): PRDetails = withContext(Dispatchers.IO) {
+        val body = send("POST", listOf("api", "v1", "threads", threadID, "pr", "refresh"), emptyMap(), buildJsonObject {})
+        json.decodeFromString(PRDetailsDTO.serializer(), body).toDomain()
+    }
+
+    override suspend fun fetchPRRunLogs(threadID: String, runID: String): String = withContext(Dispatchers.IO) {
+        val body = send("GET", listOf("api", "v1", "threads", threadID, "pr", "runs", runID, "logs"), emptyMap(), null)
+        json.decodeFromString(PRRunLogsDTO.serializer(), body).logs
+    }
+
+    override suspend fun rerunPRRun(threadID: String, runID: String): GitCommitResult = withContext(Dispatchers.IO) {
+        val body = send("POST", listOf("api", "v1", "threads", threadID, "pr", "runs", runID, "rerun"), emptyMap(), buildJsonObject {})
+        val dto = json.decodeFromString(GitActionResultDTO.serializer(), body)
+        GitCommitResult(ok = dto.ok, output = dto.output)
+    }
+
+    override suspend fun commitThreadChanges(threadID: String, message: String): GitCommitResult = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("message", message) }
+        val body = send("POST", listOf("api", "v1", "threads", threadID, "git", "commit"), emptyMap(), payload)
+        val dto = json.decodeFromString(GitActionResultDTO.serializer(), body)
+        GitCommitResult(ok = dto.ok, output = dto.output)
+    }
+
+    override suspend fun createThreadPR(threadID: String, title: String, body: String): GitPRResult = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("title", title)
+            put("body", body)
+        }
+        val resp = send("POST", listOf("api", "v1", "threads", threadID, "git", "pr"), emptyMap(), payload)
+        val dto = json.decodeFromString(GitPRResultDTO.serializer(), resp)
+        GitPRResult(number = dto.number, url = dto.url)
     }
 
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {
@@ -780,8 +836,15 @@ internal object RelativeTimeFormatter {
 // MARK: - Wire DTOs aligned 1:1 with internal/core/types.go
 
 @Serializable
+private data class ErrorControllerDTO(
+    @SerialName("device_name") val deviceName: String = ""
+)
+
+@Serializable
 private data class ErrorDTO(
     val error: String = "",
+    val code: String = "",
+    val controller: ErrorControllerDTO? = null,
     @SerialName("ignored_paths") val ignoredPaths: Int = 0,
     @SerialName("required_scope") val requiredScope: String = ""
 )
@@ -1032,6 +1095,91 @@ private data class DiffFileDTO(
 private data class DiffListDTO(val files: List<DiffFileDTO> = emptyList())
 
 @Serializable
+private data class SlashCommandDTO(
+    @SerialName("Name") val name: String = "",
+    @SerialName("Description") val description: String = "",
+    @SerialName("InputHint") val inputHint: String = ""
+) {
+    fun toDomain(): SlashCommand? {
+        val clean = name.trim().removePrefix("/")
+        if (clean.isEmpty()) return null
+        return SlashCommand(name = clean, description = description, inputHint = inputHint)
+    }
+}
+
+@Serializable
+private data class ServiceTierDTO(
+    val id: String = "",
+    val name: String = ""
+) {
+    fun toDomain(): ServiceTierOption? =
+        if (id.isBlank()) null else ServiceTierOption(id = id, name = name.ifBlank { id })
+}
+
+@Serializable
+private data class PRCheckDTO(
+    @SerialName("Name") val name: String = "",
+    @SerialName("URL") val url: String = "",
+    @SerialName("RunID") val runId: String = "",
+    @SerialName("State") val state: String = ""
+) {
+    fun toDomain() = PRCheck(name = name, url = url, runId = runId, state = state)
+}
+
+@Serializable
+private data class PRCommentDTO(
+    @SerialName("Path") val path: String = "",
+    @SerialName("Body") val body: String = "",
+    @SerialName("URL") val url: String = "",
+    @SerialName("Line") val line: Int = 0,
+    @SerialName("Outdated") val outdated: Boolean = false
+) {
+    fun toDomain() = PRComment(path = path, body = body, url = url, line = line, outdated = outdated)
+}
+
+@Serializable
+private data class PRDetailsDTO(
+    val found: Boolean = false,
+    val number: String = "",
+    val url: String = "",
+    val title: String = "",
+    val state: String = "",
+    @SerialName("review_decision") val reviewDecision: String = "",
+    @SerialName("head_ref_name") val headRefName: String = "",
+    @SerialName("head_ref_oid") val headRefOid: String = "",
+    @SerialName("is_draft") val isDraft: Boolean = false,
+    val ci: String = "",
+    val checks: List<PRCheckDTO>? = null,
+    val comments: List<PRCommentDTO>? = null,
+    val partial: Boolean = false
+) {
+    fun toDomain() = PRDetails(
+        found = found,
+        number = number,
+        url = url,
+        title = title,
+        state = state,
+        reviewDecision = reviewDecision,
+        headRefName = headRefName,
+        headRefOid = headRefOid,
+        isDraft = isDraft,
+        ci = ci,
+        checks = checks.orEmpty().map { it.toDomain() },
+        comments = comments.orEmpty().map { it.toDomain() },
+        partial = partial
+    )
+}
+
+@Serializable
+private data class PRRunLogsDTO(val logs: String = "")
+
+@Serializable
+private data class GitActionResultDTO(val ok: Boolean = false, val output: String = "")
+
+@Serializable
+private data class GitPRResultDTO(val number: String = "", val url: String = "")
+
+@Serializable
 private data class ThreadDTO(
     val id: String = "",
     val title: String = "",
@@ -1044,6 +1192,10 @@ private data class ThreadDTO(
     @SerialName("model_id") val modelId: String = "",
     val model: String = "",
     val effort: String = "",
+    @SerialName("service_tier") val serviceTier: String = "",
+    @SerialName("current_tier") val currentTier: String = "",
+    @SerialName("service_tiers") val serviceTiers: List<ServiceTierDTO>? = null,
+    @SerialName("available_commands") val availableCommands: List<SlashCommandDTO>? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     val permissions: List<PermissionOptionDTO>? = null,
     val status: String = "ready",
@@ -1051,6 +1203,7 @@ private data class ThreadDTO(
     val added: Int = 0,
     val deleted: Int = 0,
     @SerialName("pr_number") val prNumber: String = "",
+    @SerialName("pr_url") val prUrl: String = "",
     val messages: List<MessageDTO>? = null,
     @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     @SerialName("can_manage_queue") val canManageQueue: Boolean = false,
@@ -1072,6 +1225,10 @@ private data class ThreadDTO(
             modelID = modelId,
             model = model.ifEmpty { prov.defaultModel },
             effort = effort,
+            serviceTier = serviceTier,
+            currentTier = currentTier,
+            serviceTiers = serviceTiers.orEmpty().mapNotNull { it.toDomain() },
+            availableCommands = availableCommands.orEmpty().mapNotNull { it.toDomain() },
             hostPermissionMode = permissionMode,
             permissions = permissions?.map { it.toDomain() },
             status = ThreadStatus.fromApi(status),
@@ -1079,6 +1236,7 @@ private data class ThreadDTO(
             added = added,
             deleted = deleted,
             prNumber = prNumber.ifEmpty { null },
+            prUrl = prUrl.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
             diffs = diffs.orEmpty().map { it.toDomain() },
             queuedMessages = queuedMessages?.map { it.toDomain() },

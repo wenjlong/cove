@@ -45,10 +45,20 @@ fun NewTaskSheet(
 
     var draft by remember { mutableStateOf(store.newTaskDraft()) }
     var repoMenuOpen by remember { mutableStateOf(false) }
+    var branchMenuOpen by remember { mutableStateOf(false) }
     var permissionMenuOpen by remember { mutableStateOf(false) }
     var modelMenuOpen by remember { mutableStateOf(false) }
+    var effortMenuOpen by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
+
+    val selectedRepo = state.repos.firstOrNull {
+        it.path == draft.repoPath || (draft.repoPath.isEmpty() && draft.repoName.isNotEmpty() && it.name == draft.repoName)
+    }
+    val branchOptions = remember(selectedRepo) {
+        if (selectedRepo == null) emptyList()
+        else (listOf(selectedRepo.baseBranch) + selectedRepo.branches).filter { it.isNotBlank() }.distinct()
+    }
 
     val hasPrompt = draft.prompt.trim().isNotEmpty()
     val canSubmit = !isSubmitting && (draft.workspaceMode == WorkspaceMode.QUICK || draft.repoPath.isNotEmpty() || draft.repoName.isNotEmpty())
@@ -186,6 +196,55 @@ fun NewTaskSheet(
                         }
                     }
 
+                    // Base branch picker (from HostRepo.branches)
+                    if (draft.workspaceMode != WorkspaceMode.QUICK && branchOptions.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(l10n.t("newTask.baseBranchLabel"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textMuted)
+                            Box {
+                                OutlinedButton(
+                                    onClick = { branchMenuOpen = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = draft.baseBranch.ifEmpty { "main" },
+                                        fontFamily = FontFamily.Monospace,
+                                        color = pal.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Rounded.UnfoldMore, null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = branchMenuOpen,
+                                    onDismissRequest = { branchMenuOpen = false },
+                                    containerColor = pal.surface
+                                ) {
+                                    branchOptions.forEach { branch ->
+                                        val selected = draft.baseBranch == branch
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = branch,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = pal.text,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                draft = draft.copy(baseBranch = branch)
+                                                branchMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Agent Grid synced with desktop Cove's enabled agents
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(l10n.t("newTask.agentSection"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textMuted)
@@ -206,7 +265,8 @@ fun NewTaskSheet(
                                                     draft = draft.copy(
                                                         provider = agent.provider,
                                                         permissionMode = state.permissionSelection(agent.provider),
-                                                        model = if (selected) draft.model else null
+                                                        model = if (selected) draft.model else null,
+                                                        effort = if (selected) draft.effort else ""
                                                     )
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -258,8 +318,55 @@ fun NewTaskSheet(
                                                 { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) }
                                             } else null,
                                             onClick = {
-                                                draft = draft.copy(model = model)
+                                                draft = draft.copy(model = model, effort = model?.effectiveDefaultEffort.orEmpty())
                                                 modelMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Reasoning effort picker (from HostModelOption.efforts)
+                    val effortOptions = draft.model?.efforts.orEmpty()
+                    if (effortOptions.isNotEmpty()) {
+                        val activeEffort = draft.effort.ifEmpty { draft.model?.effectiveDefaultEffort.orEmpty() }
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(l10n.t("newTask.effortLabel"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textMuted)
+                            Box {
+                                OutlinedButton(
+                                    onClick = { effortMenuOpen = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = activeEffort.ifEmpty { effortOptions.first() },
+                                        color = pal.text,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Rounded.UnfoldMore, null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = effortMenuOpen,
+                                    onDismissRequest = { effortMenuOpen = false },
+                                    containerColor = pal.surface
+                                ) {
+                                    effortOptions.forEach { level ->
+                                        val selected = activeEffort.equals(level, ignoreCase = true)
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = level,
+                                                    color = pal.text,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                draft = draft.copy(effort = level)
+                                                effortMenuOpen = false
                                             }
                                         )
                                     }

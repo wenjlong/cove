@@ -167,10 +167,10 @@ public struct CoveSSEParser: Sendable {
 public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     public let credentials: PairedHostCredentials
     let baseURL: URL
-    private let session: URLSession
+    let session: URLSession
     let sseSession: URLSession
 
-    public init(credentials: PairedHostCredentials, session: URLSession = .shared) throws {
+    public init(credentials: PairedHostCredentials, session: URLSession = .shared, sseSession: URLSession? = nil) throws {
         guard let url = Self.normalizeBaseURL(credentials.baseURL) else {
             throw CoveRemoteError.invalidURL
         }
@@ -179,12 +179,16 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         self.baseURL = url
         self.session = session
 
-        let sseCfg = URLSessionConfiguration.ephemeral
-        // Apple's CFNetwork rejects Double.infinity as an immediate timeout; use a finite 24h ceiling.
-        sseCfg.timeoutIntervalForRequest = 86_400
-        sseCfg.timeoutIntervalForResource = 86_400
-        sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.sseSession = URLSession(configuration: sseCfg)
+        if let sseSession {
+            self.sseSession = sseSession
+        } else {
+            let sseCfg = URLSessionConfiguration.ephemeral
+            // Apple's CFNetwork rejects Double.infinity as an immediate timeout; use a finite 24h ceiling.
+            sseCfg.timeoutIntervalForRequest = 86_400
+            sseCfg.timeoutIntervalForResource = 86_400
+            sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            self.sseSession = URLSession(configuration: sseCfg)
+        }
     }
 
     // MARK: - URL & Pairing Helpers
@@ -492,7 +496,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         }
     }
 
-    private func sendMultipartAttachments(
+    func sendMultipartAttachments(
         path: String,
         metadata: [String: Any],
         uploads: [(name: String, data: Data)]
@@ -680,9 +684,9 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return try Self.makeDecoder().decode(CreatePRResult.self, from: data)
     }
 
-    private static let softControlHeaders = ["X-Cove-Control-Mode": "soft"]
+    static let softControlHeaders = ["X-Cove-Control-Mode": "soft"]
 
-    private static func encodePathSegment(_ raw: String) -> String {
+    static func encodePathSegment(_ raw: String) -> String {
         let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
     }
@@ -810,7 +814,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return data
     }
 
-    private static func validateHTTP(_ resp: URLResponse, data: Data) throws {
+    static func validateHTTP(_ resp: URLResponse, data: Data) throws {
         guard let http = resp as? HTTPURLResponse else { return }
         if http.statusCode == 401 {
             throw CoveRemoteError.unauthorized
@@ -1221,6 +1225,7 @@ private struct ThreadDTO: Decodable {
     let current_tier: String?
     let service_tiers: [ServiceTierOption]?
     let available_commands: [SlashCommand]?
+    let review_notes: [ReviewNote]?
     let permission_mode: String?
     let permissions: [PermissionOptionDTO]?
     let status: String
@@ -1270,7 +1275,8 @@ private struct ThreadDTO: Decodable {
             serviceTier: service_tier ?? "",
             currentTier: current_tier ?? "",
             serviceTiers: service_tiers,
-            availableCommands: available_commands
+            availableCommands: available_commands,
+            reviewNotes: review_notes ?? []
         )
     }
 }

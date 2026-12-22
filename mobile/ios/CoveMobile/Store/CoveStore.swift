@@ -91,6 +91,12 @@ public final class CoveStore {
     public let notifications: CoveNotificationManager
     public let liveActivities: CoveLiveActivityManager
 
+    // Multi-host vault
+    let hostVault: any CoveHostVaultStoring
+    private let hostClientFactory: ((PairedHostCredentials) throws -> LiveCoveServeClient)?
+    public private(set) var savedHosts: [SavedHost] = []
+    public private(set) var activeHostID: String? = nil
+
     // Connection state
     public var isLiveMode: Bool = false
     public var isSyncing: Bool = false
@@ -181,6 +187,23 @@ public final class CoveStore {
     public var prErrorByThreadID: [String: String] = [:]
     public var rerunningPRRunIDs: Set<String> = []
 
+    // Bot attachment chips and in-flight upload lanes (isolated per chat/group/worker)
+    var botAttachmentChips: [BotAttachmentLane: [ComposerChip]] = [:]
+    var botSendingAttachmentLanes: Set<BotAttachmentLane> = []
+
+    // Remote PTY terminals (`/api/v1/terminals`)
+    public internal(set) var terminals: [RemoteTerminalInfo] = []
+    public internal(set) var activeTerminalID: String? = nil
+    public var terminalBuffer = TerminalBuffer()
+    public internal(set) var terminalControl = TerminalControlFrame(type: "hello")
+    public internal(set) var terminalConnectionState: TerminalConnectionState = .idle
+    public internal(set) var terminalError: String? = nil
+    public internal(set) var terminalRequiredScope: String? = nil
+    public internal(set) var isLoadingTerminals: Bool = false
+    var terminalDesiredCols: Int = 100
+    var terminalDesiredRows: Int = 28
+    var terminalConnection: TerminalWebSocketConnection? = nil
+
     // Sheets & Overlays
     public var showNewTaskSheet: Bool = false
     public var showQRPairingSheet: Bool = false
@@ -240,14 +263,19 @@ public final class CoveStore {
         liveActivities: CoveLiveActivityManager = CoveLiveActivityManager(),
         authenticator: any CoveBiometricAuthenticator = LiveBiometricAuthenticator(),
         defaults: UserDefaults = .standard,
-        backgroundTasks: any CoveBackgroundTaskManaging = LiveBackgroundTaskManager()
+        backgroundTasks: any CoveBackgroundTaskManaging = LiveBackgroundTaskManager(),
+        hostVault: (any CoveHostVaultStoring)? = nil,
+        hostClientFactory: ((PairedHostCredentials) throws -> LiveCoveServeClient)? = nil
     ) {
+        let vault = hostVault ?? CoveKeychainHostVault.shared
         self.client = client
         self.notifications = notifications
         self.liveActivities = liveActivities
         self.authenticator = authenticator
         self.defaults = defaults
         self.backgroundTasks = backgroundTasks
+        self.hostVault = vault
+        self.hostClientFactory = hostClientFactory
         self.taskPermissions = defaults.dictionary(forKey: Self.taskPermissionsKey) as? [String: String] ?? [:]
 
         if let savedLang = defaults.string(forKey: CoveL10n.languageDefaultsKey),
@@ -294,6 +322,7 @@ public final class CoveStore {
                 try? await live.registerPushTokens(apnsToken: nil, liveActivityToken: token)
             }
         }
+        syncSavedHostsFromVault()
     }
 
     public func bootstrap() async {
@@ -301,9 +330,10 @@ public final class CoveStore {
             approveTitle: l10n.t("approval.allow"),
             denyTitle: l10n.t("approval.deny")
         )
+        syncSavedHostsFromVault()
         if client == nil,
-           let saved = CoveKeychainStore.load(),
-           let live = try? LiveCoveServeClient(credentials: saved) {
+           let saved = hostVault.loadActiveHost(),
+           let live = try? makeLiveClient(saved) {
             attachLiveClient(live)
         }
         if client != nil {
@@ -312,6 +342,18 @@ public final class CoveStore {
             await refreshDevices()
             consumePendingDeepLink()
         }
+    }
+
+    func syncSavedHostsFromVault() {
+        savedHosts = hostVault.loadHosts()
+        activeHostID = hostVault.activeHostID()
+    }
+
+    private func makeLiveClient(_ credentials: PairedHostCredentials) throws -> LiveCoveServeClient {
+        if let hostClientFactory {
+            return try hostClientFactory(credentials)
+        }
+        return try LiveCoveServeClient(credentials: credentials)
     }
 
     public func refreshSnapshot(silent: Bool = false, forceDiffs: Bool = false) async {
@@ -1465,15 +1507,18 @@ public final class CoveStore {
         defer { isPairingInProgress = false }
 
         do {
-            let previous = CoveKeychainStore.load()
+            let normalizedHost = LiveCoveServeClient.normalizeBaseURL(rawHost)?.absoluteString ?? rawHost
+            let previous = hostVault.credentials(matchingBaseURL: normalizedHost)
             let deviceName = Self.readableDeviceName()
             let (creds, pairedHost) = try await LiveCoveServeClient.pair(
                 rawHost: rawHost,
                 code: code,
                 deviceName: deviceName
             )
-            let live = try LiveCoveServeClient(credentials: creds)
-            CoveKeychainStore.save(creds)
+            let live = try makeLiveClient(creds)
+            hostVault.saveHost(creds)
+            syncSavedHostsFromVault()
+            resetHostSessionState()
             host = pairedHost
             lastEventSeq = 0
             attachLiveClient(live)
@@ -1498,6 +1543,61 @@ public final class CoveStore {
         }
     }
 
+    /// Switches the live session to another saved host, resetting all transient host-scoped state.
+    public func switchHost(id: String) async {
+        guard let target = savedHosts.first(where: { $0.id == id }) ?? hostVault.loadHosts().first(where: { $0.id == id }) else {
+            showToast(title: l10n.t("host.toastSwitchFail"), subtitle: l10n.t("host.toastHostNotFound"))
+            return
+        }
+        if activeHostID == id, liveClient != nil, client != nil {
+            // Already active: just refresh connectivity instead of tearing down local drafts.
+            await reconnectNow()
+            return
+        }
+        guard let live = try? makeLiveClient(target.credentials) else {
+            showToast(title: l10n.t("host.toastSwitchFail"), subtitle: target.displayName)
+            return
+        }
+        _ = hostVault.activateHost(id: id)
+        resetHostSessionState()
+        syncSavedHostsFromVault()
+        attachLiveClient(live)
+        await refreshSnapshot(silent: true, forceDiffs: true)
+        await refreshBotsSnapshot(silent: true)
+        await refreshDevices()
+        if let apnsTok = notifications.apnsDeviceTokenHex {
+            try? await live.registerPushTokens(apnsToken: apnsTok, liveActivityToken: nil)
+        } else if host?.supportsAPNS == true {
+            notifications.registerForRemoteNotificationsIfSupported(hostSupportsAPNS: true)
+        }
+        guard liveClient === live else { return }
+        if requiresRePair {
+            showToast(title: l10n.t("toast.authExpiredTitle"), subtitle: l10n.t("toast.authExpiredDesc"))
+        } else {
+            CoveHaptics.notify(.success)
+            showToast(
+                title: l10n.t("host.toastSwitchedTitle"),
+                subtitle: l10n.tf("host.toastSwitchedDesc", ["name": target.displayName])
+            )
+        }
+    }
+
+    /// Removes a saved host. Removing the active host follows the single-host disconnect path.
+    public func removeHost(id: String) async {
+        let target = savedHosts.first(where: { $0.id == id })
+        if activeHostID == id {
+            disconnectHost()
+            return
+        }
+        hostVault.removeHost(id: id)
+        syncSavedHostsFromVault()
+        CoveHaptics.selection()
+        showToast(
+            title: l10n.t("host.toastHostRemovedTitle"),
+            subtitle: l10n.tf("host.toastHostRemovedDesc", ["name": target?.displayName ?? id])
+        )
+    }
+
     public func pairHost(qrPayload: String) async {
         if let parsed = LiveCoveServeClient.parsePairingURI(qrPayload) {
             await pairWithLANHost(rawHost: parsed.baseURL, code: parsed.code)
@@ -1506,7 +1606,23 @@ public final class CoveStore {
         pairingErrorMessage = CoveRemoteError.invalidPairingInput.localizedDescription
     }
 
+    /// Unpairs the active host (removing only its saved vault entry) and resets all session state.
+    /// Other saved hosts keep their credentials so the user can switch back without re-pairing.
     public func disconnectHost() {
+        if let active = activeHostID {
+            hostVault.removeHost(id: active)
+        } else if let current = liveClient?.credentials {
+            hostVault.removeHost(id: HostVaultState.hostKey(for: current.baseURL))
+        }
+        resetHostSessionState()
+        syncSavedHostsFromVault()
+        isPairingInProgress = false
+        showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
+    }
+
+    /// Clears every transient host-scoped value (connection, caches, drafts, routes, terminals, sheets)
+    /// without touching the saved host vault or global user preferences.
+    func resetHostSessionState() {
         sseTask?.cancel()
         sseTask = nil
         sseSyncTask?.cancel()
@@ -1525,17 +1641,16 @@ public final class CoveStore {
         pendingSSEFinishedThreadIDs.removeAll()
         isSyncing = false
         isBotsSyncing = false
-        isPairingInProgress = false
         pairingErrorMessage = nil
         requiresRePair = false
         hasLoadedSnapshotOnce = false
         hasLoadedBotsSnapshotOnce = false
+        resetRemoteToolsForHostChange()
         liveClient = nil
         client = nil
         imageCache.clear()
         isLiveMode = false
         lastEventSeq = 0
-        CoveKeychainStore.clear()
         host = nil
         repos = []
         agents = []
@@ -1571,8 +1686,13 @@ public final class CoveStore {
         botChatDrafts = [:]
         botGroupDrafts = [:]
         botWorkerDrafts = [:]
+        resetBotAttachmentStateForHostChange()
         pendingDeepLink = nil
         navigationPath = []
+        showNewTaskSheet = false
+        showQuickCreateSheet = false
+        showCreateBotSheet = false
+        showCreateGroupSheet = false
         taskPermissions = [:]
         defaults.removeObject(forKey: Self.taskPermissionsKey)
         defaults.removeObject(forKey: "cove.mobile.lastTaskRepoPath")
@@ -1583,7 +1703,6 @@ public final class CoveStore {
         toast = nil
         endBackgroundSyncTask()
         liveActivities.endAll()
-        showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
     }
 
     // MARK: - Live Activity & Toast Helpers

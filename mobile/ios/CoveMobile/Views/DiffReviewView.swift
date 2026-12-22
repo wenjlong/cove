@@ -11,6 +11,7 @@ public struct DiffReviewView: View {
     @State private var showCreatePRSheet = false
     @State private var showPRSheet = false
     @State private var pendingCreatePR = false
+    @State private var showReviewNotes = false
 
     public init(store: CoveStore, thread: AgentThread) {
         self.store = store
@@ -40,6 +41,31 @@ public struct DiffReviewView: View {
                     }
 
                     Spacer(minLength: 4)
+
+                    if store.host?.supportsReviewNotes != false {
+                        Button {
+                            showReviewNotes = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "note.text")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(thread.reviewNotes.isEmpty
+                                    ? l10n.t("notes.shortLabel")
+                                    : "\(thread.reviewNotes.count)")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(pal.textSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(
+                                Capsule()
+                                    .fill(pal.surface)
+                                    .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                            )
+                        }
+                        .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+                        .accessibilityLabel(l10n.t("notes.title"))
+                    }
 
                     if let file = activeFile {
                         Button {
@@ -219,6 +245,12 @@ public struct DiffReviewView: View {
         .sheet(isPresented: $showCreatePRSheet) {
             CreatePRSheet(store: store, thread: thread)
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $showReviewNotes) {
+            ReviewNotesSheet(store: store, threadID: thread.id)
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(24)
         }

@@ -1,4 +1,7 @@
+import CoreTransferable
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Isolated Git Worktree Worker detail view: Unified Diff inspection + follow-up Worker chat.
 public struct BotWorkerDetailView: View {
@@ -12,6 +15,10 @@ public struct BotWorkerDetailView: View {
 
     @State private var activeTab: BotWorkerTab
     @State private var selectedFileID: String = ""
+    @State private var showPhotoPicker = false
+    @State private var showFilePicker = false
+    @State private var selectedPhoto: PhotosPickerItem? = nil
+    @State private var loadingAttachment = false
 
     public init(store: CoveStore, botID: String, workerID: String, initialTab: BotWorkerTab = .diff) {
         self.store = store
@@ -52,6 +59,45 @@ public struct BotWorkerDetailView: View {
         }
         .enableNativePopGesture()
         .toolbar(.hidden, for: .navigationBar)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhoto, matching: .images, preferredItemEncoding: .compatible)
+        .onChange(of: selectedPhoto) { _, item in
+            guard let item else { return }
+            importBotAttachment {
+                guard let photo = try await item.loadTransferable(type: PickedAttachment.self) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return photo
+            }
+            selectedPhoto = nil
+        }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+            importBotAttachment {
+                let url = try result.get()
+                return try await Task.detached {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try PickedAttachment.read(url)
+                }.value
+            }
+        }
+    }
+
+    private func importBotAttachment(_ load: @escaping () async throws -> PickedAttachment) {
+        guard store.supportsBotAttachments, bot != nil, worker != nil else { return }
+        let lane = BotAttachmentLane.worker(botID: botID, workerID: workerID)
+        loadingAttachment = true
+        Task {
+            defer { loadingAttachment = false }
+            do {
+                let item = try await load()
+                guard bot != nil, worker != nil else { return }
+                store.addBotAttachment(lane: lane, name: item.name, data: item.data, isImage: item.isImage)
+            } catch {
+                let key = (error as? CocoaError)?.code == .fileReadTooLarge
+                    ? "bots.attachmentLimit" : "bots.attachmentReadFailed"
+                store.showToast(title: l10n.t("bots.attach"), subtitle: l10n.t(key))
+            }
+        }
     }
 
     private func headerBar(bot: BotModel, worker: BotWorker) -> some View {
@@ -334,6 +380,12 @@ public struct BotWorkerDetailView: View {
 
     private func chatBody(bot: BotModel, worker: BotWorker) -> some View {
         let isStreaming = store.isBotWorkerStreaming(botID: bot.id, workerID: worker.id)
+        let lane = BotAttachmentLane.worker(botID: bot.id, workerID: worker.id)
+        let chips = store.botChips(for: lane)
+        let sendingAttachment = store.isSendingBotAttachment(lane: lane)
+        let supportsAttachments = store.supportsBotAttachments
+        let hasUploads = chips.contains { $0.attachmentData != nil }
+        let scope = "bot:\(bot.id):worker:\(worker.id)"
         return VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -342,13 +394,25 @@ public struct BotWorkerDetailView: View {
                     }
                     ForEach(worker.messages) { msg in
                         if msg.kind == "user" {
-                            Text(msg.text)
-                                .font(.system(size: 14))
-                                .foregroundStyle(pal.text)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 10)
-                                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(pal.surfaceMuted))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            VStack(alignment: .trailing, spacing: 5) {
+                                if !msg.text.isEmpty {
+                                    Text(msg.text)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(pal.text)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 10)
+                                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(pal.surfaceMuted))
+                                }
+                                if !msg.attachments.isEmpty {
+                                    BotMessageAttachmentsView(
+                                        store: store,
+                                        botScope: scope,
+                                        messageID: msg.id,
+                                        attachments: msg.attachments
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
@@ -365,6 +429,14 @@ public struct BotWorkerDetailView: View {
                                 } else {
                                     CoveMarkdownView(msg.text, baseFontSize: 14)
                                 }
+                                if !msg.attachments.isEmpty {
+                                    BotMessageAttachmentsView(
+                                        store: store,
+                                        botScope: scope,
+                                        messageID: msg.id,
+                                        attachments: msg.attachments
+                                    )
+                                }
                             }
                         }
                     }
@@ -372,57 +444,97 @@ public struct BotWorkerDetailView: View {
                 .padding(14)
             }
 
-            HStack(spacing: 8) {
-                TextField(
-                    l10n.t("bots.workerComposerPlaceholder"),
-                    text: Binding(
-                        get: { store.botWorkerDraft(botID: bot.id, workerID: worker.id) },
-                        set: { store.setBotWorkerDraft($0, botID: bot.id, workerID: worker.id) }
-                    ),
-                    axis: .vertical
-                )
-                    .font(.system(size: 14))
-                    .foregroundStyle(pal.text)
-                    .lineLimit(1...3)
-
-                if isStreaming {
-                    Button {
-                        Task { await store.cancelBotWorker(botID: bot.id, workerID: worker.id) }
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(pal.danger))
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    let currentDraft = store.botWorkerDraft(botID: bot.id, workerID: worker.id)
-                    let canSend = !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button {
-                        let text = currentDraft
-                        store.setBotWorkerDraft("", botID: bot.id, workerID: worker.id)
-                        Task { await store.sendBotWorkerMessage(botID: bot.id, workerID: worker.id, text: text) }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(pal.primaryText)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
-                    }
-                    .disabled(!canSend)
-                    .buttonStyle(.plain)
+            VStack(spacing: 6) {
+                if supportsAttachments {
+                    BotAttachmentChipsRow(store: store, lane: lane)
+                        .padding(.horizontal, 4)
                 }
+                HStack(spacing: 8) {
+                    if supportsAttachments {
+                        Menu {
+                            Button(l10n.t("bots.attachPhotos"), systemImage: "photo") {
+                                showPhotoPicker = true
+                            }
+                            Button(l10n.t("bots.attachFiles"), systemImage: "folder") {
+                                showFilePicker = true
+                            }
+                        } label: {
+                            Group {
+                                if loadingAttachment {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "paperclip")
+                                        .font(.system(size: 14, weight: .medium))
+                                }
+                            }
+                            .foregroundStyle(pal.textSecondary)
+                            .frame(width: 28, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(loadingAttachment || sendingAttachment)
+                        .accessibilityLabel(l10n.t("bots.attach"))
+                    }
+                    TextField(
+                        l10n.t("bots.workerComposerPlaceholder"),
+                        text: Binding(
+                            get: { store.botWorkerDraft(botID: bot.id, workerID: worker.id) },
+                            set: { store.setBotWorkerDraft($0, botID: bot.id, workerID: worker.id) }
+                        ),
+                        axis: .vertical
+                    )
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.text)
+                        .lineLimit(1...3)
+
+                    if sendingAttachment {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 30, height: 30)
+                            .accessibilityLabel(l10n.t("detail.send"))
+                    } else if isStreaming {
+                        Button {
+                            Task { await store.cancelBotWorker(botID: bot.id, workerID: worker.id) }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.danger))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        let currentDraft = store.botWorkerDraft(botID: bot.id, workerID: worker.id)
+                        let canSend = (!currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasUploads)
+                            && !loadingAttachment && !sendingAttachment
+                        Button {
+                            let text = currentDraft
+                            let pendingChips = store.botChips(for: lane)
+                            store.setBotWorkerDraft("", botID: bot.id, workerID: worker.id)
+                            store.clearBotChips(for: lane)
+                            Task { await store.sendBotWorkerMessage(botID: bot.id, workerID: worker.id, text: text, chips: pendingChips) }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(pal.primaryText)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                        }
+                        .disabled(!canSend)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 9)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(pal.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.bottom, 9)
+            .background(pal.background)
             .overlay(alignment: .top) {
                 Rectangle().fill(pal.borderSubtle).frame(height: 1)
             }

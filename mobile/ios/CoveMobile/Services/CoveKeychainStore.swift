@@ -3,7 +3,7 @@ import Security
 import UIKit
 
 /// Credentials stored securely in the iOS Keychain after pairing with `cove serve`.
-public struct PairedHostCredentials: Codable, Equatable, Sendable {
+public struct PairedHostCredentials: Codable, Hashable, Sendable {
     public var baseURL: String
     public var token: String
     public var deviceID: String

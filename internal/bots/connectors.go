@@ -1302,8 +1302,13 @@ func (cs *ConnectorSupervisor) State(b *Bot, c ConnectorConfig) string {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if state := cs.status[b.ID+":"+string(c.Kind)]; state != "" {
+	if state := cs.status[b.ID+":"+c.Key()]; state != "" {
 		return state
+	}
+	if c.Key() != string(c.Kind) {
+		if state := cs.status[b.ID+":"+string(c.Kind)]; state != "" {
+			return state
+		}
 	}
 	return "offline"
 }

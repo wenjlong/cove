@@ -119,7 +119,7 @@ func TestCapabilitiesAndAttachedEventSeqAndControlChanged(t *testing.T) {
 	if health.EventSeq != 42 {
 		t.Fatalf("attached health event_seq = %d, want 42", health.EventSeq)
 	}
-	wantCaps := []string{"bots", "push_apns", "terminals"}
+	wantCaps := []string{"bots", "files", "pr", "push_apns", "review_notes", "service_tier", "terminals"}
 	if !slices.Equal(health.Capabilities, wantCaps) {
 		t.Fatalf("health capabilities = %v, want %v", health.Capabilities, wantCaps)
 	}
@@ -137,6 +137,27 @@ func TestCapabilitiesAndAttachedEventSeqAndControlChanged(t *testing.T) {
 	}
 	if !slices.Equal(me.Host.Capabilities, wantCaps) {
 		t.Fatalf("auth/me capabilities = %v, want %v", me.Host.Capabilities, wantCaps)
+	}
+
+	// /api/v1/snapshot also exposes the same capabilities in host.
+	eng, err := core.NewEngine(core.Options{PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0", DisableStartupRefresh: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	snapSrv := NewServer(eng, auth)
+	snapSrv.setBotsHub(newBotsHub(mgr, nil))
+	snapSrv.SetAPNSEnabled(true)
+	snapReq := httptest.NewRequest(http.MethodGet, "/api/v1/snapshot", nil)
+	snapReq.Header.Set("Authorization", "Bearer "+token)
+	snapRec := httptest.NewRecorder()
+	snapSrv.ServeHTTP(snapRec, snapReq)
+	var snap core.Snapshot
+	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(snap.Host.Capabilities, wantCaps) {
+		t.Fatalf("snapshot capabilities = %v, want %v", snap.Host.Capabilities, wantCaps)
 	}
 
 	// Taking control while Desktop is attached still emits control.changed.

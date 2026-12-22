@@ -299,12 +299,21 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 	if cs := bh.mgr.Connectors(); cs != nil {
 		connStatus = cs.Status()
 		for _, b := range botsList {
+			kindCounts := make(map[bots.ConnectorKind]int, len(b.Connectors))
+			for _, c := range b.Connectors {
+				kindCounts[c.Kind]++
+			}
 			for _, c := range b.Connectors {
 				if st := cs.State(b, c); st != "" {
 					if connStatus == nil {
 						connStatus = map[string]string{}
 					}
-					connStatus[b.ID+":"+string(c.Kind)] = st
+					key := b.ID + ":" + c.Key()
+					connStatus[key] = st
+					// Keep legacy botID:kind key only when unambiguous for single-instance kinds.
+					if kindCounts[c.Kind] == 1 && !bots.IsMultiInstanceConnectorKind(c.Kind) && c.Key() != string(c.Kind) {
+						connStatus[b.ID+":"+string(c.Kind)] = st
+					}
 				}
 			}
 		}

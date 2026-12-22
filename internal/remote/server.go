@@ -42,7 +42,7 @@ func (s *Server) SetAPNSEnabled(enabled bool) {
 }
 
 func (s *Server) capabilities() []string {
-	var caps []string
+	caps := []string{"files", "pr", "review_notes", "service_tier"}
 	if s.bots != nil && s.bots.mgr != nil {
 		caps = append(caps, "bots")
 	}
@@ -322,7 +322,9 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request, _ Paired
 	if r.URL.Query().Get("refresh") == "1" {
 		s.engine.RefreshAllThreadDiffs(r.Context())
 	}
-	writeJSON(w, http.StatusOK, s.engine.Snapshot())
+	snap := s.engine.Snapshot()
+	snap.Host.Capabilities = s.capabilities()
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleListDir(w http.ResponseWriter, r *http.Request, _ PairedDevice) {

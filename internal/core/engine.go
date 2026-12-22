@@ -904,6 +904,10 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		}
 	}
 
+	serviceTier := ""
+	if in.ServiceTier != nil {
+		serviceTier = strings.TrimSpace(*in.ServiceTier)
+	}
 	th := &Thread{
 		ID:             "th-" + randomHex(4),
 		RepoID:         repoID,
@@ -918,6 +922,8 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		Model:          modelLabel,
 		ModelID:        modelID,
 		Effort:         strings.TrimSpace(in.Effort),
+		ServiceTier:    serviceTier,
+		serviceTier:    serviceTier,
 		PermissionMode: agent.DefaultPermissionMode(provider),
 		Status:         "ready",
 		UpdatedAt:      time.Now().UTC(),
@@ -1364,6 +1370,9 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(*in.PermissionMode))
 		metaOnly = true
 	}
+	if in.ServiceTier != nil {
+		metaOnly = true
+	}
 	if !metaOnly || in.ModelID != "" || in.ModelLabel != "" || in.Effort != "" {
 		if th.ModelID != strings.TrimSpace(in.ModelID) {
 			th.serviceTier = ""
@@ -1379,7 +1388,12 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 		}
 		th.Effort = strings.TrimSpace(in.Effort)
 	}
-	if !metaOnly || in.CustomTitle != nil || in.PermissionMode != nil {
+	if in.ServiceTier != nil {
+		tier := strings.TrimSpace(*in.ServiceTier)
+		th.serviceTier = tier
+		th.ServiceTier = tier
+	}
+	if !metaOnly || in.CustomTitle != nil || in.PermissionMode != nil || in.ServiceTier != nil {
 		th.UpdatedAt = time.Now().UTC()
 	}
 	e.persistLocked()
@@ -1945,9 +1959,27 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		}
 	case agent.EventSessionConfig:
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
-			choices := agent.WorkspacePermissions(NormalizeProvider(th.Provider), ev.SessionConfig.Modes)
+			changed := false
+			provider := NormalizeProvider(th.Provider)
+			choices := agent.WorkspacePermissions(provider, ev.SessionConfig.Modes)
 			if len(choices) > 0 {
 				th.Permissions = ConvertPermissions(choices, func(key string) string { return i18n.T(e.prefs.Locale, key) })
+				changed = true
+			}
+			if provider == agent.ProviderHermes {
+				th.ServiceTiers = slices.Clone(ev.SessionConfig.ServiceTiers)
+				th.CurrentTier = ev.SessionConfig.CurrentTier
+				if !agent.HasServiceTier(th.ServiceTiers, th.serviceTier) {
+					th.ServiceTier = ""
+					th.serviceTier = ""
+				}
+				changed = true
+			} else if len(ev.SessionConfig.ServiceTiers) > 0 || ev.SessionConfig.CurrentTier != "" {
+				th.ServiceTiers = slices.Clone(ev.SessionConfig.ServiceTiers)
+				th.CurrentTier = ev.SessionConfig.CurrentTier
+				changed = true
+			}
+			if changed {
 				pubKind = "thread.updated"
 				pubPayload = map[string]string{"thread_id": threadID}
 			}

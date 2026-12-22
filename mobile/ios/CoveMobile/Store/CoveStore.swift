@@ -176,6 +176,10 @@ public final class CoveStore {
     }
     public var diffWrapLines: Bool = true
     public var selectedDiffFileIDByThread: [String: String] = [:]
+    public var threadPRsByID: [String: PRDetails] = [:]
+    public var loadingPRThreadIDs: Set<String> = []
+    public var prErrorByThreadID: [String: String] = [:]
+    public var rerunningPRRunIDs: Set<String> = []
 
     // Sheets & Overlays
     public var showNewTaskSheet: Bool = false
@@ -1244,6 +1248,129 @@ public final class CoveStore {
         }
     }
 
+    public func updateThreadServiceTier(threadID: String, serviceTier: String) async {
+        guard let activeClient = client else { return }
+        let previousTier = thread(id: threadID)?.serviceTier ?? ""
+        if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+            threads[idx].serviceTier = serviceTier
+        }
+        do {
+            let updated = try await activeClient.updateThreadServiceTier(
+                threadID: threadID,
+                serviceTier: serviceTier
+            )
+            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                var merged = updated
+                if merged.messages.isEmpty { merged.messages = threads[idx].messages }
+                if merged.queuedMessages == nil { merged.queuedMessages = threads[idx].queuedMessages }
+                if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
+                    merged.diffs = threads[idx].diffs
+                }
+                threads[idx] = merged
+            }
+            let tiers = thread(id: threadID)?.serviceTiers ?? []
+            let label = serviceTier.isEmpty
+                ? l10n.t("tier.default")
+                : (tiers.first(where: { $0.id == serviceTier })?.displayName ?? serviceTier)
+            showToast(title: l10n.t("toast.tierSwitched"), subtitle: label)
+        } catch {
+            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                threads[idx].serviceTier = previousTier
+            }
+            showToast(title: l10n.t("toast.tierSwitchFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func loadThreadPR(threadID: String, refresh: Bool = false) async {
+        guard let activeClient = client else {
+            prErrorByThreadID[threadID] = CoveRemoteError.notConnected.localizedDescription(using: l10n)
+            return
+        }
+        loadingPRThreadIDs.insert(threadID)
+        prErrorByThreadID.removeValue(forKey: threadID)
+        defer { loadingPRThreadIDs.remove(threadID) }
+
+        do {
+            let details = refresh
+                ? try await activeClient.refreshThreadPR(threadID: threadID)
+                : try await activeClient.fetchThreadPR(threadID: threadID)
+            threadPRsByID[threadID] = details
+            if details.found, !details.number.isEmpty,
+               let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                threads[idx].prNumber = details.number
+            }
+        } catch {
+            prErrorByThreadID[threadID] = error.localizedDescription
+        }
+    }
+
+    public func fetchPRRunLogs(threadID: String, runID: String) async throws -> String {
+        guard let activeClient = client else {
+            throw CoveRemoteError.notConnected
+        }
+        return try await activeClient.fetchPRRunLogs(threadID: threadID, runID: runID)
+    }
+
+    public func rerunPRRun(threadID: String, runID: String) async {
+        guard let activeClient = client, !rerunningPRRunIDs.contains(runID) else { return }
+        rerunningPRRunIDs.insert(runID)
+        defer { rerunningPRRunIDs.remove(runID) }
+
+        do {
+            let result = try await activeClient.rerunPRRun(threadID: threadID, runID: runID)
+            if result.ok {
+                showToast(title: l10n.t("pr.rerunQueued"), subtitle: result.output.isEmpty ? "#\(runID)" : result.output)
+                await loadThreadPR(threadID: threadID, refresh: true)
+            } else {
+                showToast(title: l10n.t("pr.rerunFailed"), subtitle: result.output)
+            }
+        } catch {
+            showToast(title: l10n.t("pr.rerunFailed"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func commitThreadChanges(threadID: String, message: String) async -> Result<GitCommitResult, Error> {
+        guard let activeClient = client else {
+            return .failure(CoveRemoteError.notConnected)
+        }
+        do {
+            let result = try await activeClient.commitThreadChanges(threadID: threadID, message: message)
+            CoveHaptics.notify(.success)
+            showToast(
+                title: l10n.t("git.commitSuccess"),
+                subtitle: result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            await loadThreadDetailIfLive(id: threadID)
+            return .success(result)
+        } catch {
+            showToast(title: l10n.t("git.commitFailed"), subtitle: error.localizedDescription)
+            return .failure(error)
+        }
+    }
+
+    public func createThreadPR(threadID: String, title: String, body: String) async -> Result<CreatePRResult, Error> {
+        guard let activeClient = client else {
+            return .failure(CoveRemoteError.notConnected)
+        }
+        do {
+            let result = try await activeClient.createThreadPR(threadID: threadID, title: title, body: body)
+            if !result.number.isEmpty, let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                threads[idx].prNumber = result.number
+            }
+            CoveHaptics.notify(.success)
+            showToast(
+                title: l10n.t("git.prCreated"),
+                subtitle: result.number.isEmpty ? result.url : l10n.tf("status.pr", ["number": result.number])
+            )
+            await loadThreadPR(threadID: threadID, refresh: true)
+            await loadThreadDetailIfLive(id: threadID)
+            return .success(result)
+        } catch {
+            showToast(title: l10n.t("git.prCreateFailed"), subtitle: error.localizedDescription)
+            return .failure(error)
+        }
+    }
+
     @discardableResult
     public func deleteThread(threadID: String, removeWorktree: Bool = false, discardIgnored: Bool = false) async -> Int? {
         guard let activeClient = client else { return nil }
@@ -1257,6 +1384,9 @@ public final class CoveStore {
                 composerTextByThread.removeValue(forKey: threadID)
                 composerChipsByThread.removeValue(forKey: threadID)
                 selectedDiffFileIDByThread.removeValue(forKey: threadID)
+                threadPRsByID.removeValue(forKey: threadID)
+                loadingPRThreadIDs.remove(threadID)
+                prErrorByThreadID.removeValue(forKey: threadID)
                 if navigationPath.contains(threadID) {
                     navigationPath.removeAll { $0 == threadID }
                 }
@@ -1431,6 +1561,10 @@ public final class CoveStore {
         loadingWorkerDiffIDs = []
         notifiedApprovalIDs = []
         selectedDiffFileIDByThread = [:]
+        threadPRsByID = [:]
+        loadingPRThreadIDs = []
+        prErrorByThreadID = [:]
+        rerunningPRRunIDs = []
         composerTextByThread = [:]
         composerChipsByThread = [:]
         sendingAttachmentThreadIDs = []

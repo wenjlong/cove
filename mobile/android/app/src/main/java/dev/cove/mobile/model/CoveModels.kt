@@ -176,6 +176,8 @@ data class HostProfile(
     val supportsApns: Boolean get() = hasCapability("push_apns")
     val supportsTerminals: Boolean get() = hasCapability("terminals")
     val supportsFileRange: Boolean get() = hasCapability("file_range")
+    val supportsPR: Boolean
+        get() = hasCapability("pr") || capabilities.none { it == "files" || it == "review_notes" || it == "service_tier" }
     val advertisesBots: Boolean get() = hasCapability("bots")
 }
 
@@ -192,7 +194,10 @@ data class HostModelOption(
     val label: String,
     val defaultEffort: String = "",
     val efforts: List<String> = emptyList()
-)
+) {
+    val effectiveDefaultEffort: String
+        get() = defaultEffort.ifEmpty { efforts.firstOrNull().orEmpty() }
+}
 
 data class HostAgent(
     val id: String,
@@ -480,6 +485,75 @@ internal enum class QueueAction(val wireValue: String) {
     }
 }
 
+data class SlashCommand(
+    val name: String,
+    val description: String = "",
+    val inputHint: String = ""
+)
+
+fun filterSlashCommands(commands: List<SlashCommand>, input: String): List<SlashCommand> {
+    if (commands.isEmpty() || !input.startsWith("/")) return emptyList()
+    val afterSlash = input.removePrefix("/")
+    if (afterSlash.any { it.isWhitespace() }) return emptyList()
+    val query = afterSlash.lowercase()
+    if (query.isEmpty()) return commands
+    return commands.filter { cmd ->
+        val normalized = cmd.name.removePrefix("/").lowercase()
+        normalized.startsWith(query) || normalized.contains(query) || cmd.description.lowercase().contains(query)
+    }
+}
+
+data class ServiceTierOption(
+    val id: String,
+    val name: String
+)
+
+data class PRCheck(
+    val name: String,
+    val url: String = "",
+    val runId: String = "",
+    val state: String = ""
+) {
+    val isFailed: Boolean get() = state.equals("failed", ignoreCase = true)
+    val isPassed: Boolean get() = state.equals("passed", ignoreCase = true)
+    val isPending: Boolean get() = state.equals("pending", ignoreCase = true)
+    val canRerun: Boolean get() = isFailed && runId.isNotBlank()
+}
+
+data class PRComment(
+    val path: String,
+    val body: String,
+    val url: String = "",
+    val line: Int = 0,
+    val outdated: Boolean = false
+)
+
+data class PRDetails(
+    val found: Boolean = false,
+    val number: String = "",
+    val url: String = "",
+    val title: String = "",
+    val state: String = "",
+    val reviewDecision: String = "",
+    val headRefName: String = "",
+    val headRefOid: String = "",
+    val isDraft: Boolean = false,
+    val ci: String = "",
+    val checks: List<PRCheck> = emptyList(),
+    val comments: List<PRComment> = emptyList(),
+    val partial: Boolean = false
+)
+
+data class GitCommitResult(
+    val ok: Boolean,
+    val output: String = ""
+)
+
+data class GitPRResult(
+    val number: String,
+    val url: String
+)
+
 data class AgentThread(
     val id: String,
     val title: String,
@@ -492,6 +566,10 @@ data class AgentThread(
     val modelID: String = "",
     val model: String,
     val effort: String = "",
+    val serviceTier: String = "",
+    val currentTier: String = "",
+    val serviceTiers: List<ServiceTierOption> = emptyList(),
+    val availableCommands: List<SlashCommand> = emptyList(),
     val hostPermissionMode: String? = null,
     val permissions: List<PermissionMode>? = null,
     val status: ThreadStatus,
@@ -499,12 +577,16 @@ data class AgentThread(
     val added: Int,
     val deleted: Int,
     val prNumber: String? = null,
+    val prUrl: String? = null,
     val messages: List<ChatTurn> = emptyList(),
     val diffs: List<DiffFile> = emptyList(),
     val queuedMessages: List<ChatTurn>? = null,
     val canManageQueue: Boolean = false,
     val unread: Boolean = false
 ) {
+    val effectiveServiceTier: String
+        get() = serviceTier.ifEmpty { currentTier }
+
     val hasPendingQuestion: Boolean
         get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.any { question -> !question.isAsync } } == true
 }
@@ -556,7 +638,8 @@ data class NewTaskDraft(
     val provider: AgentProvider = AgentProvider.CLAUDE,
     val prompt: String = "",
     val permissionMode: PermissionMode = PermissionMode.HOST,
-    val model: HostModelOption? = null
+    val model: HostModelOption? = null,
+    val effort: String = ""
 )
 
 data class PairedDeviceInfo(

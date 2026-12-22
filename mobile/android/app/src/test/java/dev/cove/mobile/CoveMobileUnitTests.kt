@@ -282,7 +282,7 @@ class CoveMobileUnitTests {
                 .body(if (imageRequest) "mock bytes".toResponseBody("image/png".toMediaType()) else raw.toResponseBody())
                 .build()
         }.build()
-        val credentials = PairedHostCredentials("http://example.test", "mock-token", "mock-device", "Mock Host")
+        val credentials = PairedHostCredentials("https://example.test", "mock-token", "mock-device", "Mock Host")
         val client = LiveCoveServeClient(credentials, httpClient)
         val (turn, legacy, empty) = client.fetchThread("mock-thread").messages
         val image = turn.images.single()

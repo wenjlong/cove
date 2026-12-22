@@ -14,12 +14,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Commit
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +40,9 @@ import dev.cove.mobile.model.DiffLine
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.*
+import dev.cove.mobile.ui.sheets.GitCommitSheet
+import dev.cove.mobile.ui.sheets.GitCreatePRSheet
+import dev.cove.mobile.ui.sheets.ThreadPRSheet
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 import kotlinx.coroutines.launch
@@ -48,6 +57,34 @@ fun DiffReviewView(
     val l10n = LocalCoveL10n.current
     val scope = rememberCoroutineScope()
     val activeFile = state.selectedDiffFile(thread)
+    val supportsPR = state.isLiveMode && (state.host?.supportsPR != false)
+    var showPRSheet by remember(thread.id) { mutableStateOf(false) }
+    var showCommitSheet by remember(thread.id) { mutableStateOf(false) }
+    var showCreatePRSheet by remember(thread.id) { mutableStateOf(false) }
+
+    if (showPRSheet) {
+        ThreadPRSheet(
+            store = store,
+            state = state,
+            thread = thread,
+            onOpenCreatePR = { showCreatePRSheet = true },
+            onDismiss = { showPRSheet = false }
+        )
+    }
+    if (showCommitSheet) {
+        GitCommitSheet(
+            store = store,
+            thread = thread,
+            onDismiss = { showCommitSheet = false }
+        )
+    }
+    if (showCreatePRSheet) {
+        GitCreatePRSheet(
+            store = store,
+            thread = thread,
+            onDismiss = { showCreatePRSheet = false }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -95,6 +132,68 @@ fun DiffReviewView(
                         .clickable { store.toggleDiffWrapLines() }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 )
+            }
+        }
+
+        if (state.isLiveMode && (supportsPR || thread.diffs.isNotEmpty())) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (supportsPR) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pal.surface)
+                            .border(1.dp, pal.border, CircleShape)
+                            .clickable { showPRSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.MergeType, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(13.dp))
+                        val prNum = thread.prNumber
+                        Text(
+                            text = if (prNum != null) l10n.tf("status.pr", mapOf("number" to prNum)) else l10n.t("pr.actionLabel"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = pal.text
+                        )
+                    }
+                }
+                if (thread.diffs.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pal.surface)
+                            .border(1.dp, pal.border, CircleShape)
+                            .clickable { showCommitSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Commit, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(13.dp))
+                        Text(l10n.t("git.commitAction"), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = pal.text)
+                    }
+                }
+                if (supportsPR && thread.prNumber == null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pal.primaryBg)
+                            .clickable { showCreatePRSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.MergeType, contentDescription = null, tint = pal.primaryText, modifier = Modifier.size(13.dp))
+                        Text(l10n.t("git.createPR"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = pal.primaryText)
+                    }
+                }
             }
         }
 

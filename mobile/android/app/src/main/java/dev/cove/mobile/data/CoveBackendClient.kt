@@ -34,6 +34,18 @@ interface CoveBackendClient {
         effort: String
     ): AgentThread
 
+    suspend fun updateThreadServiceTier(threadID: String, serviceTier: String): AgentThread =
+        throw CoveRemoteException.NotConnected()
+
+    // PR & Git API (`/api/v1/threads/{id}/pr*` and `/api/v1/threads/{id}/git/*`)
+    suspend fun fetchThreadPR(threadID: String): PRDetails = PRDetails(found = false)
+    suspend fun refreshThreadPR(threadID: String): PRDetails = PRDetails(found = false)
+    suspend fun fetchPRRunLogs(threadID: String, runID: String): String = ""
+    suspend fun rerunPRRun(threadID: String, runID: String): GitCommitResult = GitCommitResult(ok = false)
+    suspend fun commitThreadChanges(threadID: String, message: String): GitCommitResult = GitCommitResult(ok = false)
+    suspend fun createThreadPR(threadID: String, title: String, body: String): GitPRResult =
+        throw CoveRemoteException.NotConnected()
+
     suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean = false)
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}

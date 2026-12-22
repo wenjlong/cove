@@ -284,13 +284,49 @@ func NewEngine(opts Options) (*Engine, error) {
 	if e.journal != nil {
 		e.resumeJournals()
 	} else if !opts.DisableHookServer {
-		hs, err := agent.StartHookServer(hookPort, e.handleHookEvent)
-		if err == nil {
-			e.hookServer = hs
-		}
+		_ = e.startHookServer(hookPort)
 	}
 
 	return e, nil
+}
+
+// EnsureHookServer starts the Engine-owned loopback hook server when enabled
+// lazily (for example after a desktop Engine was created before live runtime
+// startup). It is idempotent and retains the single server for this Engine.
+func (e *Engine) EnsureHookServer(port string) error {
+	if e == nil {
+		return nil
+	}
+	port = strings.TrimSpace(port)
+	if port == "" {
+		e.mu.RLock()
+		port = strings.TrimSpace(e.prefs.HookPort)
+		e.mu.RUnlock()
+	}
+	return e.startHookServer(port)
+}
+
+func (e *Engine) startHookServer(port string) error {
+	e.mu.Lock()
+	if e.closed || e.journal != nil || e.hookServer != nil {
+		e.mu.Unlock()
+		return nil
+	}
+	e.mu.Unlock()
+
+	hs, err := agent.StartHookServer(port, e.handleHookEvent)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if e.closed || e.hookServer != nil {
+		e.mu.Unlock()
+		_ = hs.Close()
+		return nil
+	}
+	e.hookServer = hs
+	e.mu.Unlock()
+	return nil
 }
 
 // Close stops foreground runs, finalizes and persists in-flight transcripts,
@@ -419,6 +455,11 @@ func (e *Engine) Bus() *EventBus {
 
 // HookServer returns the engine's loopback hook server (may be nil if bind failed).
 func (e *Engine) HookServer() *agent.HookServer {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	return e.hookServer
 }
 
@@ -1200,6 +1241,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		e.mu.Unlock()
 		return Message{}, ErrWorktreeBusy
 	}
+	resolvedQuestion := false
 	if isAsyncQuestionID(questionID) && len(th.Messages) > 0 {
 		answered := false
 		for mi := len(th.Messages) - 1; mi >= 0; mi-- {
@@ -1223,6 +1265,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 			return Message{}, nil
 		}
+		resolvedQuestion = true
 		in.Text = text
 	} else if questionID != "" {
 		message, ok := textQuestionMessage(th)
@@ -1236,6 +1279,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			return Message{}, ErrQuestionAnswer
 		}
 		text = agent.FormatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
+		resolvedQuestion = true
 	} else if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
 		e.mu.Unlock()
 		return Message{}, ErrQuestionPending
@@ -1286,16 +1330,22 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in, attachments: attachments})
 		e.persistLocked()
 		e.mu.Unlock()
+		if resolvedQuestion {
+			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
+		}
 		e.publishEvent("thread.queue", map[string]string{"thread_id": threadID})
 		return userMsg, nil
 	}
-	return userMsg, e.startTurnLocked(ctx, th, userMsg, in, attachments)
+	return userMsg, e.startTurnLocked(ctx, th, userMsg, in, attachments, resolvedQuestion)
 }
 
 // startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
-func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment) error {
+func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment, resolvedQuestion bool) error {
 	if e.runner == nil && e.journal == nil {
 		e.mu.Unlock()
+		if resolvedQuestion {
+			e.publishEvent("question.resolved", map[string]string{"thread_id": th.ID})
+		}
 		return errors.New("agent CLI is unavailable")
 	}
 	threadID := th.ID
@@ -1350,6 +1400,9 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	e.persistLocked()
 	e.mu.Unlock()
 
+	if resolvedQuestion {
+		e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
+	}
 	e.publishEvent("message.added", map[string]any{
 		"thread_id": threadID,
 		"message":   userMsg,
@@ -2199,7 +2252,7 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 		hasThread := e.findThreadLocked(ev.ThreadID) != nil
 		fb := e.hookFallback
 		e.mu.RUnlock()
-		if !hasThread && fb != nil && fb(ev) {
+		if fb != nil && (ev.SessionToken != "" || !hasThread) && fb(ev) {
 			return
 		}
 		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command) {
@@ -2256,7 +2309,13 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 			fb(ev)
 		}
 		if thSnap != nil {
+			e.deltas.flushThread(thSnap.ID)
 			e.publishEvent("thread.status", map[string]any{
+				"thread_id": thSnap.ID,
+				"status":    thSnap.Status,
+				"snippet":   thSnap.Snippet,
+			})
+			e.publishEvent("thread.finished", map[string]any{
 				"thread_id": thSnap.ID,
 				"status":    thSnap.Status,
 				"snippet":   thSnap.Snippet,
@@ -2729,7 +2788,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	if advance {
 		next := th.queue[0]
 		th.queue = slices.Delete(th.queue, 0, 1)
-		if err := e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments); err == nil && run.journal != nil {
+		if err := e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments, false); err == nil && run.journal != nil {
 			e.journal.Acknowledge(run.journal.ID)
 		}
 		return

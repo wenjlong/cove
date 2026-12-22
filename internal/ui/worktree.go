@@ -73,8 +73,16 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 		}
 	}
 	if len(removed) > 0 {
+		var removedIDs []string
+		for th := range removed {
+			if !th.IsDemo {
+				removedIDs = append(removedIDs, th.ID)
+			}
+		}
 		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool { return removed[th] })
-		a.publishRemoteEvent("workspace.updated", nil)
+		for _, id := range removedIDs {
+			a.deleteEngineThreadRecord(id)
+		}
 	}
 	return changed || len(removed) > 0
 }

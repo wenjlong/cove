@@ -124,7 +124,6 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	}
 	app.Threads = append(app.Threads, th)
 	app.mdPreviewOverride = map[string]bool{th.ID + ":README.md": true, "other:README.md": true}
-	app.remote.lastDeltaAt = map[string]time.Time{th.ID: time.Now()}
 
 	app.deleteSessionOnly(th.ID)
 
@@ -141,9 +140,6 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	}
 	if !app.mdPreviewOverride["other:README.md"] {
 		t.Fatal("expected other thread mdPreviewOverride entry to remain intact")
-	}
-	if _, ok := app.remote.lastDeltaAt[th.ID]; ok {
-		t.Fatal("expected remote.lastDeltaAt entry for deleted thread to be cleaned up")
 	}
 }
 

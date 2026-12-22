@@ -46,7 +46,11 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 	}
 	dst.ID = src.ID
 	dst.RepoID = src.RepoID
-	dst.Title = src.Title
+	// core.Thread snapshots use the custom title as their display Title. Preserve
+	// the UI's underlying generated/session title when a custom override is set.
+	if src.CustomTitle == "" || dst.Title == "" {
+		dst.Title = src.Title
+	}
 	dst.CustomTitle = src.CustomTitle
 	dst.Branch = src.Branch
 	dst.BaseBranch = src.BaseBranch

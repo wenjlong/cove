@@ -236,6 +236,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		Version:                "0.0.1-test",
 		HookPort:               "0",
 		Runner:                 runner,
+		DeltaCoalesceWindow:    time.Hour,
 		SessionCacheGeneration: "contract-base-",
 	})
 	if err != nil {
@@ -265,6 +266,7 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	app.PrefsPath = prefsPath
 	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
 	app.HookPort = "0"
+	app.engineDeltaCoalesceWindow = time.Hour
 	app.background.sessionCacheGeneration = "contract-base-"
 	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true}
 	app.DefaultModels = map[Provider]string{ProviderCodex: "gpt-5-codex"}
@@ -317,6 +319,42 @@ func (e wbContractEnv) waitForEvent(t *testing.T, ch <-chan core.Event, want str
 		return got
 	}
 	return waitForContractEvent(t, ch, want)
+}
+
+func (e wbContractEnv) collectUntilFinished(t *testing.T, ch <-chan core.Event) []core.Event {
+	t.Helper()
+	var collected []core.Event
+	collect := func() bool {
+		for {
+			select {
+			case ev := <-ch:
+				collected = append(collected, ev)
+				if ev.Kind == "thread.finished" {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}
+	if e.tester != nil {
+		frameUntil(t, e.tester, "coalesced contract event stream", collect)
+		return collected
+	}
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case ev := <-ch:
+			collected = append(collected, ev)
+			if ev.Kind == "thread.finished" {
+				return collected
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for coalesced contract event stream")
+			return collected
+		}
+	}
 }
 
 func waitForContractEvent(t *testing.T, ch <-chan core.Event, want string) core.Event {
@@ -1436,6 +1474,65 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				snap, _ = env.backend.ThreadByID(th.ID)
 				if snap.Status != "ready" || !snap.Unread {
 					t.Fatalf("failed transition: status=%q unread=%v", snap.Status, snap.Unread)
+				}
+			})
+		}
+	})
+
+	t.Run("CoalescedSingleSourceEventStream", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				env.runner.mu.Lock()
+				env.runner.onStart = func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) {
+					if req.Prompt != "stream once" {
+						emit(agent.Event{Kind: agent.EventDone})
+						return
+					}
+					for _, chunk := range []string{"Hel", "lo", " world", "!"} {
+						emit(agent.Event{Kind: agent.EventText, Text: chunk})
+					}
+					emit(agent.Event{Kind: agent.EventDone})
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "stream once"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				collected := env.collectUntilFinished(t, events)
+				counts := map[string]int{}
+				first := map[string]int{}
+				for i, ev := range collected {
+					counts[ev.Kind]++
+					if _, ok := first[ev.Kind]; !ok {
+						first[ev.Kind] = i
+					}
+				}
+				if counts["message.delta"] != 1 || counts["thread.finished"] != 1 {
+					t.Fatalf("single-source event counts wrong: counts=%v events=%v", counts, eventKinds(collected))
+				}
+				var delta core.Event
+				for _, ev := range collected {
+					if ev.Kind == "message.delta" {
+						delta = ev
+						break
+					}
+				}
+				payload, _ := delta.Payload.(map[string]any)
+				if payload["thread_id"] != th.ID || payload["message_id"] == "" || payload["delta"] != "Hello world!" {
+					t.Fatalf("coalesced message.delta payload = %#v", delta.Payload)
+				}
+				if first["message.delta"] > first["thread.finished"] {
+					t.Fatalf("message.delta published after thread.finished: %v", eventKinds(collected))
+				}
+				if _, ok := first["message.added"]; !ok {
+					t.Fatalf("missing message.added in event stream: %v", eventKinds(collected))
 				}
 			})
 		}

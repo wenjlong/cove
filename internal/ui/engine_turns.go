@@ -253,7 +253,7 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 	if !eng.HasActiveRun(th.ID) {
 		eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 	}
-	a.publishRemoteEvent("thread.created", map[string]string{"thread_id": th.ID})
+	eng.AnnounceThreadCreated(th.ID)
 	input := coreSendInputFromUI(th, msg)
 	userMsg, err := eng.SendMessage(context.Background(), th.ID, input)
 	if err != nil {
@@ -516,20 +516,31 @@ func (a *App) engineThreadActive(t *Thread) bool {
 	return false
 }
 
-// updateEngineThreadUnread sends explicit desktop unread changes through the
-// Engine, which owns canonical unread state and single-writer persistence.
-func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
+// updateEngineThreadFields sends desktop-originated thread metadata mutations
+// (title, pin, unread) through the Engine so persistence and paired-client
+// events stay canonical.
+func (a *App) updateEngineThreadFields(th *Thread, in core.UpdateThreadInput) (core.Thread, bool) {
 	if a == nil || th == nil || th.IsDemo || a.Engine == nil {
-		return false
+		return core.Thread{}, false
 	}
 	if _, err := a.Engine.ThreadByID(th.ID); err != nil {
-		return false
+		return core.Thread{}, false
 	}
 	if len(th.Messages) > 0 {
 		a.Engine.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 	}
-	updated, err := a.Engine.UpdateThread(context.Background(), th.ID, core.UpdateThreadInput{Unread: &unread})
+	updated, err := a.Engine.UpdateThread(context.Background(), th.ID, in)
 	if err != nil {
+		return core.Thread{}, false
+	}
+	return updated, true
+}
+
+// updateEngineThreadUnread sends explicit desktop unread changes through the
+// Engine, which owns canonical unread state and single-writer persistence.
+func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
+	updated, ok := a.updateEngineThreadFields(th, core.UpdateThreadInput{Unread: &unread})
+	if !ok {
 		return false
 	}
 	if cur := a.threadByID(th.ID); cur != nil {
@@ -537,6 +548,19 @@ func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
 		cur.manualUnread = manual
 		bumpSig(cur.turnRev)
 	}
+	return true
+}
+
+// deleteEngineThreadRecord removes a host-deleted thread from the Engine (when
+// present) so the Engine owns persistence and workspace.updated delivery.
+func (a *App) deleteEngineThreadRecord(threadID string) bool {
+	if a == nil || a.Engine == nil || threadID == "" {
+		return false
+	}
+	if _, err := a.Engine.ThreadByID(threadID); err != nil {
+		return false
+	}
+	_ = a.Engine.DeleteThread(context.Background(), threadID, false, false)
 	return true
 }
 

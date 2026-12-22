@@ -185,6 +185,9 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	if a.Engine != nil {
 		eng := a.Engine
 		a.engineMu.Unlock()
+		if enableHookServer && eng.HookServer() == nil {
+			_ = eng.EnsureHookServer(a.HookPort)
+		}
 		return eng
 	}
 	bus := a.ensureRemoteBus()
@@ -211,6 +214,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		HookFallback:           a.handleEngineHookFallback,
 		DiffObserver:           a.onEngineDiffChanges,
 		DiffThrottle:           throttleDiffWorkerForEngine,
+		DeltaCoalesceWindow:    a.engineDeltaCoalesceWindow,
 		SessionCacheGeneration: a.background.sessionCacheGeneration,
 		OnTurnStart:            a.onEngineTurnStart,
 		OnTurnFinish:           a.onEngineTurnFinish,
@@ -228,6 +232,29 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.configureEnginePersistence(eng)
 	a.syncEngineReposAndPrefs(eng)
 	return eng
+}
+
+// hookServer returns the single Engine-owned loopback hook server, if running.
+func (a *App) hookServer() *agent.HookServer {
+	if a == nil {
+		return nil
+	}
+	a.engineMu.Lock()
+	eng := a.Engine
+	a.engineMu.Unlock()
+	if eng == nil {
+		return nil
+	}
+	return eng.HookServer()
+}
+
+// hookThreadURL resolves the shared per-thread hook URL used by TUI sessions,
+// Bot Turns, desktop approvals/questions, and remote views.
+func (a *App) hookThreadURL(threadID string) string {
+	if hs := a.hookServer(); hs != nil {
+		return hs.ThreadURL(threadID)
+	}
+	return ""
 }
 
 func (a *App) buildRemoteHostInfo() core.HostInfo {

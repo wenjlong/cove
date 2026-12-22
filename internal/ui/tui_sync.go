@@ -105,9 +105,13 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 			a.syncThreadTurn(th)
 			bumpSig(a.sig.chatRev)
 			if !th.IsDemo {
+				if a.Engine != nil {
+					if eng := a.syncEngineForThreadTurn(th); eng != nil {
+						eng.TouchThread(th.ID)
+					}
+				}
 				a.savePreferences()
 			}
-			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 		})
 	}()
 }

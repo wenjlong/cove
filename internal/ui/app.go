@@ -236,14 +236,14 @@ type App struct {
 	diagramCache          diagramCacheStore
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner       agent.Runner
-	background   backgroundRuntime
-	HookServer   *agent.HookServer
-	CLIStatus    map[agent.Provider]agent.CLIStatus
-	CLIAuth      map[agent.Provider]agent.AuthStatus
-	AgentUpdater *agent.CLIUpdater
-	remote       remoteSyncState
-	resident     *residentDesktop
+	Runner                    agent.Runner
+	background                backgroundRuntime
+	engineDeltaCoalesceWindow time.Duration
+	CLIStatus                 map[agent.Provider]agent.CLIStatus
+	CLIAuth                   map[agent.Provider]agent.AuthStatus
+	AgentUpdater              *agent.CLIUpdater
+	remote                    remoteSyncState
+	resident                  *residentDesktop
 	// tailscaleDetect probes the system tailscale CLI for the given listen
 	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
 	// so unit tests never exec external binaries.
@@ -1636,22 +1636,15 @@ func (a *App) closeLocked() {
 			tuiReleases = append(tuiReleases, rel)
 		}
 	}
-	var engHS *agent.HookServer
 	if eng != nil {
-		engHS = eng.HookServer()
 		// Stop in-flight Engine runs and persist their finalized transcripts
 		// before the final workspace save. Keep the closed Engine available so
-		// presentation/TUI sync still writes through the single writer.
+		// presentation/TUI sync still writes through the single writer. The
+		// Engine closes its own loopback hook server.
 		_ = eng.Close()
 	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
-	}
-	if a.HookServer != nil {
-		if a.HookServer != engHS {
-			_ = a.HookServer.Close()
-		}
-		a.HookServer = nil
 	}
 	if a.bots != nil && a.bots.mgr != nil {
 		a.bots.mgr.StopControlServer()
@@ -2371,9 +2364,9 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 		return
 	}
 	var termEnv []string
-	if a.HookServer != nil {
+	if hs := a.hookServer(); hs != nil {
 		termEnv = append(termEnv,
-			"COVE_HOOK_URL="+a.HookServer.ThreadURL(t.ID),
+			"COVE_HOOK_URL="+hs.ThreadURL(t.ID),
 			"COVE_THREAD_ID="+t.ID,
 		)
 	}
@@ -2589,7 +2582,6 @@ func (a *App) publishQueue(t *Thread) {
 	if !t.IsDemo {
 		a.savePreferences()
 	}
-	a.publishRemoteEvent("thread.queue", map[string]string{"thread_id": t.ID})
 }
 
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
@@ -2796,7 +2788,6 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 			tab.ForceScrollBottom = true
 		}
 		a.savePreferences()
-		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		if a.uiCtx != nil && prompt.asyncAnswer == nil {
 			a.uiCtx.Toast(a.t("toast.steeredMessage"))
 		}
@@ -2959,7 +2950,6 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			a.Engine.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
 			a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
 		}
-		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
 		return
 	}
@@ -3942,7 +3932,12 @@ func (a *App) togglePinThread(id string) {
 	if t == nil {
 		return
 	}
-	t.Pinned = !t.Pinned
+	next := !t.Pinned
+	if updated, ok := a.updateEngineThreadFields(t, core.UpdateThreadInput{Pinned: &next}); ok {
+		t.Pinned = updated.Pinned
+	} else {
+		t.Pinned = next
+	}
 	if !t.IsDemo {
 		a.savePreferences()
 	}
@@ -3959,9 +3954,6 @@ func (a *App) cleanupThreadState(threadID, worktreePath string) {
 			delete(a.mdPreviewOverride, k)
 		}
 	}
-	a.remote.lastDeltaMu.Lock()
-	delete(a.remote.lastDeltaAt, threadID)
-	a.remote.lastDeltaMu.Unlock()
 	if worktreePath != "" {
 		for k := range a.modelCatalogs {
 			if k.workDir == worktreePath {
@@ -4007,8 +3999,8 @@ func (a *App) deleteSessionOnly(id string) {
 	}
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
+		a.deleteEngineThreadRecord(id)
 		a.savePreferences()
-		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = title
 }
@@ -4071,8 +4063,10 @@ func (a *App) forgetWorktree(id string) {
 	}
 	a.ActiveFileIdx = 0
 	if !isDemo {
+		for _, rid := range removedIDs {
+			a.deleteEngineThreadRecord(rid)
+		}
 		a.savePreferences()
-		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 }
 
@@ -4120,6 +4114,12 @@ func (a *App) removeRepo(repoID string) {
 	a.Repos = removeRepoByID(a.Repos, repoID)
 	a.cleanupRepoState(repoID)
 	if a.Engine != nil {
+		if !isDemo {
+			for _, tid := range removedIDs {
+				a.deleteEngineThreadRecord(tid)
+			}
+			_ = a.Engine.RemoveRepo(context.Background(), repoID)
+		}
 		a.syncEngineReposAndPrefs(a.Engine)
 	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {

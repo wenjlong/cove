@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -291,6 +292,124 @@ func TestDesktopTurnApprovalAndQuestionThroughEngine(t *testing.T) {
 	})
 	turn.finish()
 	frameUntil(t, tester, "turn finished", func() bool { return th.Status == StatusReady })
+}
+
+func TestDesktopEngineLifecycleEventsEmittedOnceInOrder(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	runner := newDesktopEngineRunner()
+	app.Runner = runner
+	th, tab := prepareEngineTurnTestThread(app)
+	tester.Frame()
+
+	eng := app.ensureEngine()
+	_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
+	defer unsub()
+
+	tab.ComposerInput = "Lifecycle ordering"
+	app.Sync()
+	tester.Frame()
+	app.sendMessageInTab(app.focusedPane(), tab)
+	turn := nextDesktopEngineTurn(t, tester, runner)
+
+	turn.emitEvent(agent.Event{
+		Kind:             agent.EventApproval,
+		ApprovalID:       "ap-life-1",
+		ApprovalHeadline: "Run lifecycle check",
+		ToolLabel:        "Bash",
+		ToolCommand:      "echo lifecycle",
+	})
+	frameUntil(t, tester, "lifecycle approval card", func() bool {
+		return th.Status == StatusWaiting && len(eng.Snapshot().Approvals) == 1
+	})
+	if err := tester.Click(app.t("chat.approveToolLabel")); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	frameUntil(t, tester, "lifecycle approval resolved", func() bool {
+		return len(eng.Snapshot().Approvals) == 0 && th.Status != StatusWaiting
+	})
+
+	turn.emitEvent(agent.Event{
+		Kind:       agent.EventQuestions,
+		QuestionID: "q-life-1",
+		Questions: []agent.QuestionItem{{
+			Prompt: "Pick one", Required: true,
+			Options: []agent.QuestionOption{{Number: 1, Label: "Amber"}, {Number: 2, Label: "Blue"}},
+		}},
+	})
+	frameUntil(t, tester, "lifecycle question card", func() bool {
+		if th.Status != StatusWaiting || len(th.Messages) == 0 {
+			return false
+		}
+		card := th.Messages[len(th.Messages)-1].Questions
+		return card != nil && card.engineQuestionID != "" && tester.HasText("Pick one")
+	})
+	if err := tester.Click("1. Amber"); err != nil {
+		t.Fatalf("pick question option: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
+		t.Fatalf("submit question: %v", err)
+	}
+	frameUntil(t, tester, "lifecycle question answered", func() bool {
+		return th.Status == StatusRunning
+	})
+	turn.finish()
+	frameUntil(t, tester, "lifecycle turn finished", func() bool {
+		return th.Status == StatusReady
+	})
+
+	var collected []core.Event
+	frameUntil(t, tester, "lifecycle event stream", func() bool {
+		for {
+			select {
+			case ev := <-events:
+				collected = append(collected, ev)
+				if ev.Kind == "thread.finished" {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	})
+
+	counts := map[string]int{}
+	first := map[string]int{}
+	for i, ev := range collected {
+		counts[ev.Kind]++
+		if _, ok := first[ev.Kind]; !ok {
+			first[ev.Kind] = i
+		}
+	}
+	for kind, want := range map[string]int{
+		"approval.requested": 1,
+		"approval.resolved":  1,
+		"question.updated":   1,
+		"question.resolved":  1,
+		"thread.finished":    1,
+	} {
+		if counts[kind] != want {
+			t.Fatalf("%s emitted %d times, want %d; events=%v", kind, counts[kind], want, eventKinds(collected))
+		}
+	}
+	if first["approval.requested"] > first["approval.resolved"] {
+		t.Fatalf("approval lifecycle out of order: %v", eventKinds(collected))
+	}
+	if first["question.updated"] > first["question.resolved"] {
+		t.Fatalf("question lifecycle out of order: %v", eventKinds(collected))
+	}
+	if first["approval.resolved"] > first["thread.finished"] || first["question.resolved"] > first["thread.finished"] {
+		t.Fatalf("terminal event arrived before lifecycle resolution: %v", eventKinds(collected))
+	}
+}
+
+func eventKinds(events []core.Event) []string {
+	out := make([]string, len(events))
+	for i, ev := range events {
+		out[i] = ev.Kind
+	}
+	return out
 }
 
 func TestDesktopTextQuestionUsesLocalizedOtherThroughEngine(t *testing.T) {

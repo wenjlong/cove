@@ -62,6 +62,9 @@ data class CoveUiState(
     val taskPermissions: Map<AgentProvider, String> = emptyMap(),
     val diffWrapLines: Boolean = true,
     val selectedDiffFileIdByThread: Map<String, String> = emptyMap(),
+    val prDetailsByThread: Map<String, PRDetails> = emptyMap(),
+    val loadingPRThreadIds: Set<String> = emptySet(),
+    val prErrorByThread: Map<String, String> = emptyMap(),
 
     val showNewTaskSheet: Boolean = false,
     val showQRPairingSheet: Boolean = false,
@@ -1209,6 +1212,160 @@ class CoveStore(
         }
     }
 
+    suspend fun updateThreadServiceTier(threadId: String, serviceTier: String) {
+        val activeClient = client ?: return
+        val prev = _state.value.thread(threadId) ?: return
+        _state.update { cur ->
+            cur.copy(threads = cur.threads.map { th ->
+                if (th.id != threadId) th else th.copy(serviceTier = serviceTier)
+            })
+        }
+        try {
+            val updated = activeClient.updateThreadServiceTier(threadId, serviceTier)
+            _state.update { cur ->
+                cur.copy(threads = cur.threads.map { th ->
+                    if (th.id != threadId) th
+                    else updated.copy(
+                        messages = if (updated.messages.isEmpty()) th.messages else updated.messages,
+                        queuedMessages = updated.queuedMessages ?: th.queuedMessages,
+                        diffs = if (updated.diffs.all { it.lines.isEmpty() } && th.diffs.isNotEmpty()) th.diffs else updated.diffs
+                    )
+                })
+            }
+            val label = prev.serviceTiers.firstOrNull { it.id == serviceTier }?.name
+                ?: serviceTier.ifEmpty { l10n.t("tier.default") }
+            showToast(l10n.t("toast.serviceTierSwitched"), label)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { cur ->
+                cur.copy(threads = cur.threads.map { th ->
+                    if (th.id != threadId) th else th.copy(serviceTier = prev.serviceTier)
+                })
+            }
+            showToast(l10n.t("toast.serviceTierFail"), formatRemoteError(e, l10n))
+        }
+    }
+
+    suspend fun loadThreadPR(threadId: String, refresh: Boolean = false) {
+        val activeClient = client ?: return
+        _state.update { cur ->
+            cur.copy(
+                loadingPRThreadIds = cur.loadingPRThreadIds + threadId,
+                prErrorByThread = cur.prErrorByThread - threadId
+            )
+        }
+        try {
+            val details = if (refresh) activeClient.refreshThreadPR(threadId) else activeClient.fetchThreadPR(threadId)
+            _state.update { cur ->
+                val nextThreads = if (details.found && details.number.isNotBlank()) {
+                    cur.threads.map { th ->
+                        if (th.id != threadId) th
+                        else th.copy(
+                            prNumber = details.number,
+                            prUrl = details.url.ifBlank { th.prUrl }
+                        )
+                    }
+                } else cur.threads
+                cur.copy(
+                    threads = nextThreads,
+                    prDetailsByThread = cur.prDetailsByThread + (threadId to details)
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = formatRemoteError(e, l10n)
+            _state.update { cur ->
+                cur.copy(prErrorByThread = cur.prErrorByThread + (threadId to msg))
+            }
+            if (refresh) {
+                showToast(l10n.t("pr.refreshFailed"), msg)
+            }
+        } finally {
+            _state.update { cur ->
+                cur.copy(loadingPRThreadIds = cur.loadingPRThreadIds - threadId)
+            }
+        }
+    }
+
+    suspend fun fetchPRRunLogs(threadId: String, runId: String): Result<String> {
+        val activeClient = client ?: return Result.failure(CoveRemoteException.NotConnected())
+        return try {
+            Result.success(activeClient.fetchPRRunLogs(threadId, runId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rerunPRRun(threadId: String, runId: String): Boolean {
+        val activeClient = client ?: return false
+        return try {
+            val result = activeClient.rerunPRRun(threadId, runId)
+            if (result.ok) {
+                showToast(l10n.t("pr.rerunSuccess"), result.output.ifBlank { runId })
+                loadThreadPR(threadId, refresh = true)
+                true
+            } else {
+                showToast(l10n.t("pr.rerunFailed"), result.output)
+                false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("pr.rerunFailed"), formatRemoteError(e, l10n))
+            false
+        }
+    }
+
+    suspend fun commitThreadChanges(threadId: String, message: String): Result<GitCommitResult> {
+        val activeClient = client ?: return Result.failure(CoveRemoteException.NotConnected())
+        return try {
+            val result = activeClient.commitThreadChanges(threadId, message.trim())
+            if (result.ok) {
+                showToast(l10n.t("git.commitSuccess"), result.output.ifBlank { message.trim() })
+                loadThreadDetailIfLive(threadId)
+            } else {
+                showToast(l10n.t("git.commitFailed"), result.output)
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("git.commitFailed"), formatRemoteError(e, l10n))
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createThreadPR(threadId: String, title: String, body: String): Result<GitPRResult> {
+        val activeClient = client ?: return Result.failure(CoveRemoteException.NotConnected())
+        return try {
+            val created = activeClient.createThreadPR(threadId, title.trim(), body.trim())
+            _state.update { cur ->
+                cur.copy(threads = cur.threads.map { th ->
+                    if (th.id != threadId) th
+                    else th.copy(
+                        prNumber = created.number.ifBlank { th.prNumber },
+                        prUrl = created.url.ifBlank { th.prUrl }
+                    )
+                })
+            }
+            showToast(
+                l10n.t("git.prCreated"),
+                if (created.number.isNotBlank()) l10n.tf("status.pr", mapOf("number" to created.number)) else created.url
+            )
+            loadThreadPR(threadId, refresh = true)
+            Result.success(created)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("git.createPRFailed"), formatRemoteError(e, l10n))
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteThread(threadId: String, removeWorktree: Boolean, discardIgnored: Boolean = false): Int? {
         val activeClient = client ?: return null
         val title = _state.value.thread(threadId)?.title.orEmpty()
@@ -1221,6 +1378,9 @@ class CoveStore(
                     threadDraftChips = cur.threadDraftChips - threadId,
                     threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
                     approvals = cur.approvals.filterNot { it.threadID == threadId },
+                    prDetailsByThread = cur.prDetailsByThread - threadId,
+                    loadingPRThreadIds = cur.loadingPRThreadIds - threadId,
+                    prErrorByThread = cur.prErrorByThread - threadId,
                     activeThreadId = if (cur.activeThreadId == threadId) null else cur.activeThreadId
                 )
             }
@@ -1343,6 +1503,9 @@ class CoveStore(
                 loadingWorkerDiffIds = emptySet(),
                 sendingAttachmentThreadIds = emptySet(),
                 selectedDiffFileIdByThread = emptyMap(),
+                prDetailsByThread = emptyMap(),
+                loadingPRThreadIds = emptySet(),
+                prErrorByThread = emptyMap(),
                 threadDrafts = emptyMap(),
                 threadDraftChips = emptyMap(),
                 botChatDrafts = emptyMap(),

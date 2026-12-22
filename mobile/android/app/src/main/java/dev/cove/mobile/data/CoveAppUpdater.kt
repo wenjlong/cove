@@ -188,8 +188,13 @@ class CoveAppUpdater(
     ): File = withContext(Dispatchers.IO) {
         updatesDir.mkdirs()
 
-        // Fetch expected SHA-256 from SHA256SUMS.txt when published alongside the APK.
-        val expectedHash = release.checksumsUrl?.let { fetchExpectedSha256(it, release.assetName) }
+        // Fail closed: require a published SHA256SUMS.txt with a valid 64-char hex entry
+        // for the target APK before downloading any bytes.
+        val checksumsUrl = release.checksumsUrl?.trim().orEmpty()
+        if (checksumsUrl.isEmpty()) {
+            throw SecurityException("Missing SHA256SUMS.txt URL for ${release.assetName}")
+        }
+        val expectedHash = fetchExpectedSha256(checksumsUrl, release.assetName)
 
         val targetFile = File(updatesDir, release.assetName)
         val tmpFile = File(updatesDir, "${release.assetName}.part")
@@ -228,7 +233,7 @@ class CoveAppUpdater(
             digest.digest().joinToString("") { "%02x".format(it) }
         }
 
-        if (expectedHash != null && !expectedHash.equals(actualHash, ignoreCase = true)) {
+        if (!expectedHash.equals(actualHash, ignoreCase = true)) {
             tmpFile.delete()
             throw SecurityException("SHA-256 verification failed for ${release.assetName}")
         }
@@ -242,16 +247,27 @@ class CoveAppUpdater(
         targetFile
     }
 
-    private fun fetchExpectedSha256(url: String, assetName: String): String? {
+    private fun fetchExpectedSha256(url: String, assetName: String): String {
         val req = Request.Builder().url(url).header("User-Agent", "CoveAndroid").get().build()
-        val text = httpClient.newCall(req).execute().use { resp ->
-            if (resp.code !in 200..299) return null
-            resp.body?.string().orEmpty()
+        val text = try {
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.code !in 200..299) {
+                    throw SecurityException("Failed to fetch SHA256SUMS.txt (HTTP ${resp.code})")
+                }
+                resp.body?.string().orEmpty()
+            }
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            throw SecurityException("Failed to fetch SHA256SUMS.txt: ${e.message}", e)
         }
         return parseSha256Sums(text, assetName)
+            ?: throw SecurityException("Missing or invalid SHA-256 entry for $assetName")
     }
 
     companion object {
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
         fun parseSha256Sums(content: String, assetName: String): String? {
             for (line in content.lineSequence()) {
                 val trimmed = line.trim()
@@ -260,7 +276,7 @@ class CoveAppUpdater(
                 if (parts.size != 2) continue
                 val hash = parts[0].trim()
                 val file = parts[1].trim().removePrefix("*").substringAfterLast('/')
-                if (file == assetName && hash.length == 64) {
+                if (file == assetName && SHA256_HEX_REGEX.matches(hash)) {
                     return hash.lowercase()
                 }
             }

@@ -14,10 +14,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import java.io.IOException
-import java.net.URLEncoder
 import java.util.UUID
-
-private fun encodeSeg(raw: String): String = URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
 
 private fun mapBotsException(e: Throwable): Throwable =
     if (e is CoveRemoteException.HttpError && (e.code == 404 || e.code == 501)) {
@@ -26,7 +23,7 @@ private fun mapBotsException(e: Throwable): Throwable =
 
 internal suspend fun LiveCoveServeClient.fetchBotsSnapshotImpl(): BotsSnapshot = withContext(Dispatchers.IO) {
     try {
-        val body = send("GET", "api/v1/bots/snapshot", emptyMap(), null)
+        val body = send("GET", listOf("api", "v1", "bots", "snapshot"), emptyMap(), null)
         LiveCoveServeClient.json.decodeFromString(BotsSnapshotDTO.serializer(), body).toDomain()
     } catch (e: Throwable) {
         throw mapBotsException(e)
@@ -103,18 +100,18 @@ internal suspend fun LiveCoveServeClient.createBotImpl(draft: BotCreateDraft): B
         if (draft.model.isNotEmpty()) put("Model", draft.model)
         put("AllowedRepos", buildJsonArray { draft.allowedRepos.forEach { add(JsonPrimitive(it)) } })
     }
-    val body = send("POST", "api/v1/bots", emptyMap(), payload)
+    val body = send("POST", listOf("api", "v1", "bots"), emptyMap(), payload)
     LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain()
 }
 
 internal suspend fun LiveCoveServeClient.deleteBotImpl(id: String) {
     withContext(Dispatchers.IO) {
-        send("DELETE", "api/v1/bots/${encodeSeg(id)}", emptyMap(), null)
+        send("DELETE", listOf("api", "v1", "bots", id), emptyMap(), null)
     }
 }
 
 internal suspend fun LiveCoveServeClient.toggleBotPauseImpl(id: String): Boolean = withContext(Dispatchers.IO) {
-    val body = send("POST", "api/v1/bots/${encodeSeg(id)}/pause", emptyMap(), buildJsonObject {})
+    val body = send("POST", listOf("api", "v1", "bots", id, "pause"), emptyMap(), buildJsonObject {})
     LiveCoveServeClient.json.decodeFromString(BotPauseDTO.serializer(), body).paused
 }
 
@@ -131,24 +128,24 @@ internal suspend fun LiveCoveServeClient.patchBotImpl(id: String, patch: BotPatc
         }
         patch.toggleUpkeep?.let { put("toggle_upkeep", it) }
     }
-    val body = send("PATCH", "api/v1/bots/${encodeSeg(id)}", emptyMap(), payload)
+    val body = send("PATCH", listOf("api", "v1", "bots", id), emptyMap(), payload)
     LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain()
 }
 
 internal suspend fun LiveCoveServeClient.createBotChatImpl(botId: String, title: String): BotChat = withContext(Dispatchers.IO) {
-    val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/chats", emptyMap(), buildJsonObject { put("title", title) })
+    val body = send("POST", listOf("api", "v1", "bots", botId, "chats"), emptyMap(), buildJsonObject { put("title", title) })
     LiveCoveServeClient.json.decodeFromString(WireBotChatDTO.serializer(), body).toDomain()
 }
 
 internal suspend fun LiveCoveServeClient.deleteBotChatImpl(botId: String, chatId: String) {
     withContext(Dispatchers.IO) {
-        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}", emptyMap(), null)
+        send("DELETE", listOf("api", "v1", "bots", botId, "chats", chatId), emptyMap(), null)
     }
 }
 
 internal suspend fun LiveCoveServeClient.resetBotChatImpl(botId: String, chatId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}/reset", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "chats", chatId, "reset"), emptyMap(), buildJsonObject {})
     }
 }
 
@@ -156,7 +153,7 @@ internal suspend fun LiveCoveServeClient.sendBotChatMessageImpl(botId: String, c
     withContext(Dispatchers.IO) {
         send(
             "POST",
-            "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}/messages",
+            listOf("api", "v1", "bots", botId, "chats", chatId, "messages"),
             emptyMap(),
             buildJsonObject { put("text", text) }
         )
@@ -165,7 +162,7 @@ internal suspend fun LiveCoveServeClient.sendBotChatMessageImpl(botId: String, c
 
 internal suspend fun LiveCoveServeClient.cancelBotChatImpl(botId: String, chatId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}/cancel", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "chats", chatId, "cancel"), emptyMap(), buildJsonObject {})
     }
 }
 
@@ -180,13 +177,13 @@ internal suspend fun LiveCoveServeClient.dispatchBotWorkerImpl(
         if (repo.isNotEmpty()) put("repo", repo)
         put("prompt", prompt)
     }
-    val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/workers", emptyMap(), payload)
+    val body = send("POST", listOf("api", "v1", "bots", botId, "workers"), emptyMap(), payload)
     LiveCoveServeClient.json.decodeFromString(WireBotWorkerDTO.serializer(), body).toDomain()
 }
 
 internal suspend fun LiveCoveServeClient.fetchBotWorkerDiffImpl(botId: String, workerId: String): List<DiffFile> =
     withContext(Dispatchers.IO) {
-        val body = send("GET", "api/v1/bots/${encodeSeg(botId)}/workers/${encodeSeg(workerId)}/diff", emptyMap(), null)
+        val body = send("GET", listOf("api", "v1", "bots", botId, "workers", workerId, "diff"), emptyMap(), null)
         val dto = LiveCoveServeClient.json.decodeFromString(BotWorkerDiffResponseDTO.serializer(), body)
         dto.files.orEmpty().map { it.toDomain() }
     }
@@ -195,7 +192,7 @@ internal suspend fun LiveCoveServeClient.sendBotWorkerMessageImpl(botId: String,
     withContext(Dispatchers.IO) {
         send(
             "POST",
-            "api/v1/bots/${encodeSeg(botId)}/workers/${encodeSeg(workerId)}/messages",
+            listOf("api", "v1", "bots", botId, "workers", workerId, "messages"),
             emptyMap(),
             buildJsonObject { put("text", text) }
         )
@@ -204,7 +201,7 @@ internal suspend fun LiveCoveServeClient.sendBotWorkerMessageImpl(botId: String,
 
 internal suspend fun LiveCoveServeClient.cancelBotWorkerImpl(botId: String, workerId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/workers/${encodeSeg(workerId)}/cancel", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "workers", workerId, "cancel"), emptyMap(), buildJsonObject {})
     }
 }
 
@@ -212,7 +209,7 @@ internal suspend fun LiveCoveServeClient.resolveBotItemImpl(botId: String, itemI
     withContext(Dispatchers.IO) {
         send(
             "POST",
-            "api/v1/bots/${encodeSeg(botId)}/items/${encodeSeg(itemId)}/resolve",
+            listOf("api", "v1", "bots", botId, "items", itemId, "resolve"),
             emptyMap(),
             buildJsonObject { put("decision", decision) }
         )
@@ -230,7 +227,7 @@ internal suspend fun LiveCoveServeClient.changeBotGoalImpl(botId: String, change
             change.limit?.let { put("limit", it) }
             change.text?.let { put("text", it) }
         }
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/goals", emptyMap(), payload)
+        send("POST", listOf("api", "v1", "bots", botId, "goals"), emptyMap(), payload)
     }
 }
 
@@ -246,55 +243,55 @@ internal suspend fun LiveCoveServeClient.addBotAutomationImpl(botId: String, dra
             if (draft.cronExpr.isNotEmpty()) put("cron", draft.cronExpr)
             if (draft.precheck.isNotEmpty()) put("precheck", draft.precheck)
         }
-        val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/automations", emptyMap(), payload)
+        val body = send("POST", listOf("api", "v1", "bots", botId, "automations"), emptyMap(), payload)
         LiveCoveServeClient.json.decodeFromString(BotAutomationDTO.serializer(), body).toDomain()
     }
 
 internal suspend fun LiveCoveServeClient.deleteBotAutomationImpl(botId: String, autoId: String) {
     withContext(Dispatchers.IO) {
-        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}", emptyMap(), null)
+        send("DELETE", listOf("api", "v1", "bots", botId, "automations", autoId), emptyMap(), null)
     }
 }
 
 internal suspend fun LiveCoveServeClient.toggleBotAutomationImpl(botId: String, autoId: String): Boolean =
     withContext(Dispatchers.IO) {
-        val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}/toggle", emptyMap(), buildJsonObject {})
+        val body = send("POST", listOf("api", "v1", "bots", botId, "automations", autoId, "toggle"), emptyMap(), buildJsonObject {})
         LiveCoveServeClient.json.decodeFromString(BotAutomationToggleDTO.serializer(), body).enabled
     }
 
 internal suspend fun LiveCoveServeClient.runBotAutomationImpl(botId: String, autoId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}/run", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "automations", autoId, "run"), emptyMap(), buildJsonObject {})
     }
 }
 
 internal suspend fun LiveCoveServeClient.addBotMemoryImpl(botId: String, fact: String): BotMemoryEntry =
     withContext(Dispatchers.IO) {
-        val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/memory", emptyMap(), buildJsonObject { put("fact", fact) })
+        val body = send("POST", listOf("api", "v1", "bots", botId, "memory"), emptyMap(), buildJsonObject { put("fact", fact) })
         LiveCoveServeClient.json.decodeFromString(BotMemoryEntryDTO.serializer(), body).toDomain()
     }
 
 internal suspend fun LiveCoveServeClient.updateBotMemoryImpl(botId: String, memId: String, fact: String) {
     withContext(Dispatchers.IO) {
-        send("PATCH", "api/v1/bots/${encodeSeg(botId)}/memory/${encodeSeg(memId)}", emptyMap(), buildJsonObject { put("fact", fact) })
+        send("PATCH", listOf("api", "v1", "bots", botId, "memory", memId), emptyMap(), buildJsonObject { put("fact", fact) })
     }
 }
 
 internal suspend fun LiveCoveServeClient.forgetBotMemoryImpl(botId: String, memId: String) {
     withContext(Dispatchers.IO) {
-        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/memory/${encodeSeg(memId)}", emptyMap(), null)
+        send("DELETE", listOf("api", "v1", "bots", botId, "memory", memId), emptyMap(), null)
     }
 }
 
 internal suspend fun LiveCoveServeClient.tidyBotMemoryImpl(botId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/memory/tidy", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "memory", "tidy"), emptyMap(), buildJsonObject {})
     }
 }
 
 internal suspend fun LiveCoveServeClient.undoBotMemoryTidyImpl(botId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/memory/undo", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "memory", "undo"), emptyMap(), buildJsonObject {})
     }
 }
 
@@ -321,13 +318,13 @@ internal suspend fun LiveCoveServeClient.configureBotConnectorImpl(
             put("config", cfg)
             if (secret.isNotEmpty()) put("secret", secret)
         }
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/connectors", emptyMap(), payload)
+        send("POST", listOf("api", "v1", "bots", botId, "connectors"), emptyMap(), payload)
     }
 }
 
 internal suspend fun LiveCoveServeClient.removeBotConnectorImpl(botId: String, kind: String) {
     withContext(Dispatchers.IO) {
-        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/connectors/${encodeSeg(kind)}", emptyMap(), null)
+        send("DELETE", listOf("api", "v1", "bots", botId, "connectors", kind), emptyMap(), null)
     }
 }
 
@@ -335,7 +332,7 @@ internal suspend fun LiveCoveServeClient.allowBlockedBotSenderImpl(botId: String
     withContext(Dispatchers.IO) {
         send(
             "POST",
-            "api/v1/bots/${encodeSeg(botId)}/allow-blocked",
+            listOf("api", "v1", "bots", botId, "allow-blocked"),
             emptyMap(),
             buildJsonObject { put("message_id", messageId) }
         )
@@ -351,13 +348,13 @@ internal suspend fun LiveCoveServeClient.addBotAllowedUserImpl(botId: String, us
             put("source", user.source.ifBlank { "Channels" })
             if (user.channel.isNotEmpty()) put("channel", user.channel)
         }
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/allowed-users", emptyMap(), payload)
+        send("POST", listOf("api", "v1", "bots", botId, "allowed-users"), emptyMap(), payload)
     }
 }
 
 internal suspend fun LiveCoveServeClient.keepOnlyBotOwnerImpl(botId: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/${encodeSeg(botId)}/keep-only-owner", emptyMap(), buildJsonObject {})
+        send("POST", listOf("api", "v1", "bots", botId, "keep-only-owner"), emptyMap(), buildJsonObject {})
     }
 }
 
@@ -371,19 +368,19 @@ internal suspend fun LiveCoveServeClient.createBotGroupImpl(
         put("member_bot_ids", buildJsonArray { memberBotIds.forEach { add(JsonPrimitive(it)) } })
         put("routing_mode", routingMode)
     }
-    val body = send("POST", "api/v1/bots/groups", emptyMap(), payload)
+    val body = send("POST", listOf("api", "v1", "bots", "groups"), emptyMap(), payload)
     LiveCoveServeClient.json.decodeFromString(WireBotGroupDTO.serializer(), body).toDomain()
 }
 
 internal suspend fun LiveCoveServeClient.deleteBotGroupImpl(id: String) {
     withContext(Dispatchers.IO) {
-        send("DELETE", "api/v1/bots/groups/${encodeSeg(id)}", emptyMap(), null)
+        send("DELETE", listOf("api", "v1", "bots", "groups", id), emptyMap(), null)
     }
 }
 
 internal suspend fun LiveCoveServeClient.sendBotGroupMessageImpl(groupId: String, text: String) {
     withContext(Dispatchers.IO) {
-        send("POST", "api/v1/bots/groups/${encodeSeg(groupId)}/messages", emptyMap(), buildJsonObject { put("text", text) })
+        send("POST", listOf("api", "v1", "bots", "groups", groupId, "messages"), emptyMap(), buildJsonObject { put("text", text) })
     }
 }
 

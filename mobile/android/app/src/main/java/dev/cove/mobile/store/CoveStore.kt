@@ -50,8 +50,11 @@ data class CoveUiState(
     val workerDiffsById: Map<String, List<DiffFile>> = emptyMap(),
     val loadingWorkerDiffIds: Set<String> = emptySet(),
 
-    val composerText: String = "",
-    val composerChips: List<ComposerChip> = emptyList(),
+    val threadDrafts: Map<String, String> = emptyMap(),
+    val threadDraftChips: Map<String, List<ComposerChip>> = emptyMap(),
+    val botChatDrafts: Map<String, String> = emptyMap(),
+    val botGroupDrafts: Map<String, String> = emptyMap(),
+    val botWorkerDrafts: Map<String, String> = emptyMap(),
     val sendingAttachmentThreadIds: Set<String> = emptySet(),
     val permissionMode: PermissionMode = PermissionMode.HOST,
     val threadPermissionOverrides: Map<String, String> = emptyMap(),
@@ -109,8 +112,21 @@ data class CoveUiState(
             }
         }
 
-    fun chipsFor(threadId: String): List<ComposerChip> =
-        composerChips.filter { it.attachmentThreadId == null || it.attachmentThreadId == threadId }
+    val composerText: String
+        get() = activeThreadId?.let { threadDrafts[it] }.orEmpty()
+
+    val composerChips: List<ComposerChip>
+        get() = activeThreadId?.let { threadDraftChips[it] }.orEmpty()
+
+    fun composerTextFor(threadId: String): String = threadDrafts[threadId].orEmpty()
+
+    fun chipsFor(threadId: String): List<ComposerChip> = threadDraftChips[threadId].orEmpty()
+
+    fun botChatDraft(botId: String, chatId: String): String = botChatDrafts["$botId::$chatId"].orEmpty()
+
+    fun botGroupDraft(groupId: String): String = botGroupDrafts[groupId].orEmpty()
+
+    fun botWorkerDraft(botId: String, workerId: String): String = botWorkerDrafts["$botId::$workerId"].orEmpty()
 
     fun permissionChoices(provider: AgentProvider, legacy: Boolean = false): List<PermissionMode> {
         val choices = agents.firstOrNull { it.provider == provider }?.permissions
@@ -291,6 +307,10 @@ class CoveStore(
     @Volatile private var pendingThreadSync = false
     @Volatile private var pendingSnapshotSync = false
     @Volatile private var pendingDiffSync = false
+    @Volatile private var pendingApprovalNotification = false
+    @Volatile private var authExpired = false
+    internal var pendingDeepLink: String? = null
+    private val pendingFinishedThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val pendingAckThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val notifiedApprovalIds = mutableSetOf<String>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -326,6 +346,7 @@ class CoveStore(
             refreshBotsSnapshot(silent = true)
             refreshDevices()
         }
+        consumePendingDeepLink()
     }
 
     private fun attachLiveClient(live: LiveCoveServeClient) {
@@ -335,7 +356,8 @@ class CoveStore(
         diskImageCache.setHostScope(live.credentials.baseURL)
         liveClient = live
         client = live
-        _state.update { it.copy(isLiveMode = true, botsSupported = true) }
+        authExpired = false
+        _state.update { it.copy(isLiveMode = true, botsSupported = true, pairingErrorMessage = null) }
         startSSELoop(live)
         startBotsSSELoop(live)
     }
@@ -379,14 +401,9 @@ class CoveStore(
                     showToast(l10n.t("toast.syncedTitle"), "${h.name} · ${h.latencyMs}ms")
                 }
             }
+            consumePendingDeepLink()
         } catch (_: CoveRemoteException.Unauthorized) {
-            _state.update { cur ->
-                cur.copy(
-                    isSyncing = false,
-                    host = cur.host?.copy(isOnline = false, sseConnected = false)
-                )
-            }
-            showToast(l10n.t("toast.authExpiredTitle"), l10n.t("toast.authExpiredDesc"))
+            handleUnauthorized(cancelMainSse = true)
         } catch (_: Exception) {
             _state.update { cur ->
                 cur.copy(
@@ -401,6 +418,7 @@ class CoveStore(
     }
 
     suspend fun reconnectNow() {
+        authExpired = false
         liveClient?.let {
             startSSELoop(it)
             startBotsSSELoop(it)
@@ -418,7 +436,27 @@ class CoveStore(
         _state.value.activeThreadId?.let { loadThreadDetailIfLive(it, opened = true) }
     }
 
-    private fun startSSELoop(live: LiveCoveServeClient) {
+    internal fun handleUnauthorized(cancelMainSse: Boolean = true) {
+        if (cancelMainSse) sseJob?.cancel()
+        sseJob = null
+        botsSseJob?.cancel()
+        botsSseJob = null
+        val wasExpired = authExpired
+        authExpired = true
+        _state.update { cur ->
+            cur.copy(
+                isSyncing = false,
+                host = cur.host?.copy(isOnline = false, sseConnected = false),
+                pairingErrorMessage = l10n.t("toast.authExpiredDesc"),
+                showQRPairingSheet = if (!wasExpired) true else cur.showQRPairingSheet
+            )
+        }
+        if (!wasExpired) {
+            showToast(l10n.t("toast.authExpiredTitle"), l10n.t("toast.authExpiredDesc"))
+        }
+    }
+
+    internal fun startSSELoop(live: LiveCoveServeClient) {
         sseJob?.cancel()
         sseJob = scope.launch {
             var backoffMs = 500L
@@ -439,6 +477,9 @@ class CoveStore(
                     _state.update { cur -> cur.copy(host = cur.host?.copy(sseConnected = false)) }
                 } catch (_: CancellationException) {
                     break
+                } catch (_: CoveRemoteException.Unauthorized) {
+                    handleUnauthorized(cancelMainSse = false)
+                    break
                 } catch (_: Exception) {
                     _state.update { cur -> cur.copy(host = cur.host?.copy(sseConnected = false)) }
                 }
@@ -448,7 +489,7 @@ class CoveStore(
         }
     }
 
-    private fun handleSSEFrame(frame: CoveSSEFrame) {
+    internal fun handleSSEFrame(frame: CoveSSEFrame) {
         pendingThreadSync = true
         val isLightDelta = frame.event == "message.delta"
         if (!isLightDelta || _state.value.activeThreadId == null) {
@@ -457,8 +498,12 @@ class CoveStore(
         if (frame.event == "diff.updated" || frame.event == "thread.finished" || frame.event == "resync_required") {
             pendingDiffSync = true
         }
-        val finishedTid = if (frame.event == "thread.finished") extractSSEThreadId(frame.data) else null
-        val isApprovalRequested = frame.event == "approval.requested"
+        if (frame.event == "approval.requested") {
+            pendingApprovalNotification = true
+        }
+        if (frame.event == "thread.finished") {
+            extractSSEThreadId(frame.data)?.let { pendingFinishedThreadIds.add(it) }
+        }
         if (frame.event == "thread.finished" || frame.event == "approval.requested" || frame.event == "question.updated") {
             val eventTid = extractSSEThreadId(frame.data)
             if (eventTid != null && inForeground && _state.value.activeThreadId == eventTid) {
@@ -470,54 +515,67 @@ class CoveStore(
 
         if (sseSyncJob?.isActive == true) return
         sseSyncJob = scope.launch {
-            do {
-                val needThread = pendingThreadSync
-                val needSnap = pendingSnapshotSync
-                val needDiffs = pendingDiffSync
-                pendingThreadSync = false
-                pendingSnapshotSync = false
-                pendingDiffSync = false
+            try {
+                do {
+                    val needThread = pendingThreadSync
+                    val needSnap = pendingSnapshotSync
+                    val needDiffs = pendingDiffSync
+                    val needApprovalNotif = pendingApprovalNotification
+                    val finishedIds = synchronized(pendingFinishedThreadIds) {
+                        val copy = pendingFinishedThreadIds.toList()
+                        pendingFinishedThreadIds.clear()
+                        copy
+                    }
+                    pendingThreadSync = false
+                    pendingSnapshotSync = false
+                    pendingDiffSync = false
+                    pendingApprovalNotification = false
 
-                val openId = _state.value.activeThreadId
-                if (needThread && openId != null) {
-                    val ack = pendingAckThreadIds.remove(openId)
-                    if (needDiffs) loadThreadDetailIfLive(openId, opened = ack)
-                    else loadThreadMessagesOnlyIfLive(openId, opened = ack)
-                }
-                if (needSnap) {
-                    refreshSnapshot(silent = true)
-                }
+                    val openId = _state.value.activeThreadId
+                    if (needThread && openId != null) {
+                        val ack = pendingAckThreadIds.remove(openId)
+                        if (needDiffs) loadThreadDetailIfLive(openId, opened = ack)
+                        else loadThreadMessagesOnlyIfLive(openId, opened = ack)
+                    }
+                    if (needSnap) {
+                        refreshSnapshot(silent = true)
+                    }
 
-                if (_state.value.notifyApprovals) {
-                    if (isApprovalRequested) {
-                        for (gate in _state.value.pendingApprovals) {
-                            if (notifiedApprovalIds.add(gate.id)) {
-                                notifier.notify(
-                                    id = gate.id.hashCode(),
-                                    title = "${gate.provider.displayName} · ${gate.toolName}",
-                                    body = "$ ${gate.command}",
-                                    threadId = gate.threadID
-                                )
+                    if (_state.value.notifyApprovals) {
+                        if (needApprovalNotif) {
+                            for (gate in _state.value.pendingApprovals) {
+                                if (notifiedApprovalIds.add(gate.id)) {
+                                    notifier.notify(
+                                        id = gate.id.hashCode(),
+                                        title = "${gate.provider.displayName} · ${gate.toolName}",
+                                        body = "$ ${gate.command}",
+                                        threadId = gate.threadID
+                                    )
+                                }
+                            }
+                        }
+                        for (finishedTid in finishedIds) {
+                            if (_state.value.activeThreadId != finishedTid) {
+                                val th = _state.value.thread(finishedTid)
+                                if (th != null) {
+                                    notifier.notify(
+                                        id = finishedTid.hashCode(),
+                                        title = l10n.tf("notif.finishedTitle", mapOf("title" to th.title)),
+                                        body = th.snippet.ifBlank { l10n.t("notif.finishedBody") },
+                                        threadId = finishedTid
+                                    )
+                                }
                             }
                         }
                     }
-                    if (finishedTid != null && _state.value.activeThreadId != finishedTid) {
-                        val th = _state.value.thread(finishedTid)
-                        if (th != null) {
-                            notifier.notify(
-                                id = finishedTid.hashCode(),
-                                title = l10n.tf("notif.finishedTitle", mapOf("title" to th.title)),
-                                body = th.snippet.ifBlank { l10n.t("notif.finishedBody") },
-                                threadId = finishedTid
-                            )
-                        }
-                    }
-                }
 
-                if (pendingThreadSync || pendingSnapshotSync || pendingDiffSync) {
-                    delay(50)
-                }
-            } while (isActive && (pendingThreadSync || pendingSnapshotSync || pendingDiffSync))
+                    if (pendingThreadSync || pendingSnapshotSync || pendingDiffSync || pendingApprovalNotification || pendingFinishedThreadIds.isNotEmpty()) {
+                        delay(50)
+                    }
+                } while (isActive && (pendingThreadSync || pendingSnapshotSync || pendingDiffSync || pendingApprovalNotification || pendingFinishedThreadIds.isNotEmpty()))
+            } finally {
+                sseSyncJob = null
+            }
         }
     }
 
@@ -574,7 +632,17 @@ class CoveStore(
     fun setDetailTab(tab: DetailTab) = _state.update { it.copy(detailTab = tab) }
     fun setShowNewTaskSheet(show: Boolean) = _state.update { it.copy(showNewTaskSheet = show) }
     fun setShowQRPairingSheet(show: Boolean) = _state.update { it.copy(showQRPairingSheet = show, pairingErrorMessage = if (show) null else it.pairingErrorMessage) }
-    fun setComposerText(text: String) = _state.update { it.copy(composerText = text) }
+    fun setComposerText(text: String) {
+        val tid = _state.value.activeThreadId ?: return
+        setComposerText(tid, text)
+    }
+
+    fun setComposerText(threadId: String, text: String) {
+        _state.update { cur ->
+            val nextDrafts = if (text.isEmpty()) cur.threadDrafts - threadId else cur.threadDrafts + (threadId to text)
+            cur.copy(threadDrafts = nextDrafts)
+        }
+    }
     fun toggleDiffWrapLines() = _state.update { it.copy(diffWrapLines = !it.diffWrapLines) }
     fun selectDiffFile(threadId: String, fileId: String) = _state.update {
         it.copy(selectedDiffFileIdByThread = it.selectedDiffFileIdByThread + (threadId to fileId))
@@ -630,31 +698,80 @@ class CoveStore(
     }
 
     fun handleDeepLink(rawUri: String) {
-        if (!rawUri.startsWith("cove://")) return
-        when {
-            rawUri.startsWith("cove://pair") -> {
+        val uri = runCatching { java.net.URI(rawUri.trim()) }.getOrNull() ?: return
+        if (!uri.scheme.equals("cove", ignoreCase = true)) return
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty()
+        val rawQuery = uri.rawQuery.orEmpty()
+        when (host) {
+            "pair" -> {
+                pendingDeepLink = null
                 _state.update { it.copy(activeTab = RootTab.HOST) }
                 scope.launch { pairHost(rawUri) }
             }
-            rawUri.startsWith("cove://thread/") -> {
-                val rest = rawUri.removePrefix("cove://thread/")
-                val tid = rest.substringBefore('?')
-                val wantDiff = rest.contains("tab=diff")
+            "thread" -> {
+                val tid = path.trim('/').substringBefore('/').trim()
+                if (tid.isEmpty()) return
+                val params = parseQueryParams(rawQuery)
+                val wantDiff = params["tab"].equals("diff", ignoreCase = true)
                 if (_state.value.thread(tid) != null) {
+                    pendingDeepLink = null
                     _state.update { it.copy(activeTab = RootTab.INBOX) }
                     openThread(tid, if (wantDiff) DetailTab.DIFF else DetailTab.CHAT)
+                } else {
+                    pendingDeepLink = rawUri
                 }
             }
-            rawUri.startsWith("cove://tab/") -> {
-                val tabName = rawUri.removePrefix("cove://tab/").substringBefore('?')
+            "tab" -> {
+                pendingDeepLink = null
+                val tabName = path.trim('/').substringBefore('/').lowercase()
                 val target = when (tabName) {
                     "projects" -> RootTab.PROJECTS
+                    "bots" -> RootTab.BOTS
                     "host" -> RootTab.HOST
                     else -> RootTab.INBOX
                 }
-                _state.update { it.copy(activeThreadId = null, activeTab = target) }
+                _state.update {
+                    it.copy(
+                        activeThreadId = null,
+                        activeBotRoute = null,
+                        activeWorkerRoute = null,
+                        activeTab = target
+                    )
+                }
             }
         }
+    }
+
+    internal fun consumePendingDeepLink() {
+        val pending = pendingDeepLink ?: return
+        val uri = runCatching { java.net.URI(pending.trim()) }.getOrNull() ?: run {
+            pendingDeepLink = null
+            return
+        }
+        if (uri.scheme.equals("cove", ignoreCase = true) && uri.host.equals("thread", ignoreCase = true)) {
+            val tid = uri.path.orEmpty().trim('/').substringBefore('/').trim()
+            if (tid.isNotEmpty() && _state.value.thread(tid) != null) {
+                pendingDeepLink = null
+                handleDeepLink(pending)
+            }
+        } else {
+            pendingDeepLink = null
+            handleDeepLink(pending)
+        }
+    }
+
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        for (part in rawQuery.split('&')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val k = runCatching { java.net.URLDecoder.decode(part.substring(0, eq), "UTF-8") }.getOrNull() ?: continue
+            val v = runCatching { java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8") }.getOrNull() ?: continue
+            result[k] = v
+        }
+        return result
     }
 
     // MARK: - Settings
@@ -715,6 +832,7 @@ class CoveStore(
 
     fun resolveApproval(id: String, decision: ApprovalDecision) {
         val gate = _state.value.approvals.firstOrNull { it.id == id } ?: return
+        val prevThread = _state.value.thread(gate.threadID)
         val allowed = decision != ApprovalDecision.DENIED
         _state.update { cur ->
             cur.copy(
@@ -735,17 +853,39 @@ class CoveStore(
         }
         showToast(title, if (allowed) l10n.t("toast.approvalResumed") else l10n.t("toast.approvalPaused"))
         client?.let { activeClient ->
-            scope.launch { runCatching { activeClient.resolveApproval(id, decision) } }
+            scope.launch {
+                try {
+                    activeClient.resolveApproval(id, decision)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { cur ->
+                        cur.copy(
+                            approvals = cur.approvals.map { if (it.id == id) gate else it },
+                            threads = if (prevThread == null) cur.threads else cur.threads.map { th ->
+                                if (th.id == prevThread.id) th.copy(status = prevThread.status, snippet = prevThread.snippet) else th
+                            }
+                        )
+                    }
+                    showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+                }
+            }
         }
     }
 
     // MARK: - Composer, Chips, Stop, Model Switch, Delete
 
-    fun quoteFileInChat(file: DiffFile) {
+    fun quoteFileInChat(file: DiffFile, threadId: String? = null) {
+        val tid = threadId ?: _state.value.activeThreadId ?: return
         _state.update { cur ->
-            val exists = cur.composerChips.any { it.label == file.path && it.kind == ComposerChip.Kind.FILE }
-            val nextChips = if (exists) cur.composerChips else cur.composerChips + ComposerChip(label = file.path, kind = ComposerChip.Kind.FILE)
-            cur.copy(composerChips = nextChips, detailTab = DetailTab.CHAT)
+            val existing = cur.threadDraftChips[tid].orEmpty()
+            val exists = existing.any { it.label == file.path && it.kind == ComposerChip.Kind.FILE && it.attachmentData == null }
+            val nextChips = if (exists) existing else existing + ComposerChip(
+                label = file.path,
+                kind = ComposerChip.Kind.FILE,
+                attachmentThreadId = tid
+            )
+            cur.copy(threadDraftChips = cur.threadDraftChips + (tid to nextChips), detailTab = DetailTab.CHAT)
         }
         showToast(l10n.t("toast.quotedTitle"), l10n.tf("toast.quotedDesc", mapOf("path" to file.path)))
     }
@@ -764,11 +904,20 @@ class CoveStore(
             attachmentData = data,
             attachmentThreadId = threadId
         )
-        _state.update { it.copy(composerChips = it.composerChips + chip) }
+        _state.update { cur ->
+            val existing = cur.threadDraftChips[threadId].orEmpty()
+            cur.copy(threadDraftChips = cur.threadDraftChips + (threadId to (existing + chip)))
+        }
     }
 
-    fun removeChip(id: String) {
-        _state.update { cur -> cur.copy(composerChips = cur.composerChips.filterNot { it.id == id }) }
+    fun removeChip(id: String, threadId: String? = null) {
+        val tid = threadId ?: _state.value.activeThreadId ?: return
+        _state.update { cur ->
+            val next = cur.threadDraftChips[tid].orEmpty().filterNot { it.id == id }
+            cur.copy(
+                threadDraftChips = if (next.isEmpty()) cur.threadDraftChips - tid else cur.threadDraftChips + (tid to next)
+            )
+        }
     }
 
     suspend fun answerQuestion(threadId: String, questionId: String, answers: List<AgentQuestionAnswer>?) {
@@ -797,12 +946,15 @@ class CoveStore(
         }
         val state = _state.value
         val thread = state.thread(threadId) ?: return
-        val trimmed = state.composerText.trim()
+        val originalDraft = state.composerTextFor(threadId)
+        val trimmed = originalDraft.trim()
         val chips = state.chipsFor(threadId)
         val hasUploads = chips.any { it.attachmentData != null }
         if ((trimmed.isEmpty() && !hasUploads) || thread.hasPendingQuestion || threadId in state.sendingAttachmentThreadIds) return
 
         val waitsForHost = liveClient != null && thread.status != ThreadStatus.READY
+        val prevStatus = thread.status
+        val prevSnippet = thread.snippet
         val summary = if (chips.isEmpty()) null else chips.joinToString(" · ") { it.summaryLabel }
         val userTurn = ChatTurn(role = ChatTurn.Role.USER, text = trimmed, attachedSummary = summary)
         val assistantId = UUID.randomUUID().toString()
@@ -810,8 +962,8 @@ class CoveStore(
 
         _state.update { cur ->
             cur.copy(
-                composerText = "",
-                composerChips = cur.composerChips.filterNot { it.attachmentThreadId == null || it.attachmentThreadId == threadId },
+                threadDrafts = cur.threadDrafts - threadId,
+                threadDraftChips = cur.threadDraftChips - threadId,
                 sendingAttachmentThreadIds = if (hasUploads) cur.sendingAttachmentThreadIds + threadId else cur.sendingAttachmentThreadIds,
                 threads = cur.threads.map { th ->
                     if (th.id != threadId || waitsForHost) th
@@ -846,23 +998,37 @@ class CoveStore(
                 loadThreadMessagesOnlyIfLive(threadId)
             }
         } catch (e: Exception) {
-            if (e is CancellationException && !hasUploads) throw e
             val questionPending = e is CoveRemoteException.HttpError && e.code == 409
-            val restore = questionPending || hasUploads || waitsForHost
             _state.update { cur ->
-                val active = cur.activeThreadId == threadId
-                val restoreDraft = restore && active
-                val restoredChips = if (restore && cur.thread(threadId) != null) chips.filter {
-                    (it.attachmentData != null || active) && cur.composerChips.none { existing -> existing.id == it.id }
-                } else emptyList()
+                val threadExists = cur.thread(threadId) != null
+                val nextDrafts = if (!threadExists || originalDraft.isEmpty()) {
+                    cur.threadDrafts
+                } else {
+                    val existingDraft = cur.threadDrafts[threadId].orEmpty()
+                    val mergedDraft = when {
+                        existingDraft.isEmpty() -> originalDraft
+                        existingDraft == originalDraft -> existingDraft
+                        else -> "$originalDraft\n$existingDraft"
+                    }
+                    cur.threadDrafts + (threadId to mergedDraft)
+                }
+                val nextChipsMap = if (!threadExists || chips.isEmpty()) {
+                    cur.threadDraftChips
+                } else {
+                    val existingChips = cur.threadDraftChips[threadId].orEmpty()
+                    val toRestore = chips.filter { chip -> existingChips.none { it.id == chip.id } }
+                    if (toRestore.isEmpty()) cur.threadDraftChips
+                    else cur.threadDraftChips + (threadId to (toRestore + existingChips))
+                }
                 cur.copy(
-                    composerText = if (restoreDraft && cur.composerText.isEmpty()) state.composerText else cur.composerText,
-                    composerChips = cur.composerChips + restoredChips,
+                    threadDrafts = nextDrafts,
+                    threadDraftChips = nextChipsMap,
                     threads = cur.threads.map { th ->
-                        if (th.id != threadId || th.messages.none { it.id == assistantId }) th
+                        if (th.id != threadId || th.messages.none { it.id == assistantId || it.id == userTurn.id }) th
                         else th.copy(
-                            status = if (restore) thread.status else ThreadStatus.READY,
-                            messages = th.messages.filterNot { it.id == assistantId || restore && it.id == userTurn.id }
+                            status = prevStatus,
+                            snippet = prevSnippet,
+                            messages = th.messages.filterNot { it.id == assistantId || it.id == userTurn.id }
                         )
                     }
                 )
@@ -1013,8 +1179,8 @@ class CoveStore(
             _state.update { cur ->
                 cur.copy(
                     threads = cur.threads.filterNot { it.id == threadId },
-                    composerChips = cur.composerChips.filterNot { it.attachmentThreadId == threadId },
-
+                    threadDrafts = cur.threadDrafts - threadId,
+                    threadDraftChips = cur.threadDraftChips - threadId,
                     threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
                     approvals = cur.approvals.filterNot { it.threadID == threadId },
                     activeThreadId = if (cur.activeThreadId == threadId) null else cur.activeThreadId
@@ -1079,7 +1245,17 @@ class CoveStore(
         sseSyncJob?.cancel(); sseSyncJob = null
         botsSseJob?.cancel(); botsSseJob = null
         botsSseSyncJob?.cancel(); botsSseSyncJob = null
+        toastJob?.cancel(); toastJob = null
         pendingBotsSseRefresh = false
+        knownPendingBotItemIds = emptySet()
+        hasLoadedBotsSnapshotOnce = false
+        pendingThreadSync = false
+        pendingSnapshotSync = false
+        pendingDiffSync = false
+        pendingApprovalNotification = false
+        authExpired = false
+        pendingDeepLink = null
+        pendingFinishedThreadIds.clear()
         liveClient = null
         client = null
         imageCache.clear()
@@ -1088,27 +1264,54 @@ class CoveStore(
         pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()
         prefs.clearCredentials()
+        prefs.lastTaskRepoPath = null
+        prefs.lastTaskAgent = null
+        prefs.permissionMode = PermissionMode.HOST
+        AgentProvider.entries.forEach { prefs.saveTaskPermission(it, "") }
         _state.update {
             it.copy(
                 isLiveMode = false,
+                isSyncing = false,
+                isBotsSyncing = false,
+                isPairingInProgress = false,
+                pairingErrorMessage = null,
+                detailTab = DetailTab.CHAT,
+                inboxFilter = InboxFilter.ALL,
                 host = null,
                 repos = emptyList(),
                 agents = emptyList(),
                 threads = emptyList(),
                 threadPermissionOverrides = emptyMap(),
+                taskPermissions = emptyMap(),
+                permissionMode = PermissionMode.HOST,
                 approvals = emptyList(),
                 pairedDevices = emptyList(),
                 bots = emptyList(),
                 botGroups = emptyList(),
                 botGoals = emptyMap(),
+                botModes = emptyMap(),
+                botConnectorStatus = emptyMap(),
                 botActiveRuns = emptyList(),
                 botRepos = emptyList(),
                 botsSupported = true,
+                botsFilter = BotsFilter.ALL,
                 activeBotRoute = null,
                 activeWorkerRoute = null,
                 workerDiffsById = emptyMap(),
                 loadingWorkerDiffIds = emptySet(),
-                composerChips = it.composerChips.filter { chip -> chip.attachmentData == null },
+                sendingAttachmentThreadIds = emptySet(),
+                selectedDiffFileIdByThread = emptyMap(),
+                threadDrafts = emptyMap(),
+                threadDraftChips = emptyMap(),
+                botChatDrafts = emptyMap(),
+                botGroupDrafts = emptyMap(),
+                botWorkerDrafts = emptyMap(),
+                showNewTaskSheet = false,
+                showQRPairingSheet = false,
+                showQuickCreateSheet = false,
+                showCreateBotSheet = false,
+                showCreateGroupSheet = false,
+                toast = null,
                 activeThreadId = null
             )
         }

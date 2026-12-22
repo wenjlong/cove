@@ -530,6 +530,9 @@ object BotAvatarSpec {
 }
 
 object BotDiffBuilder {
+    const val MAX_INPUT_LINES = 300
+    const val MAX_OUTPUT_LINES = 400
+
     fun buildDiffFile(
         name: String,
         path: String,
@@ -541,8 +544,9 @@ object BotDiffBuilder {
         val newLines = if (newContent.isEmpty()) emptyList() else newContent.split("\n")
 
         // LCS table bounded for fast mobile diff rendering.
-        val m = minOf(oldLines.size, 300)
-        val n = minOf(newLines.size, 300)
+        val m = minOf(oldLines.size, MAX_INPUT_LINES)
+        val n = minOf(newLines.size, MAX_INPUT_LINES)
+        val inputTruncated = oldLines.size > MAX_INPUT_LINES || newLines.size > MAX_INPUT_LINES
         val dp = Array(m + 1) { IntArray(n + 1) }
         for (i in m - 1 downTo 0) {
             for (j in n - 1 downTo 0) {
@@ -559,7 +563,7 @@ object BotDiffBuilder {
         var deleted = 0
         var i = 0
         var j = 0
-        while ((i < m || j < n) && lines.size < 400) {
+        while ((i < m || j < n) && lines.size < MAX_OUTPUT_LINES) {
             when {
                 i < m && j < n && oldLines[i] == newLines[j] -> {
                     lines += DiffLine(kind = DiffLine.Kind.CONTEXT, lineNumber = j + 1, text = newLines[j])
@@ -579,7 +583,23 @@ object BotDiffBuilder {
             }
         }
 
+        val outputTruncated = i < m || j < n
+        val truncated = inputTruncated || outputTruncated
+        if (truncated) {
+            lines += DiffLine(
+                id = "truncated-$i-$j",
+                kind = DiffLine.Kind.CONTEXT,
+                lineNumber = maxOf(i, j) + 1,
+                text = "... (diff truncated: showing $i/${oldLines.size} old lines, $j/${newLines.size} new lines)"
+            )
+        }
+
         val displayName = name.ifBlank { path.substringAfterLast('/') }
+        val hunkHeader = if (truncated) {
+            "@@ -1,$i +1,$j @@ (truncated from -1,${oldLines.size} +1,${newLines.size})"
+        } else {
+            "@@ -1,$i +1,$j @@"
+        }
         return DiffFile(
             id = path.ifBlank { displayName },
             name = displayName,
@@ -587,7 +607,7 @@ object BotDiffBuilder {
             changeKind = changeKind.ifBlank { "M" },
             added = added,
             deleted = deleted,
-            hunkHeader = "@@ -1,${oldLines.size} +1,${newLines.size} @@",
+            hunkHeader = hunkHeader,
             lines = lines
         )
     }

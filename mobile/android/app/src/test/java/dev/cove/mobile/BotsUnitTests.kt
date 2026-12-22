@@ -462,4 +462,104 @@ class BotsUnitTests {
         assertTrue(notified[0].first.contains("Alpha Bot"))
         assertEquals("Deploy staging", notified[0].second)
     }
+
+    @Test
+    fun diffBuilderMarksTruncationForInputAndOutputCaps() {
+        // Input cap: >300 lines
+        val bigOld = (1..350).joinToString("\n") { "line-$it" }
+        val bigNew = (1..320).joinToString("\n") { "line-$it" }
+        val inputTrunc = BotDiffBuilder.buildDiffFile("big.kt", "src/big.kt", "M", bigOld, bigNew)
+        assertTrue(inputTrunc.hunkHeader.contains("truncated"))
+        assertTrue(inputTrunc.hunkHeader.contains("350"))
+        assertTrue(inputTrunc.hunkHeader.contains("320"))
+        assertTrue(inputTrunc.lines.last().text.contains("diff truncated"))
+
+        // Output cap: <=300 old & <=300 new totally different lines -> 400 emitted + truncation marker
+        val oldDisjoint = (1..250).joinToString("\n") { "old-$it" }
+        val newDisjoint = (1..250).joinToString("\n") { "new-$it" }
+        val outTrunc = BotDiffBuilder.buildDiffFile("out.kt", "src/out.kt", "M", oldDisjoint, newDisjoint)
+        assertEquals(BotDiffBuilder.MAX_OUTPUT_LINES + 1, outTrunc.lines.size)
+        assertTrue(outTrunc.lines.last().text.contains("diff truncated"))
+        assertTrue(outTrunc.hunkHeader.contains("truncated"))
+    }
+
+    @Test
+    fun botDraftsAreIsolatedAndSendFailuresRollBack() = runTest {
+        val backend = SyntheticBotsBackend()
+        val failingClient = object : CoveBackendClient by backend {
+            override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
+                throw CoveRemoteException.HttpError(500, "chat failed")
+            }
+            override suspend fun sendBotGroupMessage(groupId: String, text: String) {
+                throw CoveRemoteException.HttpError(500, "group failed")
+            }
+            override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {
+                throw CoveRemoteException.HttpError(500, "worker failed")
+            }
+        }
+        val store = CoveStore(
+            client = failingClient,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+
+        // Draft isolation across bot chats
+        store.setBotChatDraft("bot-1", "ch-1", "lane 1 draft")
+        store.setBotChatDraft("bot-1", "ch-2", "lane 2 draft")
+        store.setBotGroupDraft("grp-1", "group draft")
+        store.setBotWorkerDraft("bot-1", "wk-1", "worker draft")
+        assertEquals("lane 1 draft", store.state.value.botChatDraft("bot-1", "ch-1"))
+        assertEquals("lane 2 draft", store.state.value.botChatDraft("bot-1", "ch-2"))
+        assertEquals("group draft", store.state.value.botGroupDraft("grp-1"))
+        assertEquals("worker draft", store.state.value.botWorkerDraft("bot-1", "wk-1"))
+
+        val beforeChatCount = store.state.value.bot("bot-1")!!.chats.first { it.id == "ch-1" }.messages.size
+        store.sendBotChatMessage("bot-1", "ch-1", "lane 1 draft")
+        assertEquals("lane 1 draft", store.state.value.botChatDraft("bot-1", "ch-1"))
+        assertEquals(beforeChatCount, store.state.value.bot("bot-1")!!.chats.first { it.id == "ch-1" }.messages.size)
+        assertNotNull(store.state.value.toast)
+
+        val beforeGroupCount = store.state.value.botGroup("grp-1")!!.messages.size
+        store.sendBotGroupMessage("grp-1", "group draft")
+        assertEquals("group draft", store.state.value.botGroupDraft("grp-1"))
+        assertEquals(beforeGroupCount, store.state.value.botGroup("grp-1")!!.messages.size)
+
+        store.sendBotWorkerMessage("bot-1", "wk-1", "worker draft")
+        assertEquals("worker draft", store.state.value.botWorkerDraft("bot-1", "wk-1"))
+    }
+
+    @Test
+    fun resolveBotItemIsFailSafeOnBiometricsAndRollsBackOnError() = runTest {
+        val backend = SyntheticBotsBackend()
+        val bio = StubBiometrics(approve = false)
+        val failingClient = object : CoveBackendClient by backend {
+            override suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {
+                throw CoveRemoteException.HttpError(500, "resolve failed")
+            }
+        }
+        val store = CoveStore(
+            client = failingClient,
+            authenticator = bio,
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+        val originalItem = store.state.value.bot("bot-1")!!.items.first()
+
+        // Localized / unknown decisions MUST require biometrics (fail-safe)
+        store.resolveBotItem("bot-1", "item-1", "拒绝")
+        store.resolveBotItem("bot-1", "item-1", "取消")
+        store.resolveBotItem("bot-1", "item-1", "暂缓")
+        store.resolveBotItem("bot-1", "item-1", "Approve later")
+        assertEquals(4, bio.calls)
+        assertEquals(originalItem, store.state.value.bot("bot-1")!!.items.first())
+
+        // Exact semantic denial skips biometrics and rolls back on failure with toast
+        store.resolveBotItem("bot-1", "item-1", "DENIED")
+        assertEquals(4, bio.calls)
+        assertEquals(originalItem, store.state.value.bot("bot-1")!!.items.first())
+        assertNotNull(store.state.value.toast)
+    }
 }

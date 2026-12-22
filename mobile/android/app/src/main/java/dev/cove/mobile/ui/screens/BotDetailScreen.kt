@@ -59,7 +59,6 @@ fun BotDetailScreen(
     var configSection by remember(botId) { mutableStateOf(BotConfigSection.CONNECTORS) }
     var memFileTab by remember(botId) { mutableStateOf(BotMemoryFileTab.MEMORY) }
     var expandedWorklogs by remember(botId) { mutableStateOf(setOf<String>()) }
-    var draftText by remember(botId) { mutableStateOf("") }
     var soulDraft by remember(botId) { mutableStateOf(bot?.soul.orEmpty()) }
     var lastSyncedSoul by remember(botId) { mutableStateOf(bot?.soul.orEmpty()) }
     var heartbeatDraft by remember(botId) { mutableStateOf(bot?.heartbeat.orEmpty()) }
@@ -191,6 +190,7 @@ fun BotDetailScreen(
             BotDetailTab.CHAT -> {
                 val chat = bot.chats.firstOrNull { it.id == activeChatId } ?: bot.chats.firstOrNull()
                 val chatId = chat?.id.orEmpty()
+                val draftText = state.botChatDraft(bot.id, chatId)
                 val isStreaming = state.isBotChatStreaming(bot.id, chatId)
                 val listState = rememberLazyListState()
                 val msgs = chat?.messages.orEmpty()
@@ -385,7 +385,7 @@ fun BotDetailScreen(
                             }
                             BasicTextField(
                                 value = draftText,
-                                onValueChange = { draftText = it },
+                                onValueChange = { store.setBotChatDraft(bot.id, chatId, it) },
                                 textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
                                 cursorBrush = SolidColor(pal.text),
                                 maxLines = 4,
@@ -426,7 +426,7 @@ fun BotDetailScreen(
                                         .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
                                         .clickable(enabled = canSend) {
                                             val text = draftText
-                                            draftText = ""
+                                            store.setBotChatDraft(bot.id, chatId, "")
                                             scope.launch { store.sendBotChatMessage(bot.id, chatId, text) }
                                         },
                                     contentAlignment = Alignment.Center

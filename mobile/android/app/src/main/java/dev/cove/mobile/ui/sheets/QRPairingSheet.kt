@@ -44,6 +44,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
+import dev.cove.mobile.data.LiveCoveServeClient
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.CovePrimaryButton
@@ -344,7 +345,7 @@ private fun CameraXQRPreview(onScanned: (String, () -> Unit) -> Unit) {
                 }
                 analysis.setAnalyzer(executor) { image ->
                     decodeQRFromImage(image, reader)?.let { raw ->
-                        if (raw.startsWith("cove://pair")) {
+                        if (LiveCoveServeClient.parsePairingUri(raw) != null) {
                             val seenAt = SystemClock.elapsedRealtime()
                             ContextCompat.getMainExecutor(ctx).execute {
                                 if (!executor.isShutdown && scan.begin(raw, seenAt)) {

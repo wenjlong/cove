@@ -1,5 +1,13 @@
 {
   "approval.allow": "Allow",
+  "error.forbiddenScope": "Für diese Aktion ist die Berechtigung {scope} erforderlich. Koppeln Sie dieses Gerät erneut mit {scope}-Zugriff vom Host.",
+  "error.insecurePublicHttp": "Öffentliche Hosts müssen HTTPS verwenden. Unverschlüsseltes HTTP ist nur für localhost, private LAN- und Tailscale-Adressen erlaubt.",
+  "security.plainHttpWarning": "Über unverschlüsseltes HTTP verbunden. Verwenden Sie nach Möglichkeit HTTPS, besonders vor der Eingabe von Geheimnissen.",
+  "host.backgroundKeepAlive": "Hintergrundverbindung aktiv halten",
+  "host.backgroundKeepAliveDesc": "Hält die SSE-Verbindung über eine dauerhafte Benachrichtigung aktiv (ohne FCM)",
+  "keepAlive.title": "Mit Cove-Host verbunden",
+  "keepAlive.runningBody": "{running} aktiv · {pending} warten auf Genehmigung",
+  "keepAlive.idleBody": "Wartet auf Agent-Genehmigungen und Updates",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

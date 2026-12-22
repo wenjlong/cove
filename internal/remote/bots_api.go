@@ -30,6 +30,7 @@ type BotsSnapshot struct {
 	ActiveRuns      []string                            `json:"active_runs,omitempty"`
 	HostName        string                              `json:"host_name,omitempty"`
 	Version         string                              `json:"version,omitempty"`
+	EventSeq        uint64                              `json:"event_seq,omitempty"`
 	Repos           []string                            `json:"repos,omitempty"`
 	Agents          []core.AgentInfo                    `json:"agents,omitempty"`
 }
@@ -103,6 +104,7 @@ type botsHub struct {
 	forwardApproval func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 
 	mu   sync.Mutex
+	seq  uint64
 	subs map[chan struct{}]struct{}
 }
 
@@ -125,6 +127,7 @@ func (h *botsHub) broadcast() {
 		return
 	}
 	h.mu.Lock()
+	h.seq++
 	for ch := range h.subs {
 		select {
 		case ch <- struct{}{}:
@@ -132,6 +135,15 @@ func (h *botsHub) broadcast() {
 		}
 	}
 	h.mu.Unlock()
+}
+
+func (h *botsHub) currentSeq() uint64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.seq
 }
 
 func (h *botsHub) subscribe() (chan struct{}, func()) {
@@ -209,7 +221,7 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/bots/events", s.requireAuth(s.handleBotsEventsSSE))
 
 	mux.HandleFunc("POST /api/v1/bots", s.requireAuth(s.handleCreateBot))
-	mux.HandleFunc("DELETE /api/v1/bots/{id}", s.requireAuth(s.handleDeleteBot))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}", s.requireScope(ScopeAdmin, s.handleDeleteBot))
 	mux.HandleFunc("POST /api/v1/bots/{id}/pause", s.requireAuth(s.handleToggleBotPause))
 	mux.HandleFunc("PATCH /api/v1/bots/{id}", s.requireAuth(s.handlePatchBot))
 
@@ -239,11 +251,11 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bots/{id}/memory/tidy", s.requireAuth(s.handleTidyBotMemory))
 	mux.HandleFunc("POST /api/v1/bots/{id}/memory/undo", s.requireAuth(s.handleUndoBotMemory))
 
-	mux.HandleFunc("POST /api/v1/bots/{id}/connectors", s.requireAuth(s.handleConfigureBotConnector))
-	mux.HandleFunc("DELETE /api/v1/bots/{id}/connectors/{kind}", s.requireAuth(s.handleRemoveBotConnector))
-	mux.HandleFunc("POST /api/v1/bots/{id}/allow-blocked", s.requireAuth(s.handleAllowBlockedBotSender))
-	mux.HandleFunc("POST /api/v1/bots/{id}/allowed-users", s.requireAuth(s.handleAddBotAllowedUser))
-	mux.HandleFunc("POST /api/v1/bots/{id}/keep-only-owner", s.requireAuth(s.handleKeepOnlyBotOwner))
+	mux.HandleFunc("POST /api/v1/bots/{id}/connectors", s.requireScope(ScopeAdmin, s.handleConfigureBotConnector))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}/connectors/{kind}", s.requireScope(ScopeAdmin, s.handleRemoveBotConnector))
+	mux.HandleFunc("POST /api/v1/bots/{id}/allow-blocked", s.requireScope(ScopeAdmin, s.handleAllowBlockedBotSender))
+	mux.HandleFunc("POST /api/v1/bots/{id}/allowed-users", s.requireScope(ScopeAdmin, s.handleAddBotAllowedUser))
+	mux.HandleFunc("POST /api/v1/bots/{id}/keep-only-owner", s.requireScope(ScopeAdmin, s.handleKeepOnlyBotOwner))
 
 	mux.HandleFunc("POST /api/v1/bots/groups", s.requireAuth(s.handleCreateBotGroup))
 	mux.HandleFunc("DELETE /api/v1/bots/groups/{id}", s.requireAuth(s.handleDeleteBotGroup))
@@ -307,6 +319,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 		ActiveRuns:      bh.activeRunKeys(),
 		HostName:        host.Name,
 		Version:         host.Version,
+		EventSeq:        bh.currentSeq(),
 		Repos:           repoNames,
 		Agents:          agents,
 	})
@@ -330,7 +343,8 @@ func (s *Server) handleBotsEventsSSE(w http.ResponseWriter, r *http.Request, _ P
 	ch, unsub := bh.subscribe()
 	defer unsub()
 
-	fmt.Fprint(w, "event: bots.ready\ndata: {}\n\n")
+	initSeq := bh.currentSeq()
+	fmt.Fprintf(w, "id: %d\nevent: bots.ready\ndata: {\"seq\":%d}\n\n", initSeq, initSeq)
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -341,7 +355,8 @@ func (s *Server) handleBotsEventsSSE(w http.ResponseWriter, r *http.Request, _ P
 		case <-r.Context().Done():
 			return
 		case <-ch:
-			fmt.Fprint(w, "event: bots.changed\ndata: {}\n\n")
+			seq := bh.currentSeq()
+			fmt.Fprintf(w, "id: %d\nevent: bots.changed\ndata: {\"seq\":%d}\n\n", seq, seq)
 			flusher.Flush()
 		case <-heartbeat.C:
 			fmt.Fprint(w, ": heartbeat\n\n")

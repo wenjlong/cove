@@ -1,5 +1,8 @@
 {
   "approval.allow": "Allow",
+  "errors.forbiddenScope": "This action requires {scope} permission. Re-pair this device with {scope} access from the host.",
+  "errors.insecurePublicHTTP": "Public hosts must use HTTPS. Plain HTTP is only allowed for localhost, private LAN, and Tailscale addresses.",
+  "security.plainHTTPWarning": "Connected over unencrypted HTTP. Use HTTPS when possible, especially before entering secrets.",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

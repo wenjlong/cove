@@ -14,11 +14,13 @@ public struct CoveSSEFrame: Equatable, Sendable {
     }
 }
 
-public enum CoveRemoteError: LocalizedError {
+public enum CoveRemoteError: LocalizedError, Equatable {
     case invalidURL
+    case insecurePublicHTTP
     case invalidPairingInput
     case notConnected
     case httpError(Int, String)
+    case forbiddenScope(String, String)
     case worktreeIgnored(Int, String)
     case botsUnsupported
     case unauthorized
@@ -30,13 +32,78 @@ public enum CoveRemoteError: LocalizedError {
     func localizedDescription(using l10n: CoveL10n) -> String {
         switch self {
         case .invalidURL: l10n.t("errors.invalidURL")
+        case .insecurePublicHTTP: l10n.t("errors.insecurePublicHTTP")
         case .invalidPairingInput: l10n.t("errors.invalidPairingInput")
         case .notConnected: l10n.t("errors.notConnected")
         case .unauthorized: l10n.t("errors.unauthorized")
+        case .forbiddenScope(let scope, _): l10n.tf("errors.forbiddenScope", ["scope": scope])
         case .worktreeIgnored(_, let message): message
         case .botsUnsupported: l10n.t("bots.unsupportedTitle")
         case .httpError(let code, let msg): l10n.tf("errors.http", ["code": "\(code)", "message": msg])
         }
+    }
+}
+
+/// Transport policy allowing plain HTTP only for localhost, RFC1918 private networks,
+/// and Tailscale CGNAT (`100.64.0.0/10`) while requiring HTTPS for public hostnames.
+public enum CoveTransportPolicy {
+    public static func isPlainHTTPAllowed(host rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host.isEmpty { return false }
+        if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" {
+            return true
+        }
+        if let octets = parseIPv4(host) {
+            let a = octets[0], b = octets[1]
+            if a == 127 { return true }                          // 127.0.0.0/8 loopback
+            if a == 10 { return true }                           // 10.0.0.0/8 RFC1918
+            if a == 172 && (16...31).contains(b) { return true } // 172.16.0.0/12 RFC1918
+            if a == 192 && b == 168 { return true }              // 192.168.0.0/16 RFC1918
+            if a == 100 && (64...127).contains(b) { return true } // 100.64.0.0/10 Tailscale CGNAT
+            if a == 169 && b == 254 { return true }              // 169.254.0.0/16 link-local
+            return false
+        }
+        // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+        if host.contains(":") {
+            let first = host.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+            if let value = UInt16(first, radix: 16) {
+                if (value & 0xFE00) == 0xFC00 { return true }
+                if (value & 0xFFC0) == 0xFE80 { return true }
+            }
+        }
+        return false
+    }
+
+    public static func isInsecureHTTP(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "http"
+    }
+
+    public static func isInsecureHTTP(rawHost: String) -> Bool {
+        guard let url = LiveCoveServeClient.normalizeBaseURL(rawHost) else { return false }
+        return isInsecureHTTP(url)
+    }
+
+    public static func validate(_ url: URL) throws {
+        if isInsecureHTTP(url) {
+            guard let host = url.host, isPlainHTTPAllowed(host: host) else {
+                throw CoveRemoteError.insecurePublicHTTP
+            }
+        }
+    }
+
+    private static func parseIPv4(_ host: String) -> [Int]? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var out: [Int] = []
+        out.reserveCapacity(4)
+        for p in parts {
+            guard let v = Int(p), (0...255).contains(v) else { return nil }
+            out.append(v)
+        }
+        return out
     }
 }
 
@@ -104,6 +171,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         guard let url = Self.normalizeBaseURL(credentials.baseURL) else {
             throw CoveRemoteError.invalidURL
         }
+        try CoveTransportPolicy.validate(url)
         self.credentials = credentials
         self.baseURL = url
         self.session = session
@@ -167,6 +235,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         guard let base = normalizeBaseURL(rawHost) else {
             throw CoveRemoteError.invalidURL
         }
+        try CoveTransportPolicy.validate(base)
         let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCode.isEmpty else {
             throw CoveRemoteError.invalidPairingInput
@@ -205,7 +274,8 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             isOnline: true,
             sseConnected: true,
             version: decoded.host.version,
-            latencyHistory: Array(repeating: Double(latencyMs), count: 10)
+            latencyHistory: Array(repeating: Double(latencyMs), count: 10),
+            capabilities: decoded.host.capabilities ?? []
         )
         return (creds, hostProfile)
     }
@@ -652,6 +722,9 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             let msg = error?.error
                 ?? String(data: data, encoding: .utf8)
                 ?? "unknown error"
+            if http.statusCode == 403, let scope = error?.required_scope, !scope.isEmpty {
+                throw CoveRemoteError.forbiddenScope(scope, msg)
+            }
             if http.statusCode == 409, let count = error?.ignored_paths, count > 0 {
                 throw CoveRemoteError.worktreeIgnored(count, msg)
             }
@@ -753,6 +826,7 @@ enum RelativeTimeFormatter {
 private struct ErrorDTO: Decodable {
     let error: String
     let ignored_paths: Int?
+    let required_scope: String?
 }
 
 private struct HostInfoDTO: Decodable {
@@ -761,6 +835,7 @@ private struct HostInfoDTO: Decodable {
     let tailscale_host: String
     let version: String
     let online: Bool
+    let capabilities: [String]?
 }
 
 private struct PairResponseDTO: Decodable {
@@ -1134,7 +1209,8 @@ private struct SnapshotDTO: Decodable {
             isOnline: host.online,
             sseConnected: true,
             version: host.version,
-            latencyHistory: Array(repeating: Double(latencyMs), count: 10)
+            latencyHistory: Array(repeating: Double(latencyMs), count: 10),
+            capabilities: host.capabilities ?? []
         )
         return WorkspaceSnapshot(
             host: profile,

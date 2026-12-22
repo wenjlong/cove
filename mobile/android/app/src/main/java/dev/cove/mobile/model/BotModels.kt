@@ -411,7 +411,8 @@ data class BotsSnapshot(
     val modes: Map<String, List<BotPermissionOption>> = emptyMap(),
     val connectorStatus: Map<String, String> = emptyMap(),
     val activeRuns: List<String> = emptyList(),
-    val repos: List<String> = emptyList()
+    val repos: List<String> = emptyList(),
+    val eventSeq: Long = 0L
 )
 
 data class BotCreateDraft(

@@ -169,8 +169,15 @@ data class HostProfile(
     val isOnline: Boolean,
     val sseConnected: Boolean,
     val version: String,
-    val latencyHistory: List<Double>
-)
+    val latencyHistory: List<Double>,
+    val capabilities: List<String> = emptyList()
+) {
+    fun hasCapability(cap: String): Boolean = capabilities.contains(cap)
+    val supportsApns: Boolean get() = hasCapability("push_apns")
+    val supportsTerminals: Boolean get() = hasCapability("terminals")
+    val supportsFileRange: Boolean get() = hasCapability("file_range")
+    val advertisesBots: Boolean get() = hasCapability("bots")
+}
 
 data class HostRepo(
     val id: String,

@@ -800,7 +800,8 @@ private data class BotsSnapshotDTO(
     val bots: List<WireBotDTO>? = null,
     val groups: List<WireBotGroupDTO>? = null,
     @SerialName("active_runs") val activeRuns: List<String>? = null,
-    val repos: List<String>? = null
+    val repos: List<String>? = null,
+    @SerialName("event_seq") val eventSeq: Long = 0L
 ) {
     fun toDomain(l10n: CoveL10n? = null) = BotsSnapshot(
         bots = bots.orEmpty().map { it.toDomain(l10n) },
@@ -809,7 +810,8 @@ private data class BotsSnapshotDTO(
         modes = modes.orEmpty().mapValues { (_, list) -> list.map { it.toDomain() }.filter { it.id.isNotEmpty() } },
         connectorStatus = connectorStatus.orEmpty(),
         activeRuns = activeRuns.orEmpty(),
-        repos = repos.orEmpty()
+        repos = repos.orEmpty(),
+        eventSeq = eventSeq
     )
 }
 

@@ -695,6 +695,38 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public var sseConnected: Bool
     public var version: String
     public var latencyHistory: [Double]
+    public var capabilities: [String]
+
+    public init(
+        id: String,
+        name: String,
+        tailscaleHost: String,
+        latencyMs: Int,
+        isOnline: Bool,
+        sseConnected: Bool,
+        version: String,
+        latencyHistory: [Double],
+        capabilities: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.tailscaleHost = tailscaleHost
+        self.latencyMs = latencyMs
+        self.isOnline = isOnline
+        self.sseConnected = sseConnected
+        self.version = version
+        self.latencyHistory = latencyHistory
+        self.capabilities = capabilities
+    }
+
+    public func hasCapability(_ cap: String) -> Bool {
+        capabilities.contains(cap)
+    }
+
+    public var supportsAPNS: Bool { hasCapability("push_apns") }
+    public var supportsTerminals: Bool { hasCapability("terminals") }
+    public var supportsFileRange: Bool { hasCapability("file_range") }
+    public var advertisesBots: Bool { hasCapability("bots") }
 }
 
 public struct HostRepo: Identifiable, Hashable, Codable, Sendable {

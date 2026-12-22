@@ -229,7 +229,7 @@ func newContractEnv(t *testing.T, isRemote, dark bool, locale string, withSeed b
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := auth.CreatePairingCode(5 * time.Minute)
+	code := auth.CreatePairingCodeWithScopes(5*time.Minute, []string{remote.ScopeAdmin})
 	srv := remote.NewServer(eng, auth)
 	srv.SetBots(mgr, runner)
 	ts := httptest.NewServer(srv)

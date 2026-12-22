@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider} demande l’approbation d’une commande",
+  "apns.approval.headline": "{provider} en attente d’approbation : {command}",
   "hosts.path": "Chemin du dossier sur l’hôte",
   "hosts.title": "Appareils distants",
   "hosts.add": "Ajouter un appareil",

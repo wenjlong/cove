@@ -1,8 +1,9 @@
 import Foundation
+import UIKit
 import UserNotifications
 
 /// Manages APNs registration and lock-screen interactive PreToolUse approval actions.
-/// Mirrors `cove serve`'s future APNs payload schema (`category: COVE_APPROVAL`).
+/// Mirrors `cove serve`'s direct APNs payload schema (`category: COVE_APPROVAL`).
 @MainActor
 public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDelegate {
     public static let approvalCategoryID = "COVE_APPROVAL"
@@ -11,8 +12,10 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
 
     public var onApprovalAction: ((String, ApprovalDecision) -> Void)?
     public var onOpenThread: ((String) -> Void)?
+    public var onDeviceTokenRegistered: ((String) -> Void)?
     internal var onScheduledNotification: ((String, String?) -> Void)?
     public private(set) var apnsDeviceTokenHex: String?
+    public private(set) var didRequestRemoteRegistration: Bool = false
 
     public func configureCategories(approveTitle: String = "Allow", denyTitle: String = "Deny") {
         let approve = UNNotificationAction(
@@ -44,8 +47,16 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
+    public func registerForRemoteNotificationsIfSupported(hostSupportsAPNS: Bool) {
+        guard hostSupportsAPNS else { return }
+        didRequestRemoteRegistration = true
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
     public func didRegisterForRemoteNotifications(deviceToken: Data) {
-        apnsDeviceTokenHex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        apnsDeviceTokenHex = hex
+        onDeviceTokenRegistered?(hex)
     }
 
     /// Schedules a local approval notification matching the interactive lock-screen

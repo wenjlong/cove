@@ -146,6 +146,19 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 	if home, err := os.UserHomeDir(); err == nil {
 		roots = append(roots, filepath.Join(home, ".codex", "generated_images"))
 	}
+	// Canonicalize root directories so macOS symlinks (e.g. /var -> /private/var)
+	// match resolved agent paths without weakening os.OpenRoot leaf confinement.
+	canonRoots := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			canonRoots = append(canonRoots, filepath.Clean(resolved))
+		} else {
+			canonRoots = append(canonRoots, filepath.Clean(root))
+		}
+	}
 	appendLocal := func(path, alt, markup string, attached bool) {
 		if !filepath.IsAbs(path) {
 			if !filepath.IsAbs(thread.WorktreePath) {
@@ -158,19 +171,29 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 			alt = filepath.Base(path)
 		}
 		if attached {
-			appendImage(path, alt, "", filepath.Dir(path), filepath.Base(path), markup)
+			dir := filepath.Dir(path)
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				dir = filepath.Clean(resolved)
+			}
+			appendImage(filepath.Join(dir, filepath.Base(path)), alt, "", dir, filepath.Base(path), markup)
 			return
 		}
-		// An Agent can write arbitrary Markdown. Resolve its images through a
-		// scoped directory handle so paths and symlinks cannot escape that root.
-		for _, root := range roots {
-			if !filepath.IsAbs(root) {
-				continue
-			}
-			rel, err := filepath.Rel(root, path)
-			if err == nil && filepath.IsLocal(rel) && rel != "." {
-				appendImage(path, alt, "", root, rel, markup)
+		// An Agent can write arbitrary Markdown. Resolve parent directory symlinks
+		// only, then open images through os.OpenRoot so leaf symlinks cannot escape.
+		candidatePath := path
+		if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+			candidatePath = filepath.Join(filepath.Clean(resolvedDir), filepath.Base(path))
+		}
+		for _, root := range canonRoots {
+			if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) && rel != "." {
+				appendImage(candidatePath, alt, "", root, rel, markup)
 				return
+			}
+			if candidatePath != path {
+				if rel, err := filepath.Rel(root, candidatePath); err == nil && filepath.IsLocal(rel) && rel != "." {
+					appendImage(candidatePath, alt, "", root, rel, markup)
+					return
+				}
 			}
 		}
 	}

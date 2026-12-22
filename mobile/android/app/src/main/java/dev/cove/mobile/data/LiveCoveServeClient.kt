@@ -40,9 +40,11 @@ import java.util.concurrent.TimeUnit
 
 sealed class CoveRemoteException(message: String) : Exception(message) {
     class InvalidUrl : CoveRemoteException("Invalid host address")
+    class InsecurePublicHttp : CoveRemoteException("Public hosts must use HTTPS")
     class InvalidPairingInput : CoveRemoteException("Invalid pairing QR or code")
     class NotConnected : CoveRemoteException("Host not connected")
     class Unauthorized : CoveRemoteException("Device authorization expired")
+    class ForbiddenScope(val requiredScope: String, message: String) : CoveRemoteException(message)
     class WorktreeIgnored(val count: Int, message: String) : CoveRemoteException(message)
     class BotsUnsupported : CoveRemoteException("Remote host does not support Bots API")
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
@@ -50,12 +52,76 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
 
 internal fun CoveRemoteException.localizedText(l10n: CoveL10n): String = when (this) {
     is CoveRemoteException.InvalidUrl -> l10n.t("error.invalidUrl")
+    is CoveRemoteException.InsecurePublicHttp -> l10n.t("error.insecurePublicHttp")
     is CoveRemoteException.InvalidPairingInput -> l10n.t("error.invalidPairingInput")
     is CoveRemoteException.NotConnected -> l10n.t("error.notConnected")
     is CoveRemoteException.Unauthorized -> l10n.t("error.unauthorized")
+    is CoveRemoteException.ForbiddenScope -> l10n.tf("error.forbiddenScope", mapOf("scope" to requiredScope))
     is CoveRemoteException.WorktreeIgnored -> message.orEmpty()
     is CoveRemoteException.BotsUnsupported -> l10n.t("error.botsUnsupported")
     is CoveRemoteException.HttpError -> l10n.tf("error.httpError", mapOf("code" to "$code", "body" to body))
+}
+
+/**
+ * Transport policy allowing plain HTTP only for localhost, RFC1918 private networks,
+ * and Tailscale CGNAT (`100.64.0.0/10`) while requiring HTTPS for public hostnames.
+ * Enforced in the client & pairing layers because Android's network_security_config XML
+ * does not support CIDR range rules.
+ */
+object CoveTransportPolicy {
+    fun isPlainHttpAllowed(rawHost: String): Boolean {
+        var host = rawHost.trim().lowercase()
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length - 1)
+        }
+        if (host.isEmpty()) return false
+        if (host == "localhost" || host.endsWith(".localhost") || host == "::1") return true
+
+        val ipv4 = parseIPv4(host)
+        if (ipv4 != null) {
+            val a = ipv4[0]
+            val b = ipv4[1]
+            if (a == 127) return true                     // 127.0.0.0/8 loopback
+            if (a == 10) return true                      // 10.0.0.0/8 RFC1918
+            if (a == 172 && b in 16..31) return true      // 172.16.0.0/12 RFC1918
+            if (a == 192 && b == 168) return true         // 192.168.0.0/16 RFC1918
+            if (a == 100 && b in 64..127) return true     // 100.64.0.0/10 Tailscale CGNAT
+            if (a == 169 && b == 254) return true         // 169.254.0.0/16 link-local
+            return false
+        }
+
+        if (host.contains(':')) {
+            val first = host.substringBefore(':').toIntOrNull(16) ?: return false
+            if ((first and 0xFE00) == 0xFC00) return true // fc00::/7 ULA
+            if ((first and 0xFFC0) == 0xFE80) return true // fe80::/10 link-local
+        }
+        return false
+    }
+
+    fun isInsecureHttp(url: HttpUrl): Boolean = url.scheme.equals("http", ignoreCase = true)
+
+    fun isInsecureHttp(rawHost: String): Boolean {
+        val url = LiveCoveServeClient.normalizeBaseUrl(rawHost) ?: return false
+        return isInsecureHttp(url)
+    }
+
+    fun validate(url: HttpUrl) {
+        if (isInsecureHttp(url) && !isPlainHttpAllowed(url.host)) {
+            throw CoveRemoteException.InsecurePublicHttp()
+        }
+    }
+
+    private fun parseIPv4(host: String): IntArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val out = IntArray(4)
+        for (i in 0..3) {
+            val v = parts[i].toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            out[i] = v
+        }
+        return out
+    }
 }
 
 internal fun formatRemoteError(error: Throwable, l10n: CoveL10n): String =
@@ -68,8 +134,8 @@ class LiveCoveServeClient(
     internal val l10nProvider: (() -> CoveL10n?)? = null
 ) : CoveBackendClient {
 
-    internal val baseUrl: HttpUrl = normalizeBaseUrl(credentials.baseURL)
-        ?: throw CoveRemoteException.InvalidUrl()
+    internal val baseUrl: HttpUrl = (normalizeBaseUrl(credentials.baseURL)
+        ?: throw CoveRemoteException.InvalidUrl()).also { CoveTransportPolicy.validate(it) }
 
     companion object {
         private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -150,6 +216,7 @@ class LiveCoveServeClient(
             httpClient: OkHttpClient = defaultHttpClient()
         ): Pair<PairedHostCredentials, HostProfile> = withContext(Dispatchers.IO) {
             val base = normalizeBaseUrl(rawHost) ?: throw CoveRemoteException.InvalidUrl()
+            CoveTransportPolicy.validate(base)
             val cleanCode = code.trim()
             if (cleanCode.isEmpty()) throw CoveRemoteException.InvalidPairingInput()
 
@@ -185,7 +252,8 @@ class LiveCoveServeClient(
                     isOnline = true,
                     sseConnected = true,
                     version = dto.host.version,
-                    latencyHistory = List(10) { latencyMs.toDouble() }
+                    latencyHistory = List(10) { latencyMs.toDouble() },
+                    capabilities = dto.host.capabilities.orEmpty()
                 )
                 creds to profile
             }
@@ -196,6 +264,10 @@ class LiveCoveServeClient(
             if (code !in 200..299) {
                 val error = runCatching { json.decodeFromString(ErrorDTO.serializer(), bodyStr) }.getOrNull()
                 val errMsg = error?.error?.takeIf { it.isNotBlank() } ?: bodyStr.ifBlank { "HTTP $code" }
+                val requiredScope = error?.requiredScope.orEmpty()
+                if (code == 403 && requiredScope.isNotEmpty()) {
+                    throw CoveRemoteException.ForbiddenScope(requiredScope, errMsg)
+                }
                 val ignored = error?.ignoredPaths ?: 0
                 if (code == 409 && ignored > 0) throw CoveRemoteException.WorktreeIgnored(ignored, errMsg)
                 throw CoveRemoteException.HttpError(code, errMsg)
@@ -709,7 +781,8 @@ internal object RelativeTimeFormatter {
 @Serializable
 private data class ErrorDTO(
     val error: String = "",
-    @SerialName("ignored_paths") val ignoredPaths: Int = 0
+    @SerialName("ignored_paths") val ignoredPaths: Int = 0,
+    @SerialName("required_scope") val requiredScope: String = ""
 )
 
 @Serializable
@@ -718,7 +791,8 @@ private data class HostInfoDTO(
     val name: String = "",
     @SerialName("tailscale_host") val tailscaleHost: String = "",
     val version: String = "",
-    val online: Boolean = true
+    val online: Boolean = true,
+    val capabilities: List<String>? = null
 )
 
 @Serializable
@@ -1057,7 +1131,8 @@ private data class SnapshotDTO(
             isOnline = host.online,
             sseConnected = true,
             version = host.version,
-            latencyHistory = List(10) { latencyMs.toDouble() }
+            latencyHistory = List(10) { latencyMs.toDouble() },
+            capabilities = host.capabilities.orEmpty()
         )
         return WorkspaceSnapshot(
             host = profile,

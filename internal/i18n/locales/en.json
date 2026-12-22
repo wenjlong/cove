@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider} requests command approval",
+  "apns.approval.headline": "{provider} awaiting approval: {command}",
   "hosts.path": "Folder path on the host",
   "hosts.title": "Remote devices",
   "hosts.add": "Add device",

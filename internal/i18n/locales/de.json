@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider} fordert Befehlsgenehmigung an",
+  "apns.approval.headline": "{provider} wartet auf Genehmigung: {command}",
   "hosts.path": "Ordnerpfad auf dem Host",
   "hosts.title": "Remote-Geräte",
   "hosts.add": "Gerät hinzufügen",

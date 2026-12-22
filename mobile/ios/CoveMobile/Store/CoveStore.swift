@@ -132,8 +132,17 @@ public final class CoveStore {
     public var botsSSETask: Task<Void, Never>?
     var botsSSESyncTask: Task<Void, Never>?
     var pendingBotsSSERefresh: Bool = false
+    var lastBotsEventSeq: UInt64 = 0
     var knownPendingBotItemIDs: Set<String> = []
     var hasLoadedBotsSnapshotOnce: Bool = false
+
+    public var isConnectedOverPlainHTTP: Bool {
+        guard let live = liveClient else {
+            guard let addr = host?.tailscaleHost else { return false }
+            return CoveTransportPolicy.isInsecureHTTP(rawHost: addr)
+        }
+        return CoveTransportPolicy.isInsecureHTTP(live.baseURL)
+    }
 
     // Sheets & Overlays
     public var showQuickCreateSheet: Bool = false
@@ -269,6 +278,18 @@ public final class CoveStore {
         self.notifications.onOpenThread = { [weak self] threadID in
             self?.openThread(id: threadID)
         }
+        self.notifications.onDeviceTokenRegistered = { [weak self] token in
+            Task { [weak self] in
+                guard let live = self?.liveClient else { return }
+                try? await live.registerPushTokens(apnsToken: token, liveActivityToken: nil)
+            }
+        }
+        self.liveActivities.onPushTokenUpdated = { [weak self] token in
+            Task { [weak self] in
+                guard let live = self?.liveClient else { return }
+                try? await live.registerPushTokens(apnsToken: nil, liveActivityToken: token)
+            }
+        }
     }
 
     public func bootstrap() async {
@@ -329,6 +350,9 @@ public final class CoveStore {
             hasLoadedSnapshotOnce = true
 
             syncLiveActivity()
+            if host?.supportsAPNS == true {
+                notifications.registerForRemoteNotificationsIfSupported(hostSupportsAPNS: true)
+            }
             consumePendingDeepLink()
             if !silent {
                 CoveHaptics.notify(.success)
@@ -1325,6 +1349,8 @@ public final class CoveStore {
             attachLiveClient(live)
             if let apnsTok = notifications.apnsDeviceTokenHex {
                 try? await live.registerPushTokens(apnsToken: apnsTok, liveActivityToken: nil)
+            } else if pairedHost.supportsAPNS {
+                notifications.registerForRemoteNotificationsIfSupported(hostSupportsAPNS: true)
             }
             await refreshSnapshot(silent: true, forceDiffs: true)
             await refreshBotsSnapshot(silent: true)
@@ -1360,6 +1386,7 @@ public final class CoveStore {
         botsSSESyncTask?.cancel()
         botsSSESyncTask = nil
         pendingBotsSSERefresh = false
+        lastBotsEventSeq = 0
         pendingSSENeedsThread = false
         pendingSSENeedsSnapshot = false
         pendingSSENeedsDiffs = false
@@ -1484,7 +1511,8 @@ public final class CoveStore {
             activeRepo: pendingGate?.repoName ?? focusThread?.repoName ?? "workspace",
             activeBranch: pendingGate?.branch ?? focusThread?.branch ?? "main",
             activeProvider: pendingGate?.provider.displayName ?? focusThread?.provider.displayName ?? "Claude",
-            activeThreadID: pendingGate?.threadID ?? focusThread?.id
+            activeThreadID: pendingGate?.threadID ?? focusThread?.id,
+            useRemotePush: host.supportsAPNS
         )
     }
 

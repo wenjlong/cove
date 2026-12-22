@@ -6,6 +6,7 @@ import dev.cove.mobile.data.AndroidCovePrefsStore
 import dev.cove.mobile.data.AndroidNotificationHelper
 import dev.cove.mobile.data.CoveAppUpdater
 import dev.cove.mobile.i18n.CoveL10n
+import dev.cove.mobile.service.CoveKeepAliveService
 import dev.cove.mobile.store.CoveStore
 import java.io.File
 
@@ -30,7 +31,8 @@ class CoveApp : Application() {
             appVersion = BuildConfig.VERSION_NAME,
             updatesDirProvider = { File(cacheDir, "updates") },
             imageCacheDirProvider = { File(cacheDir, "cove-chat-images") },
-            l10nFactory = { lang -> CoveL10n.fromContext(this, lang) }
+            l10nFactory = { lang -> CoveL10n.fromContext(this, lang) },
+            onKeepAliveChanged = { snapshot -> CoveKeepAliveService.sync(this, snapshot) }
         )
     }
 }

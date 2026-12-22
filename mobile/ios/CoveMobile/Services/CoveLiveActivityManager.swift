@@ -16,7 +16,12 @@ public struct LiveActivitySnapshot: Equatable, Sendable {
 public protocol CoveLiveActivityDriver: Sendable {
     func areActivitiesEnabled() -> Bool
     func currentActivities() -> [LiveActivitySnapshot]
-    func request(attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState) throws -> String
+    func request(
+        attributes: CoveLiveActivityAttributes,
+        state: CoveLiveActivityAttributes.ContentState,
+        useRemotePush: Bool,
+        onPushToken: (@Sendable (String) -> Void)?
+    ) throws -> String
     func update(id: String, state: CoveLiveActivityAttributes.ContentState) async
     func endAll() async
 }
@@ -38,15 +43,32 @@ public struct ActivityKitLiveActivityDriver: CoveLiveActivityDriver {
         }
     }
 
-    public func request(attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState) throws -> String {
-        // Use local Live Activity updates (`pushType: nil`) so Dynamic Island & Lock Screen
-        // work without requiring APNs push entitlements or a hosted push gateway.
+    public func request(
+        attributes: CoveLiveActivityAttributes,
+        state: CoveLiveActivityAttributes.ContentState,
+        useRemotePush: Bool,
+        onPushToken: (@Sendable (String) -> Void)?
+    ) throws -> String {
+        // Request remote push-to-update token when the paired host advertises APNs
+        // (`push_apns`); otherwise stay on local updates with zero push gateway (ADR-0003).
         let requested = try Activity.request(
             attributes: attributes,
             content: ActivityContent(state: state, staleDate: nil),
-            pushType: nil
+            pushType: useRemotePush ? .token : nil
         )
-        return requested.id
+        let requestedID = requested.id
+        if useRemotePush, let onPushToken {
+            Task.detached {
+                guard let activity = Activity<CoveLiveActivityAttributes>.activities.first(where: { $0.id == requestedID }) else {
+                    return
+                }
+                for await tokenData in activity.pushTokenUpdates {
+                    let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+                    onPushToken(hex)
+                }
+            }
+        }
+        return requestedID
     }
 
     // Performing ActivityKit async mutations inside a nonisolated Sendable driver avoids
@@ -72,6 +94,7 @@ public struct ActivityKitLiveActivityDriver: CoveLiveActivityDriver {
 @MainActor
 public final class CoveLiveActivityManager {
     private let driver: any CoveLiveActivityDriver
+    public var onPushTokenUpdated: ((String) -> Void)?
     private var currentActivityID: String?
     private var lastSyncedState: CoveLiveActivityAttributes.ContentState?
     private var pendingOperation: Task<Void, Never>?
@@ -89,7 +112,8 @@ public final class CoveLiveActivityManager {
         activeRepo: String,
         activeBranch: String,
         activeProvider: String,
-        activeThreadID: String? = nil
+        activeThreadID: String? = nil,
+        useRemotePush: Bool = false
     ) {
         if !enabled || (runningCount == 0 && pendingApprovalCount == 0) {
             endAll()
@@ -113,7 +137,7 @@ public final class CoveLiveActivityManager {
         )
 
         enqueue { [weak self] in
-            await self?.reconcile(attributes: attributes, state: state)
+            await self?.reconcile(attributes: attributes, state: state, useRemotePush: useRemotePush)
         }
     }
 
@@ -143,7 +167,8 @@ public final class CoveLiveActivityManager {
 
     private func reconcile(
         attributes: CoveLiveActivityAttributes,
-        state: CoveLiveActivityAttributes.ContentState
+        state: CoveLiveActivityAttributes.ContentState,
+        useRemotePush: Bool
     ) async {
         guard driver.areActivitiesEnabled() else { return }
 
@@ -171,7 +196,16 @@ public final class CoveLiveActivityManager {
         lastSyncedState = nil
 
         do {
-            let requestedID = try driver.request(attributes: attributes, state: state)
+            let requestedID = try driver.request(
+                attributes: attributes,
+                state: state,
+                useRemotePush: useRemotePush,
+                onPushToken: { [weak self] token in
+                    Task { @MainActor in
+                        self?.onPushTokenUpdated?(token)
+                    }
+                }
+            )
             currentActivityID = requestedID
             lastSyncedState = state
         } catch {

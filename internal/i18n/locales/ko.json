@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider}에서 명령 승인을 요청했습니다",
+  "apns.approval.headline": "{provider} 승인 대기: {command}",
   "hosts.path": "호스트의 폴더 경로",
   "hosts.title": "원격 기기",
   "hosts.add": "기기 추가",

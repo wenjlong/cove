@@ -1,5 +1,8 @@
 {
   "approval.allow": "Allow",
+  "errors.forbiddenScope": "Esta acción requiere el permiso {scope}. Vuelve a emparejar este dispositivo con acceso {scope} desde el host.",
+  "errors.insecurePublicHTTP": "Los hosts públicos deben usar HTTPS. HTTP sin cifrar solo se permite en localhost, redes LAN privadas y direcciones Tailscale.",
+  "security.plainHTTPWarning": "Conectado por HTTP sin cifrar. Usa HTTPS siempre que sea posible, especialmente antes de introducir secretos.",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

@@ -11,6 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,6 +306,37 @@ func (s *AuthStore) UpdatePushTokens(deviceID, apnsToken, liveActivityToken stri
 	return s.persistLocked()
 }
 
+// ClearPushToken removes token from deviceID only if it still matches the stored
+// token (so a concurrent re-registration is never clobbered by a stale APNs 410).
+func (s *AuthStore) ClearPushToken(deviceID, token string, isLiveActivity bool) error {
+	target := strings.TrimSpace(token)
+	if deviceID == "" || target == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.devices[deviceID]
+	if !ok {
+		return nil
+	}
+	changed := false
+	if isLiveActivity {
+		if dev.LiveActivityPushToken == target {
+			dev.LiveActivityPushToken = ""
+			changed = true
+		}
+	} else {
+		if dev.APNSDeviceToken == target {
+			dev.APNSDeviceToken = ""
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.persistLocked()
+}
+
 // ListDevices returns all paired devices with token hashes redacted.
 func (s *AuthStore) ListDevices() []PublicDevice {
 	s.mu.RLock()
@@ -430,4 +464,91 @@ func randomTokenBase64(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+const (
+	defaultPairMaxFailures = 10
+	defaultPairMaxTotal    = 60
+	defaultPairWindow      = time.Minute
+	pairRateLimiterMaxKeys = 1024
+)
+
+type pairAttemptBucket struct {
+	windowStart time.Time
+	failures    int
+	total       int
+}
+
+// pairRateLimiter enforces a bounded per-client-IP window on POST /api/v1/pair
+// to deter brute-force pairing code guessing while allowing legitimate retries.
+type pairRateLimiter struct {
+	mu          sync.Mutex
+	maxFailures int
+	maxTotal    int
+	window      time.Duration
+	now         func() time.Time
+	buckets     map[string]*pairAttemptBucket
+}
+
+func newPairRateLimiter() *pairRateLimiter {
+	return &pairRateLimiter{
+		maxFailures: defaultPairMaxFailures,
+		maxTotal:    defaultPairMaxTotal,
+		window:      defaultPairWindow,
+		now:         func() time.Time { return time.Now().UTC() },
+		buckets:     make(map[string]*pairAttemptBucket),
+	}
+}
+
+func pairClientKey(r *http.Request) string {
+	if r == nil {
+		return "unknown"
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	if addr := strings.TrimSpace(r.RemoteAddr); addr != "" {
+		return addr
+	}
+	return "unknown"
+}
+
+func (l *pairRateLimiter) bucketLocked(key string, now time.Time) *pairAttemptBucket {
+	if len(l.buckets) >= pairRateLimiterMaxKeys {
+		for k, b := range l.buckets {
+			if now.Sub(b.windowStart) >= l.window {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	b, ok := l.buckets[key]
+	if !ok || now.Sub(b.windowStart) >= l.window {
+		b = &pairAttemptBucket{windowStart: now}
+		l.buckets[key] = b
+	}
+	return b
+}
+
+func (l *pairRateLimiter) allow(key string) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	b := l.bucketLocked(key, now)
+	if b.failures >= l.maxFailures || b.total >= l.maxTotal {
+		rem := l.window - now.Sub(b.windowStart)
+		if rem <= 0 {
+			return true, 0
+		}
+		return false, time.Duration(math.Ceil(rem.Seconds())) * time.Second
+	}
+	b.total++
+	return true, 0
+}
+
+func (l *pairRateLimiter) recordFailure(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.bucketLocked(key, l.now())
+	b.failures++
 }

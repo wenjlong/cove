@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider} 请求执行命令",
+  "apns.approval.headline": "{provider} 等待批准：{command}",
   "hosts.path": "宿主机上的目录路径",
   "hosts.title": "远程设备",
   "hosts.add": "添加设备",

@@ -300,7 +300,7 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			code := auth.CreatePairingCode(5 * time.Minute)
+			code := auth.CreatePairingCodeWithScopes(5*time.Minute, []string{remote.ScopeAdmin})
 			srv := remote.NewServer(eng, auth)
 			srv.SetBots(mgr, fakeRemoteBotRunner{})
 			ts := httptest.NewServer(srv)

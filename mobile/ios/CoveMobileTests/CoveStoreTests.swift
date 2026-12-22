@@ -967,7 +967,7 @@ private final class SyntheticLiveActivityDriver: CoveLiveActivityDriver, @unchec
     private let lock = NSLock()
     var enabled = true
     var activities: [LiveActivitySnapshot] = []
-    var requested: [(id: String, attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState)] = []
+    var requested: [(id: String, attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState, useRemotePush: Bool)] = []
     var updated: [(id: String, state: CoveLiveActivityAttributes.ContentState)] = []
     var endAllCount = 0
     private var nextSeq = 1
@@ -980,12 +980,20 @@ private final class SyntheticLiveActivityDriver: CoveLiveActivityDriver, @unchec
         lock.withLock { activities }
     }
 
-    func request(attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState) throws -> String {
+    func request(
+        attributes: CoveLiveActivityAttributes,
+        state: CoveLiveActivityAttributes.ContentState,
+        useRemotePush: Bool,
+        onPushToken: (@Sendable (String) -> Void)?
+    ) throws -> String {
         lock.withLock {
             let id = "act-\(nextSeq)"
             nextSeq += 1
             activities.append(LiveActivitySnapshot(id: id, attributes: attributes, isAlive: true))
-            requested.append((id: id, attributes: attributes, state: state))
+            requested.append((id: id, attributes: attributes, state: state, useRemotePush: useRemotePush))
+            if useRemotePush {
+                onPushToken?("deadbeeflive")
+            }
             return id
         }
     }
@@ -1280,8 +1288,10 @@ struct CoveLiveActivityAndBackgroundTests {
         #expect(driver.updated.last?.state.activeThreadID == "t2")
     }
 
-    @Test func threadDraftsAndChipsAreIsolatedPerThread() async {
-        let store = await makeLoadedStore()
+    @Test func threadDraftsAndChipsAreIsolatedPerThread() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
         store.setComposerText("Draft one", for: "t1")
         store.addChip(label: "pkg/one.go", kind: .file, for: "t1")
         store.setComposerText("Draft two", for: "t2")
@@ -1464,5 +1474,84 @@ struct CoveLiveActivityAndBackgroundTests {
         #expect(scheduledIDs.contains(where: { $0.hasPrefix("cove-done-t2-") }))
         #expect(!store.pendingSSEApprovalRequested)
         #expect(store.pendingSSEFinishedThreadIDs.isEmpty)
+    }
+
+    @Test func transportPolicyAllowsPrivateTailscaleAndBlocksPublicHTTP() {
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "localhost"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "127.0.0.1"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "::1"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "10.0.0.5"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "172.16.4.2"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "192.168.1.42"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "100.64.0.1"))
+        #expect(CoveTransportPolicy.isPlainHTTPAllowed(host: "100.127.255.254"))
+        #expect(!CoveTransportPolicy.isPlainHTTPAllowed(host: "example.com"))
+        #expect(!CoveTransportPolicy.isPlainHTTPAllowed(host: "100.63.0.1"))
+        #expect(!CoveTransportPolicy.isPlainHTTPAllowed(host: "172.32.0.1"))
+        #expect(!CoveTransportPolicy.isPlainHTTPAllowed(host: "8.8.8.8"))
+
+        #expect(throws: CoveRemoteError.insecurePublicHTTP) {
+            try LiveCoveServeClient(credentials: PairedHostCredentials(baseURL: "http://cove.example.com", token: "tok", deviceID: "d1", hostName: "Pub"))
+        }
+        let httpsClient = try? LiveCoveServeClient(credentials: PairedHostCredentials(baseURL: "https://cove.example.com", token: "tok", deviceID: "d1", hostName: "Pub"))
+        #expect(httpsClient != nil)
+        let tailscaleClient = try? LiveCoveServeClient(credentials: PairedHostCredentials(baseURL: "http://100.101.102.103:8420", token: "tok", deviceID: "d1", hostName: "TS"))
+        #expect(tailscaleClient != nil)
+    }
+
+    @Test func liveActivityRemotePushAndFallbackHonorAPNSCapability() async throws {
+        let driver = SyntheticLiveActivityDriver()
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let mgr = CoveLiveActivityManager(driver: driver)
+        let store = CoveStore(client: SyntheticBackendClient(), liveActivities: mgr, authenticator: PassBiometricAuth(), defaults: defaults)
+
+        var host = HostProfile(id: "h1", name: "Host", tailscaleHost: "http://127.0.0.1:8420", latencyMs: 12, isOnline: true, sseConnected: true, version: "v1.0.0", latencyHistory: [12], capabilities: [])
+        #expect(!host.supportsAPNS)
+        mgr.sync(enabled: true, host: host, runningCount: 1, pendingApprovalCount: 0, headline: "Running", activeRepo: "cove", activeBranch: "main", activeProvider: "claude", useRemotePush: host.supportsAPNS)
+        await mgr.waitForPendingOperations()
+        #expect(driver.requested.last?.useRemotePush == false)
+
+        mgr.endAll()
+        await mgr.waitForPendingOperations()
+        host.capabilities = ["bots", "push_apns"]
+        #expect(host.supportsAPNS)
+        store.host = host
+        mgr.sync(enabled: true, host: host, runningCount: 1, pendingApprovalCount: 0, headline: "Running", activeRepo: "cove", activeBranch: "main", activeProvider: "claude", useRemotePush: host.supportsAPNS)
+        await mgr.waitForPendingOperations()
+        #expect(driver.requested.last?.useRemotePush == true)
+    }
+
+    @Test func botsEventSeqDeduplicatesRedundantRefreshesAndDecodesDefaults() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        store.hasLoadedBotsSnapshotOnce = true
+        store.lastBotsEventSeq = 5
+
+        // Stale seq <= 5 is ignored.
+        store.handleBotsSSEFrame(CoveSSEFrame(seq: 5, event: "bots.changed", data: Data(#"{"seq":5}"#.utf8)))
+        #expect(!store.pendingBotsSSERefresh)
+
+        // Newer seq via JSON payload advances lastBotsEventSeq and triggers refresh.
+        store.handleBotsSSEFrame(CoveSSEFrame(seq: 0, event: "bots.changed", data: Data(#"{"seq":7}"#.utf8)))
+        #expect(store.lastBotsEventSeq == 7)
+        await store.botsSSESyncTask?.value
+
+        // Host restart resets seq on bots.ready so subsequent events are not dropped.
+        store.handleBotsSSEFrame(CoveSSEFrame(seq: 1, event: "bots.ready", data: Data(#"{"seq":1}"#.utf8)))
+        #expect(store.lastBotsEventSeq == 1)
+        await store.botsSSESyncTask?.value
+
+        // Resilient LiveActivity ContentState decoding when host omits optional metrics.
+        let decoded = try JSONDecoder().decode(
+            CoveLiveActivityAttributes.ContentState.self,
+            from: Data(#"{"runningCount":2,"pendingApprovalCount":1,"headline":"Wait","activeRepo":"cove","activeBranch":"main","activeProvider":"claude"}"#.utf8)
+        )
+        #expect(decoded.latencyMs == 0)
+        #expect(decoded.progress == 0.0)
+        #expect(decoded.runningCount == 2)
+
+        // Structured 403 required_scope localization.
+        let msg = CoveRemoteError.forbiddenScope("admin", "missing required scope: admin").localizedDescription(using: CoveL10n(language: .en))
+        #expect(msg.contains("admin"))
     }
 }

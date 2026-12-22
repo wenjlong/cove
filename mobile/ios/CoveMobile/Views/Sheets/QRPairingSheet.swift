@@ -148,6 +148,28 @@ public struct QRPairingSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(pal.textMuted)
                 .lineSpacing(3)
+
+            if CoveTransportPolicy.isInsecureHTTP(rawHost: hostInput) {
+                let allowed = CoveTransportPolicy.isPlainHTTPAllowed(
+                    host: LiveCoveServeClient.normalizeBaseURL(hostInput)?.host ?? ""
+                )
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: allowed ? "lock.open.fill" : "exclamationmark.shield.fill")
+                        .font(.system(size: 12))
+                        .padding(.top, 1)
+                    Text(allowed ? l10n.t("security.plainHTTPWarning") : l10n.t("errors.insecurePublicHTTP"))
+                        .font(.system(size: 11.5))
+                        .lineSpacing(2)
+                }
+                .foregroundStyle(allowed ? pal.warning : pal.danger)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(allowed ? pal.warningBg : pal.dangerBg)
+                )
+            }
         }
     }
 

@@ -13,11 +13,12 @@ import (
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
 type HostInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	TailscaleHost string `json:"tailscale_host"`
-	Version       string `json:"version"`
-	Online        bool   `json:"online"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	TailscaleHost string   `json:"tailscale_host"`
+	Version       string   `json:"version"`
+	Online        bool     `json:"online"`
+	Capabilities  []string `json:"capabilities,omitempty"`
 }
 
 // Repo describes a local Git repository or workspace folder registered in Cove.

@@ -129,6 +129,19 @@ fun HostSettingsScreen(
                     }
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = pal.borderSubtle)
+                SettingsToggleRow(
+                    title = l10n.t("host.backgroundKeepAlive"),
+                    subtitle = l10n.t("host.backgroundKeepAliveDesc"),
+                    checked = state.backgroundKeepAlive,
+                    onCheckedChange = { on ->
+                        store.setBackgroundKeepAlive(on)
+                        if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pendingTestNotification = false
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = pal.borderSubtle)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -457,6 +470,32 @@ private fun HostHeroCard(store: CoveStore, state: CoveUiState) {
                         }
                         drawPath(p, color = badgeColor, style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     }
+                }
+            }
+
+            if (state.isConnectedOverPlainHttp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(pal.warningBg)
+                        .border(1.dp, pal.warning.copy(alpha = 0.28f), RoundedCornerShape(11.dp))
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = pal.warning,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = l10n.t("security.plainHttpWarning"),
+                        fontSize = 11.5.sp,
+                        color = pal.textSecondary,
+                        lineHeight = 16.sp
+                    )
                 }
             }
 

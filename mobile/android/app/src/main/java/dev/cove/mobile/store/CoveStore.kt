@@ -73,6 +73,7 @@ data class CoveUiState(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val notifyApprovals: Boolean = true,
+    val backgroundKeepAlive: Boolean = false,
     val requireBiometrics: Boolean = true,
 
     val appVersion: String = "0.1.0",
@@ -85,6 +86,9 @@ data class CoveUiState(
             if (!h.isOnline) return HostConnectionState.OFFLINE
             return if (h.sseConnected) HostConnectionState.LIVE else HostConnectionState.RECONNECTING
         }
+
+    val isConnectedOverPlainHttp: Boolean
+        get() = host?.tailscaleHost?.let { dev.cove.mobile.data.CoveTransportPolicy.isInsecureHttp(it) } == true
 
     val pendingApprovals: List<ApprovalGate>
         get() = approvals.filter { it.isPending }
@@ -253,7 +257,8 @@ class CoveStore(
     private val updatesDirProvider: () -> java.io.File = { java.io.File(System.getProperty("java.io.tmpdir"), "cove-updates") },
     private val imageCacheDirProvider: () -> java.io.File? = { null },
     private val l10nFactory: (AppLanguage) -> CoveL10n,
-    internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val onKeepAliveChanged: ((dev.cove.mobile.service.KeepAliveSnapshot) -> Unit)? = null
 ) {
     internal val imageCache = BoundedImageCache<ImageBitmap> { bitmap ->
         (bitmap.width * bitmap.height * 4).coerceAtLeast(1)
@@ -299,6 +304,7 @@ class CoveStore(
     internal var botsSseJob: Job? = null
     internal var botsSseSyncJob: Job? = null
     @Volatile internal var pendingBotsSseRefresh: Boolean = false
+    internal var lastBotsEventSeq: Long = 0L
     internal var knownPendingBotItemIds: Set<String> = emptySet()
     internal var hasLoadedBotsSnapshotOnce: Boolean = false
     private var toastJob: Job? = null
@@ -322,6 +328,7 @@ class CoveStore(
             themeMode = prefs.themeMode,
             language = prefs.language,
             notifyApprovals = prefs.notifyApprovals,
+            backgroundKeepAlive = prefs.backgroundKeepAlive,
             requireBiometrics = prefs.requireBiometrics,
             permissionMode = prefs.permissionMode,
             taskPermissions = AgentProvider.entries.mapNotNull { provider ->
@@ -399,6 +406,7 @@ class CoveStore(
                 )
             }
             hasLoadedSnapshotOnce = true
+            syncKeepAlive()
             if (!silent) {
                 val h = _state.value.host
                 if (h != null) {
@@ -789,6 +797,32 @@ class CoveStore(
     fun setNotifyApprovals(enabled: Boolean) {
         prefs.notifyApprovals = enabled
         _state.update { it.copy(notifyApprovals = enabled) }
+    }
+
+    fun setBackgroundKeepAlive(enabled: Boolean) {
+        prefs.backgroundKeepAlive = enabled
+        _state.update { it.copy(backgroundKeepAlive = enabled) }
+        syncKeepAlive()
+    }
+
+    internal fun syncKeepAlive() {
+        val cb = onKeepAliveChanged ?: return
+        val cur = _state.value
+        val running = cur.runningThreadCount + cur.runningBotCount
+        val pending = cur.pendingApprovals.size + cur.allPendingBotItems.size
+        val active = dev.cove.mobile.service.shouldRunKeepAlive(
+            isLiveMode = cur.isLiveMode,
+            userEnabled = cur.backgroundKeepAlive,
+            runningCount = running,
+            pendingApprovalCount = pending
+        )
+        val title = cur.host?.name?.ifBlank { null } ?: l10n.t("keepAlive.title")
+        val body = if (running > 0 || pending > 0) {
+            l10n.tf("keepAlive.runningBody", mapOf("running" to "$running", "pending" to "$pending"))
+        } else {
+            l10n.t("keepAlive.idleBody")
+        }
+        cb(dev.cove.mobile.service.KeepAliveSnapshot(active = active, title = title, body = body))
     }
 
     fun setRequireBiometrics(enabled: Boolean) {
@@ -1248,6 +1282,7 @@ class CoveStore(
         botsSseSyncJob?.cancel(); botsSseSyncJob = null
         toastJob?.cancel(); toastJob = null
         pendingBotsSseRefresh = false
+        lastBotsEventSeq = 0L
         knownPendingBotItemIds = emptySet()
         hasLoadedBotsSnapshotOnce = false
         pendingThreadSync = false
@@ -1265,6 +1300,7 @@ class CoveStore(
         pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()
         prefs.clearCredentials()
+        syncKeepAlive()
         prefs.lastTaskRepoPath = null
         prefs.lastTaskAgent = null
         prefs.permissionMode = PermissionMode.HOST

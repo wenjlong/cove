@@ -237,6 +237,7 @@ func (h *resident) load() error {
 	h.engine = eng
 	srv := NewServer(eng, h.auth)
 	srv.setBotsHub(h.botsHub)
+	srv.SetAPNSEnabled(isAPNSNotifier(h.opts.Notifier))
 	h.terminals.ResolveCommand = srv.resolveTerminalCommand
 	srv.SetTerminals(h.terminals)
 	srv.setControlTracker(h.control)
@@ -340,6 +341,9 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 	public := NewServer(nil, h.auth)
 	public.host = h.engine.Host()
 	public.setBotsHub(h.botsHub)
+	public.SetAPNSEnabled(isAPNSNotifier(h.opts.Notifier))
+	public.eventSeq = h.attachedEventSeq
+	public.publishEvent = h.publishAttachedEvent
 	h.terminals.ResolveCommand = public.resolveTerminalCommand
 	public.SetTerminals(h.terminals)
 	public.setControlTracker(h.control)
@@ -459,8 +463,93 @@ func (l *DesktopLease) Serve(backend WorkspaceBackend) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
 	})
+	// Private yamux-only routes so Resident can query live event_seq and publish
+	// control.changed events while Desktop owns the workspace bus.
+	mux.HandleFunc("GET /internal/events/seq", func(w http.ResponseWriter, _ *http.Request) {
+		var seq uint64
+		if backend != nil && backend.Bus() != nil {
+			seq = backend.Bus().Seq()
+		}
+		writeJSON(w, http.StatusOK, map[string]uint64{"event_seq": seq})
+	})
+	mux.HandleFunc("POST /internal/events/publish", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Kind    string            `json:"kind"`
+			Payload map[string]string `json:"payload"`
+		}
+		if err := decodeJSON(w, r, &body); err != nil || body.Kind != "control.changed" {
+			writeJSONError(w, http.StatusBadRequest, "unsupported internal event")
+			return
+		}
+		if backend != nil && backend.Bus() != nil {
+			backend.Bus().Publish(body.Kind, body.Payload)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
 	l.server.Handler = mux
 	go l.server.Serve(l.session)
+}
+
+func isAPNSNotifier(n core.Notifier) bool {
+	_, ok := n.(*APNSClient)
+	return ok
+}
+
+func (h *resident) attachedEventSeq() uint64 {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://workspace/internal/events/seq", nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var out struct {
+		EventSeq uint64 `json:"event_seq"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return 0
+	}
+	return out.EventSeq
+}
+
+func (h *resident) publishAttachedEvent(kind string, payload any) {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil || kind != "control.changed" {
+		return
+	}
+	data, err := json.Marshal(map[string]any{
+		"kind":    kind,
+		"payload": payload,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://workspace/internal/events/publish", bytes.NewReader(data))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 type botApprovalForwardPayload struct {

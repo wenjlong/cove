@@ -1,5 +1,8 @@
 {
   "approval.allow": "Allow",
+  "errors.forbiddenScope": "Cette action nécessite la permission {scope}. Réassociez cet appareil avec l’accès {scope} depuis l’hôte.",
+  "errors.insecurePublicHTTP": "Les hôtes publics doivent utiliser HTTPS. HTTP en clair est autorisé uniquement pour localhost, les réseaux LAN privés et Tailscale.",
+  "security.plainHTTPWarning": "Connecté en HTTP non chiffré. Utilisez HTTPS si possible, surtout avant de saisir des secrets.",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"cove/internal/core"
+	"cove/internal/i18n"
 
 	"golang.org/x/net/http2"
 )
@@ -30,6 +31,8 @@ const (
 	apnsSandboxBaseURL = "https://api.sandbox.push.apple.com"
 )
 
+var errAPNSUnregistered = errors.New("apns token unregistered")
+
 // APNSConfig configures direct HTTP/2 push delivery to Apple Push Notification
 // service without any third-party cloud relay.
 type APNSConfig struct {
@@ -38,6 +41,7 @@ type APNSConfig struct {
 	KeyID      string // 10-char APNs Key ID
 	TeamID     string // 10-char Apple Developer Team ID (e.g. TEAM123456)
 	BundleID   string // iOS App Bundle ID (default "dev.cove.mobile")
+	Locale     string // BCP 47 locale for alert text (defaults to "en")
 	Sandbox    bool   // Use api.sandbox.push.apple.com for Xcode debug builds
 	BaseURL    string // Optional override for hermetic httptest servers
 	HTTPClient *http.Client
@@ -50,6 +54,7 @@ type APNSClient struct {
 	keyID    string
 	teamID   string
 	bundleID string
+	locale   string
 	baseURL  string
 	httpCli  *http.Client
 	auth     *AuthStore
@@ -109,6 +114,7 @@ func NewAPNSClient(cfg APNSConfig, auth *AuthStore) (*APNSClient, error) {
 		keyID:    strings.TrimSpace(cfg.KeyID),
 		teamID:   strings.TrimSpace(cfg.TeamID),
 		bundleID: bundleID,
+		locale:   i18n.Normalize(cfg.Locale),
 		baseURL:  strings.TrimRight(baseURL, "/"),
 		httpCli:  httpCli,
 		auth:     auth,
@@ -125,24 +131,38 @@ func (c *APNSClient) OnApprovalRequested(ap core.Approval, runningCount, pending
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		for _, dev := range targets {
-			if dev.APNSDeviceToken != "" {
-				_ = c.SendApprovalAlert(ctx, dev.APNSDeviceToken, ap)
-			}
-			if dev.LiveActivityPushToken != "" {
-				_ = c.SendLiveActivityUpdate(ctx, dev.LiveActivityPushToken, map[string]any{
-					"runningCount":         runningCount,
-					"pendingApprovalCount": pendingCount,
-					"headline":             fmt.Sprintf("%s 等待批准 %s", ap.Provider, ap.Command),
-					"activeRepo":           ap.RepoName,
-					"activeBranch":         ap.Branch,
-					"activeProvider":       ap.Provider,
-					"latencyMs":            18,
-					"progress":             0.65,
-				})
+		c.dispatchApproval(ctx, targets, ap, runningCount, pendingCount)
+	}()
+}
+
+func (c *APNSClient) dispatchApproval(ctx context.Context, targets []PairedDevice, ap core.Approval, runningCount, pendingCount int) {
+	headline := i18n.Tf(c.locale, "apns.approval.headline", map[string]any{
+		"provider": ap.Provider,
+		"command":  ap.Command,
+	})
+	for _, dev := range targets {
+		if dev.APNSDeviceToken != "" {
+			if err := c.SendApprovalAlert(ctx, dev.APNSDeviceToken, ap); errors.Is(err, errAPNSUnregistered) {
+				_ = c.auth.ClearPushToken(dev.ID, dev.APNSDeviceToken, false)
 			}
 		}
-	}()
+		if dev.LiveActivityPushToken != "" {
+			state := map[string]any{
+				"runningCount":         runningCount,
+				"pendingApprovalCount": pendingCount,
+				"headline":             headline,
+				"activeRepo":           ap.RepoName,
+				"activeBranch":         ap.Branch,
+				"activeProvider":       ap.Provider,
+				"latencyMs":            0,
+				"progress":             liveActivityProgressForCounts(runningCount, pendingCount),
+				"activeThreadID":       ap.ThreadID,
+			}
+			if err := c.SendLiveActivityUpdate(ctx, dev.LiveActivityPushToken, state); errors.Is(err, errAPNSUnregistered) {
+				_ = c.auth.ClearPushToken(dev.ID, dev.LiveActivityPushToken, true)
+			}
+		}
+	}
 }
 
 // OnThreadStatusChanged implements core.Notifier by pushing Live Activity updates.
@@ -154,21 +174,63 @@ func (c *APNSClient) OnThreadStatusChanged(th core.Thread, runningCount, pending
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		for _, dev := range targets {
-			if dev.LiveActivityPushToken != "" {
-				_ = c.SendLiveActivityUpdate(ctx, dev.LiveActivityPushToken, map[string]any{
-					"runningCount":         runningCount,
-					"pendingApprovalCount": pendingCount,
-					"headline":             th.Snippet,
-					"activeRepo":           th.RepoName,
-					"activeBranch":         th.Branch,
-					"activeProvider":       th.Provider,
-					"latencyMs":            18,
-					"progress":             0.8,
-				})
+		c.dispatchThreadStatus(ctx, targets, th, runningCount, pendingCount)
+	}()
+}
+
+func (c *APNSClient) dispatchThreadStatus(ctx context.Context, targets []PairedDevice, th core.Thread, runningCount, pendingCount int) {
+	state := map[string]any{
+		"runningCount":         runningCount,
+		"pendingApprovalCount": pendingCount,
+		"headline":             th.Snippet,
+		"activeRepo":           th.RepoName,
+		"activeBranch":         th.Branch,
+		"activeProvider":       th.Provider,
+		"latencyMs":            0,
+		"progress":             threadLiveActivityProgress(th),
+		"activeThreadID":       th.ID,
+	}
+	for _, dev := range targets {
+		if dev.LiveActivityPushToken != "" {
+			if err := c.SendLiveActivityUpdate(ctx, dev.LiveActivityPushToken, state); errors.Is(err, errAPNSUnregistered) {
+				_ = c.auth.ClearPushToken(dev.ID, dev.LiveActivityPushToken, true)
 			}
 		}
-	}()
+	}
+}
+
+func liveActivityProgressForCounts(runningCount, pendingCount int) float64 {
+	total := runningCount + pendingCount
+	if total <= 0 {
+		return 1.0
+	}
+	if runningCount <= 0 {
+		return 0.0
+	}
+	return float64(runningCount) / float64(total)
+}
+
+func threadLiveActivityProgress(th core.Thread) float64 {
+	// Derive progress from actual plan steps on the most recent assistant message when present.
+	for i := len(th.Messages) - 1; i >= 0; i-- {
+		steps := th.Messages[i].PlanSteps
+		if len(steps) == 0 {
+			continue
+		}
+		done := 0
+		for _, st := range steps {
+			if st.Status == "done" || st.Status == "skipped" {
+				done++
+			}
+		}
+		return float64(done) / float64(len(steps))
+	}
+	switch strings.ToLower(strings.TrimSpace(th.Status)) {
+	case "done", "completed", "idle", "error", "failed", "cancelled":
+		return 1.0
+	default:
+		return 0.0
+	}
 }
 
 // SendApprovalAlert sends an interactive lock-screen approval notification
@@ -177,7 +239,9 @@ func (c *APNSClient) SendApprovalAlert(ctx context.Context, deviceToken string, 
 	payload := map[string]any{
 		"aps": map[string]any{
 			"alert": map[string]any{
-				"title":    fmt.Sprintf("%s 请求执行命令", ap.Provider),
+				"title": i18n.Tf(c.locale, "apns.approval.title", map[string]any{
+					"provider": ap.Provider,
+				}),
 				"subtitle": fmt.Sprintf("%s · %s", ap.RepoName, ap.Branch),
 				"body":     "$ " + ap.Command,
 			},
@@ -227,6 +291,10 @@ func (c *APNSClient) post(ctx context.Context, token, pushType, topic string, pa
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusGone {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%w: %s", errAPNSUnregistered, strings.TrimSpace(string(msg)))
+	}
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("apns rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
@@ -289,6 +357,9 @@ func parseP8PrivateKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
 		ecKey, ecErr := x509.ParseECPrivateKey(block.Bytes)
 		if ecErr != nil {
 			return nil, fmt.Errorf("parse APNs private key: %w", err)
+		}
+		if ecKey.Curve != elliptic.P256() {
+			return nil, errors.New("APNs key must be an ECDSA P-256 private key")
 		}
 		return ecKey, nil
 	}

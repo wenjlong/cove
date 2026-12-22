@@ -1,5 +1,13 @@
 {
   "approval.allow": "Allow",
+  "error.forbiddenScope": "Cette action nécessite la permission {scope}. Réassociez cet appareil avec l’accès {scope} depuis l’hôte.",
+  "error.insecurePublicHttp": "Les hôtes publics doivent utiliser HTTPS. HTTP en clair est autorisé uniquement pour localhost, les réseaux LAN privés et Tailscale.",
+  "security.plainHttpWarning": "Connecté en HTTP non chiffré. Utilisez HTTPS si possible, surtout avant de saisir des secrets.",
+  "host.backgroundKeepAlive": "Maintien en arrière-plan",
+  "host.backgroundKeepAliveDesc": "Maintient la connexion SSE active via une notification permanente (sans FCM)",
+  "keepAlive.title": "Hôte Cove connecté",
+  "keepAlive.runningBody": "{running} en cours · {pending} en attente d’approbation",
+  "keepAlive.idleBody": "À l’écoute des approbations et mises à jour de l’agent",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

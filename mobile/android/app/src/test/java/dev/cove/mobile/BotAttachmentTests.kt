@@ -5,6 +5,8 @@ import dev.cove.mobile.data.CoveBiometricAuthenticator
 import dev.cove.mobile.data.CoveRemoteException
 import dev.cove.mobile.data.LiveCoveServeClient
 import dev.cove.mobile.data.WorkspaceSnapshot
+import dev.cove.mobile.data.downloadBotAttachment
+import dev.cove.mobile.data.fetchBotAttachmentImage
 import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.AgentQuestionAnswer
 import dev.cove.mobile.model.AgentThread

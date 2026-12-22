@@ -336,9 +336,11 @@ class CoveStore(
 
     suspend fun bootstrap() {
         if (client == null) {
-            val saved = prefs.loadCredentials()
+            val saved = runCatching { prefs.loadCredentials() }
+                .onFailure { e -> showToast(l10n.t("error.storageReadFailed"), e.message.orEmpty()) }
+                .getOrNull()
             if (saved != null) {
-                runCatching { LiveCoveServeClient(saved) }.getOrNull()?.let { attachLiveClient(it) }
+                runCatching { LiveCoveServeClient(saved, l10nProvider = { l10n }) }.getOrNull()?.let { attachLiveClient(it) }
             }
         }
         if (client != null) {
@@ -666,7 +668,7 @@ class CoveStore(
             _state.update { cur ->
                 cur.copy(threads = cur.threads.map { if (it.id == id) it.copy(unread = rollbackTo) else it })
             }
-            showToast(l10n.t("inbox.readStateFailed"), e.message.orEmpty())
+            showToast(l10n.t("inbox.readStateFailed"), formatRemoteError(e, l10n))
         }
     }
 
@@ -867,7 +869,7 @@ class CoveStore(
                             }
                         )
                     }
-                    showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+                    showToast(l10n.t("toast.sendFailTitle"), formatRemoteError(e, l10n))
                 }
             }
         }
@@ -930,7 +932,7 @@ class CoveStore(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+            showToast(l10n.t("toast.sendFailTitle"), formatRemoteError(e, l10n))
         }
         loadThreadMessagesOnlyIfLive(threadId)
     }
@@ -1035,7 +1037,7 @@ class CoveStore(
             }
             if (e is CancellationException) throw e
             if (questionPending) loadThreadMessagesOnlyIfLive(threadId)
-            showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+            showToast(l10n.t("toast.sendFailTitle"), formatRemoteError(e, l10n))
         } finally {
             if (hasUploads) _state.update { it.copy(sendingAttachmentThreadIds = it.sendingAttachmentThreadIds - threadId) }
         }
@@ -1048,7 +1050,7 @@ class CoveStore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showToast(l10n.t("toast.queueActionFailed"), e.message.orEmpty())
+            showToast(l10n.t("toast.queueActionFailed"), formatRemoteError(e, l10n))
         }
         loadThreadMessagesOnlyIfLive(threadId)
     }
@@ -1071,7 +1073,7 @@ class CoveStore(
             showToast(l10n.t("toast.stoppedTitle"), _state.value.thread(threadId)?.title.orEmpty())
             loadThreadDetailIfLive(threadId)
         } catch (e: Exception) {
-            showToast(l10n.t("toast.stopFail"), e.message.orEmpty())
+            showToast(l10n.t("toast.stopFail"), formatRemoteError(e, l10n))
         }
     }
 
@@ -1140,7 +1142,7 @@ class CoveStore(
             )
             openThread(created.id)
         } catch (e: Exception) {
-            showToast(l10n.t("toast.createFail"), e.message.orEmpty())
+            showToast(l10n.t("toast.createFail"), formatRemoteError(e, l10n))
         }
     }
 
@@ -1167,7 +1169,7 @@ class CoveStore(
             val suffix = if (effort.isEmpty()) "" else " · $effort"
             showToast(l10n.t("toast.modelSwitched"), "$modelLabel$suffix")
         } catch (e: Exception) {
-            showToast(l10n.t("toast.modelSwitchFail"), e.message.orEmpty())
+            showToast(l10n.t("toast.modelSwitchFail"), formatRemoteError(e, l10n))
         }
     }
 
@@ -1192,7 +1194,7 @@ class CoveStore(
             )
         } catch (e: Exception) {
             if (e is CoveRemoteException.WorktreeIgnored && removeWorktree && !discardIgnored) return e.count
-            showToast(l10n.t("toast.deleteFail"), e.message.orEmpty())
+            showToast(l10n.t("toast.deleteFail"), formatRemoteError(e, l10n))
         }
         return null
     }
@@ -1202,7 +1204,7 @@ class CoveStore(
     suspend fun pairWithLANHost(rawHost: String, code: String) {
         _state.update { it.copy(pairingErrorMessage = null, isPairingInProgress = true) }
         try {
-            val previous = prefs.loadCredentials()
+            val previous = runCatching { prefs.loadCredentials() }.getOrNull()
             val deviceName = readableAndroidDeviceName()
             val clientId = prefs.getOrCreateClientId()
             val (creds, pairedHost) = LiveCoveServeClient.pair(
@@ -1211,7 +1213,7 @@ class CoveStore(
                 deviceName = deviceName,
                 clientID = clientId
             )
-            val live = LiveCoveServeClient(creds)
+            val live = LiveCoveServeClient(creds, l10nProvider = { l10n })
             prefs.saveCredentials(creds)
             lastEventSeq = 0L
             _state.update { it.copy(host = pairedHost) }
@@ -1227,7 +1229,8 @@ class CoveStore(
                 l10n.tf("toast.pairedDesc", mapOf("name" to pairedHost.name, "ms" to "${pairedHost.latencyMs}"))
             )
         } catch (e: Exception) {
-            _state.update { it.copy(isPairingInProgress = false, pairingErrorMessage = e.message ?: "Pairing failed") }
+            val msg = formatRemoteError(e, l10n).ifBlank { l10n.t("error.pairingFailed") }
+            _state.update { it.copy(isPairingInProgress = false, pairingErrorMessage = msg) }
         }
     }
 
@@ -1236,7 +1239,7 @@ class CoveStore(
         if (parsed != null) {
             pairWithLANHost(parsed.first, parsed.second)
         } else {
-            _state.update { it.copy(pairingErrorMessage = CoveRemoteException.InvalidPairingInput().message) }
+            _state.update { it.copy(pairingErrorMessage = l10n.t("error.invalidPairingInput")) }
         }
     }
 
@@ -1337,7 +1340,7 @@ class CoveStore(
             _state.update { cur -> cur.copy(pairedDevices = cur.pairedDevices.filterNot { it.id == id }) }
             showToast(l10n.t("toast.deviceRevokedTitle"), target?.name ?: id)
         } catch (e: Exception) {
-            showToast(l10n.t("toast.deviceRevokeFail"), e.message.orEmpty())
+            showToast(l10n.t("toast.deviceRevokeFail"), formatRemoteError(e, l10n))
         }
     }
 

@@ -625,6 +625,7 @@ internal fun CoveMarkdownView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(pal.surfaceMuted.copy(alpha = 0.55f))
                         ) {

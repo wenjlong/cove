@@ -444,7 +444,7 @@ fun BotDetailScreen(
                 val pct = (board.used.toFloat() / maxOf(board.limit, 1).toFloat()).coerceIn(0f, 1f)
 
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -811,7 +811,7 @@ fun BotDetailScreen(
                 HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
 
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

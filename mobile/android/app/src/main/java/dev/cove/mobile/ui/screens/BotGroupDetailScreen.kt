@@ -350,7 +350,10 @@ fun BotGroupDetailScreen(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text(l10n.tf("bots.deleteGroupConfirmTitle", mapOf("name" to group.name))) },
+            containerColor = pal.surface,
+            titleContentColor = pal.text,
+            textContentColor = pal.textSecondary,
+            title = { Text(l10n.tf("bots.deleteGroupConfirmTitle", mapOf("name" to group.name)), color = pal.text) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -358,7 +361,7 @@ fun BotGroupDetailScreen(
                 }) { Text(l10n.t("inbox.delete"), color = pal.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel")) }
+                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
             }
         )
     }

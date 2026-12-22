@@ -1,5 +1,6 @@
 package dev.cove.mobile.data
 
+import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -24,7 +25,7 @@ private fun mapBotsException(e: Throwable): Throwable =
 internal suspend fun LiveCoveServeClient.fetchBotsSnapshotImpl(): BotsSnapshot = withContext(Dispatchers.IO) {
     try {
         val body = send("GET", listOf("api", "v1", "bots", "snapshot"), emptyMap(), null)
-        LiveCoveServeClient.json.decodeFromString(BotsSnapshotDTO.serializer(), body).toDomain()
+        LiveCoveServeClient.json.decodeFromString(BotsSnapshotDTO.serializer(), body).toDomain(l10nProvider?.invoke())
     } catch (e: Throwable) {
         throw mapBotsException(e)
     }
@@ -101,7 +102,7 @@ internal suspend fun LiveCoveServeClient.createBotImpl(draft: BotCreateDraft): B
         put("AllowedRepos", buildJsonArray { draft.allowedRepos.forEach { add(JsonPrimitive(it)) } })
     }
     val body = send("POST", listOf("api", "v1", "bots"), emptyMap(), payload)
-    LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain()
+    LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain(l10nProvider?.invoke())
 }
 
 internal suspend fun LiveCoveServeClient.deleteBotImpl(id: String) {
@@ -129,12 +130,12 @@ internal suspend fun LiveCoveServeClient.patchBotImpl(id: String, patch: BotPatc
         patch.toggleUpkeep?.let { put("toggle_upkeep", it) }
     }
     val body = send("PATCH", listOf("api", "v1", "bots", id), emptyMap(), payload)
-    LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain()
+    LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain(l10nProvider?.invoke())
 }
 
 internal suspend fun LiveCoveServeClient.createBotChatImpl(botId: String, title: String): BotChat = withContext(Dispatchers.IO) {
     val body = send("POST", listOf("api", "v1", "bots", botId, "chats"), emptyMap(), buildJsonObject { put("title", title) })
-    LiveCoveServeClient.json.decodeFromString(WireBotChatDTO.serializer(), body).toDomain()
+    LiveCoveServeClient.json.decodeFromString(WireBotChatDTO.serializer(), body).toDomain(l10nProvider?.invoke())
 }
 
 internal suspend fun LiveCoveServeClient.deleteBotChatImpl(botId: String, chatId: String) {
@@ -178,7 +179,7 @@ internal suspend fun LiveCoveServeClient.dispatchBotWorkerImpl(
         put("prompt", prompt)
     }
     val body = send("POST", listOf("api", "v1", "bots", botId, "workers"), emptyMap(), payload)
-    LiveCoveServeClient.json.decodeFromString(WireBotWorkerDTO.serializer(), body).toDomain()
+    LiveCoveServeClient.json.decodeFromString(WireBotWorkerDTO.serializer(), body).toDomain(l10nProvider?.invoke())
 }
 
 internal suspend fun LiveCoveServeClient.fetchBotWorkerDiffImpl(botId: String, workerId: String): List<DiffFile> =
@@ -369,7 +370,7 @@ internal suspend fun LiveCoveServeClient.createBotGroupImpl(
         put("routing_mode", routingMode)
     }
     val body = send("POST", listOf("api", "v1", "bots", "groups"), emptyMap(), payload)
-    LiveCoveServeClient.json.decodeFromString(WireBotGroupDTO.serializer(), body).toDomain()
+    LiveCoveServeClient.json.decodeFromString(WireBotGroupDTO.serializer(), body).toDomain(l10nProvider?.invoke())
 }
 
 internal suspend fun LiveCoveServeClient.deleteBotGroupImpl(id: String) {
@@ -427,7 +428,7 @@ private data class BotItemDTO(
     @SerialName("worker_id") val workerId: String = "",
     @SerialName("created_at") val createdAt: String = ""
 ) {
-    fun toDomain() = BotItem(
+    fun toDomain(l10n: CoveL10n? = null) = BotItem(
         id = id.ifEmpty { UUID.randomUUID().toString() },
         num = num,
         botId = botId,
@@ -442,7 +443,7 @@ private data class BotItemDTO(
         resolved = resolved,
         chatId = chatId,
         workerId = workerId,
-        createdAtText = RelativeTimeFormatter.format(createdAt)
+        createdAtText = RelativeTimeFormatter.format(createdAt, l10n)
     )
 }
 
@@ -495,7 +496,7 @@ private data class BotActivityEntryDTO(
     val summary: String = "",
     val status: String = "ok"
 ) {
-    fun toDomain() = BotActivityEntry(id.ifEmpty { UUID.randomUUID().toString() }, RelativeTimeFormatter.format(time), trigger, summary, status)
+    fun toDomain(l10n: CoveL10n? = null) = BotActivityEntry(id.ifEmpty { UUID.randomUUID().toString() }, RelativeTimeFormatter.format(time, l10n), trigger, summary, status)
 }
 
 @Serializable
@@ -576,7 +577,7 @@ private data class WireBotMessageDTO(
     @SerialName("item_ref") val itemRef: String = "",
     @SerialName("created_at") val createdAt: String = ""
 ) {
-    fun toDomain() = BotMessage(
+    fun toDomain(l10n: CoveL10n? = null) = BotMessage(
         id = id.ifEmpty { UUID.randomUUID().toString() },
         kind = kind,
         triggerKind = triggerKind,
@@ -598,7 +599,7 @@ private data class WireBotMessageDTO(
         createBotOffer = createBotOffer?.toDomain(),
         workerRef = workerRef,
         itemRef = itemRef,
-        timeText = RelativeTimeFormatter.format(createdAt)
+        timeText = RelativeTimeFormatter.format(createdAt, l10n)
     )
 }
 
@@ -612,14 +613,14 @@ private data class WireBotChatDTO(
     val messages: List<WireBotMessageDTO>? = null,
     @SerialName("updated_at") val updatedAt: String = ""
 ) {
-    fun toDomain() = BotChat(
+    fun toDomain(l10n: CoveL10n? = null) = BotChat(
         id = id.ifEmpty { UUID.randomUUID().toString() },
         title = title.ifBlank { "Home" },
         origin = origin,
         channelLabel = channelLabel,
         sessionId = sessionId,
-        messages = messages.orEmpty().map { it.toDomain() },
-        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+        messages = messages.orEmpty().map { it.toDomain(l10n) },
+        updatedAtText = RelativeTimeFormatter.format(updatedAt, l10n)
     )
 }
 
@@ -640,7 +641,7 @@ private data class WireBotWorkerDTO(
     val messages: List<WireBotMessageDTO>? = null,
     @SerialName("updated_at") val updatedAt: String = ""
 ) {
-    fun toDomain() = BotWorker(
+    fun toDomain(l10n: CoveL10n? = null) = BotWorker(
         id = id.ifEmpty { UUID.randomUUID().toString() },
         botId = botId,
         chatId = chatId,
@@ -653,8 +654,8 @@ private data class WireBotWorkerDTO(
         removed = removed,
         filesCount = filesCount,
         summary = summary,
-        messages = messages.orEmpty().map { it.toDomain() },
-        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+        messages = messages.orEmpty().map { it.toDomain(l10n) },
+        updatedAtText = RelativeTimeFormatter.format(updatedAt, l10n)
     )
 }
 
@@ -665,7 +666,7 @@ private data class BotGoalEntryDTO(
     val progress: String = "",
     val finding: String = ""
 ) {
-    fun toDomain(index: Int) = BotGoalEntry("ge-$index-$at", RelativeTimeFormatter.format(at), plan, progress, finding)
+    fun toDomain(index: Int, l10n: CoveL10n? = null) = BotGoalEntry("ge-$index-$at", RelativeTimeFormatter.format(at, l10n), plan, progress, finding)
 }
 
 @Serializable
@@ -681,7 +682,7 @@ private data class BotGoalDTO(
     val answer: String = "",
     val journal: List<BotGoalEntryDTO>? = null
 ) {
-    fun toDomain() = BotGoal(
+    fun toDomain(l10n: CoveL10n? = null) = BotGoal(
         id = id.ifEmpty { UUID.randomUUID().toString() },
         objective = objective,
         status = status,
@@ -691,7 +692,7 @@ private data class BotGoalDTO(
         skill = skill,
         ask = ask,
         answer = answer,
-        journal = journal.orEmpty().mapIndexed { i, e -> e.toDomain(i) }
+        journal = journal.orEmpty().mapIndexed { i, e -> e.toDomain(i, l10n) }
     )
 }
 
@@ -703,12 +704,12 @@ private data class BotGoalBoardDTO(
     val used: Int = 0,
     val goals: List<BotGoalDTO>? = null
 ) {
-    fun toDomain() = BotGoalBoard(
+    fun toDomain(l10n: CoveL10n? = null) = BotGoalBoard(
         mode = mode.ifBlank { "suggest" },
         limit = if (limit > 0) limit else 6,
         day = day,
         used = used,
-        goals = goals.orEmpty().map { it.toDomain() }
+        goals = goals.orEmpty().map { it.toDomain(l10n) }
     )
 }
 
@@ -741,7 +742,7 @@ private data class WireBotDTO(
     val heartbeat: String = "",
     @SerialName("updated_at") val updatedAt: String = ""
 ) {
-    fun toDomain() = BotModel(
+    fun toDomain(l10n: CoveL10n? = null) = BotModel(
         id = id,
         name = name.ifBlank { id },
         slug = slug.ifBlank { id },
@@ -760,14 +761,14 @@ private data class WireBotDTO(
         whoCanAsk = whoCanAsk.orEmpty().map { it.toDomain() },
         connectors = connectors.orEmpty().map { it.toDomain() },
         automations = automations.orEmpty().map { it.toDomain() },
-        items = items.orEmpty().map { it.toDomain() },
-        chats = chats.orEmpty().map { it.toDomain() },
-        workers = workers.orEmpty().map { it.toDomain() },
+        items = items.orEmpty().map { it.toDomain(l10n) },
+        chats = chats.orEmpty().map { it.toDomain(l10n) },
+        workers = workers.orEmpty().map { it.toDomain(l10n) },
         memories = memories.orEmpty().map { it.toDomain() },
-        activity = activity.orEmpty().map { it.toDomain() },
+        activity = activity.orEmpty().map { it.toDomain(l10n) },
         soul = soul,
         heartbeat = heartbeat,
-        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+        updatedAtText = RelativeTimeFormatter.format(updatedAt, l10n)
     )
 }
 
@@ -780,13 +781,13 @@ private data class WireBotGroupDTO(
     val messages: List<WireBotMessageDTO>? = null,
     @SerialName("updated_at") val updatedAt: String = ""
 ) {
-    fun toDomain() = BotGroup(
+    fun toDomain(l10n: CoveL10n? = null) = BotGroup(
         id = id,
         name = name.ifBlank { "Group" },
         memberBotIds = memberBotIds.orEmpty(),
         replyMode = replyMode.ifBlank { "mention" },
-        messages = messages.orEmpty().map { it.toDomain() },
-        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+        messages = messages.orEmpty().map { it.toDomain(l10n) },
+        updatedAtText = RelativeTimeFormatter.format(updatedAt, l10n)
     )
 }
 
@@ -800,10 +801,10 @@ private data class BotsSnapshotDTO(
     @SerialName("active_runs") val activeRuns: List<String>? = null,
     val repos: List<String>? = null
 ) {
-    fun toDomain() = BotsSnapshot(
-        bots = bots.orEmpty().map { it.toDomain() },
-        groups = groups.orEmpty().map { it.toDomain() },
-        goals = goals.orEmpty().mapValues { it.value.toDomain() },
+    fun toDomain(l10n: CoveL10n? = null) = BotsSnapshot(
+        bots = bots.orEmpty().map { it.toDomain(l10n) },
+        groups = groups.orEmpty().map { it.toDomain(l10n) },
+        goals = goals.orEmpty().mapValues { it.value.toDomain(l10n) },
         modes = modes.orEmpty().mapValues { (_, list) -> list.map { it.toDomain() }.filter { it.id.isNotEmpty() } },
         connectorStatus = connectorStatus.orEmpty(),
         activeRuns = activeRuns.orEmpty(),

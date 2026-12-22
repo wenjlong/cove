@@ -102,6 +102,11 @@ private class SyntheticBackend(
         )
     )
 
+    private fun withQuestion(thread: AgentThread): AgentThread =
+        if (thread.id == "t1" && question != null) {
+            thread.copy(messages = thread.messages + ChatTurn(role = ChatTurn.Role.ASSISTANT, text = "", isStreaming = true, questions = listOf(question)))
+        } else thread
+
     override suspend fun fetchSnapshot(refreshDiffs: Boolean) = WorkspaceSnapshot(
         host = HostProfile("h1", "Synthetic-Mac", "http://192.168.1.25:8420", 14, true, true, "dev", listOf(14.0)),
         repos = listOf(HostRepo("r1", "sample-repo", "/synthetic/sample-repo", "main")),
@@ -117,15 +122,11 @@ private class SyntheticBackend(
                 models = listOf(HostModelOption("claude-opus-4-6", "Claude Opus 4.6", "high", listOf("low", "high", "max")))
             )
         ),
-        threads = threads.map { thread ->
-            if (thread.id == "t1" && question != null) {
-                thread.copy(messages = thread.messages + ChatTurn(role = ChatTurn.Role.ASSISTANT, text = "", isStreaming = true, questions = listOf(question)))
-            } else thread
-        },
+        threads = threads.map(::withQuestion),
         approvals = approvals
     )
 
-    override suspend fun fetchThread(id: String) = threads.first { it.id == id }
+    override suspend fun fetchThread(id: String) = withQuestion(threads.first { it.id == id })
     override suspend fun fetchThreadDiffs(id: String) = listOf(diff)
     override suspend fun listDirectory(path: String) = HostDirListing(
         currentPath = path.ifEmpty { "/synthetic" },

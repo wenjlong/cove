@@ -6,6 +6,7 @@ public struct BotsHomeView: View {
     @Bindable var store: CoveStore
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
+    @State private var pendingDeleteBot: BotModel? = nil
 
     public init(store: CoveStore) {
         self.store = store
@@ -14,6 +15,10 @@ public struct BotsHomeView: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
+
+            CoveConnectionBanner(state: store.connectionState) {
+                Task { await store.reconnectNow() }
+            }
 
             if store.isLiveMode && store.botsSupported {
                 CoveSegmented(
@@ -64,6 +69,26 @@ public struct BotsHomeView: View {
             }
         }
         .background(pal.stage)
+        .alert(
+            pendingDeleteBot.map { l10n.tf("bots.deleteConfirmTitle", ["name": $0.name]) } ?? l10n.t("bots.deleteBot"),
+            isPresented: Binding(
+                get: { pendingDeleteBot != nil },
+                set: { if !$0 { pendingDeleteBot = nil } }
+            )
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {
+                pendingDeleteBot = nil
+            }
+            if let bot = pendingDeleteBot {
+                Button(l10n.t("bots.deleteBot"), role: .destructive) {
+                    let id = bot.id
+                    pendingDeleteBot = nil
+                    Task { await store.deleteBot(id: id) }
+                }
+            }
+        } message: {
+            Text(l10n.t("bots.deleteConfirmDesc"))
+        }
     }
 
     private var headerBar: some View {
@@ -213,7 +238,7 @@ public struct BotsHomeView: View {
                                 )
                             }
                             Button(role: .destructive) {
-                                Task { await store.deleteBot(id: bot.id) }
+                                pendingDeleteBot = bot
                             } label: {
                                 Label(l10n.t("bots.deleteBot"), systemImage: "trash")
                             }

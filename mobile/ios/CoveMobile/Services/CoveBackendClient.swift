@@ -57,6 +57,7 @@ public protocol CoveBackendClient: Sendable {
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws
     func changeBotGoal(botID: String, change: BotGoalChange) async throws
     func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation
+    func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async throws -> BotAutomation
     func deleteBotAutomation(botID: String, autoID: String) async throws
     func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool
     func runBotAutomation(botID: String, autoID: String) async throws
@@ -67,6 +68,7 @@ public protocol CoveBackendClient: Sendable {
     func undoBotMemoryTidy(botID: String) async throws
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws
     func removeBotConnector(botID: String, kind: String) async throws
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws
     func allowBlockedBotSender(botID: String, messageID: String) async throws
     func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws
     func keepOnlyBotOwner(botID: String) async throws
@@ -101,7 +103,38 @@ public extension CoveBackendClient {
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws {}
     func changeBotGoal(botID: String, change: BotGoalChange) async throws {}
     func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
-        BotAutomation(id: UUID().uuidString, trigger: draft.trigger, title: draft.title, prompt: draft.prompt, schedule: draft.schedule, cronExpr: draft.cronExpr, precheck: draft.precheck, silentWhenOK: draft.silentWhenOK, enabled: true)
+        BotAutomation(
+            id: UUID().uuidString,
+            trigger: draft.trigger,
+            title: draft.title,
+            prompt: draft.prompt,
+            schedule: draft.schedule,
+            cronExpr: draft.cronExpr,
+            once: draft.once,
+            runAt: draft.runAt,
+            eventSource: draft.eventSource,
+            eventFilter: draft.eventFilter,
+            precheck: draft.precheck,
+            silentWhenOK: draft.silentWhenOK,
+            enabled: true
+        )
+    }
+    func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
+        BotAutomation(
+            id: autoID,
+            trigger: draft.trigger,
+            title: draft.title,
+            prompt: draft.prompt,
+            schedule: draft.schedule,
+            cronExpr: draft.cronExpr,
+            once: draft.once,
+            runAt: draft.runAt,
+            eventSource: draft.eventSource,
+            eventFilter: draft.eventFilter,
+            precheck: draft.precheck,
+            silentWhenOK: draft.silentWhenOK,
+            enabled: true
+        )
     }
     func deleteBotAutomation(botID: String, autoID: String) async throws {}
     func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool { true }
@@ -113,6 +146,9 @@ public extension CoveBackendClient {
     func undoBotMemoryTidy(botID: String) async throws {}
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws {}
     func removeBotConnector(botID: String, kind: String) async throws {}
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws {
+        try await removeBotConnector(botID: botID, kind: kind)
+    }
     func allowBlockedBotSender(botID: String, messageID: String) async throws {}
     func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws {}
     func keepOnlyBotOwner(botID: String) async throws {}

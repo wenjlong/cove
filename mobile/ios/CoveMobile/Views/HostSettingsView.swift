@@ -6,6 +6,7 @@ public struct HostSettingsView: View {
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
     @State private var pendingRevokeDevice: PairedDeviceInfo? = nil
+    @State private var confirmDisconnectHost: Bool = false
 
     public init(store: CoveStore) {
         self.store = store
@@ -205,6 +206,17 @@ public struct HostSettingsView: View {
                 }
             }
         }
+        .alert(
+            l10n.tf("host.disconnectConfirmTitle", ["name": store.host?.name ?? ""]),
+            isPresented: $confirmDisconnectHost
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {}
+            Button(l10n.t("host.disconnect"), role: .destructive) {
+                store.disconnectHost()
+            }
+        } message: {
+            Text(l10n.t("host.disconnectConfirmDesc"))
+        }
     }
 
     @ViewBuilder
@@ -360,7 +372,7 @@ public struct HostSettingsView: View {
                         }
                     }
                     CoveSecondaryButton(l10n.t("host.disconnect")) {
-                        store.disconnectHost()
+                        confirmDisconnectHost = true
                     }
                 }
             }

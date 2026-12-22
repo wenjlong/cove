@@ -195,11 +195,43 @@ extension LiveCoveServeClient {
             "trigger": draft.trigger,
             "schedule": draft.schedule,
             "enabled": true,
+            "once": draft.once,
             "silent_when_ok": draft.silentWhenOK
         ]
         if !draft.cronExpr.isEmpty { body["cron"] = draft.cronExpr }
+        let trimmedRunAt = draft.runAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRunAt.isEmpty { body["run_at"] = trimmedRunAt }
+        if !draft.eventSource.isEmpty { body["event_source"] = draft.eventSource }
+        if !draft.eventFilter.isEmpty { body["event_filter"] = draft.eventFilter }
         if !draft.precheck.isEmpty { body["precheck"] = draft.precheck }
         let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations"), body: body)
+        return try Self.makeDecoder().decode(BotAutomationDTO.self, from: data).toDomain()
+    }
+
+    public func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
+        let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
+        let trimmedRunAt = draft.runAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Host PATCH unconditionally overwrites precheck, silent_when_ok, once, run_at,
+        // cron, event_source, and event_filter, so always transmit the full set.
+        // Go's time.Time rejects empty string "", so use RFC3339 zero time when unset.
+        var body: [String: Any] = [
+            "precheck": draft.precheck,
+            "silent_when_ok": draft.silentWhenOK,
+            "once": draft.once,
+            "run_at": trimmedRunAt.isEmpty ? "0001-01-01T00:00:00Z" : trimmedRunAt,
+            "cron": draft.cronExpr,
+            "event_source": draft.eventSource,
+            "event_filter": draft.eventFilter
+        ]
+        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTrigger = draft.trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSchedule = draft.schedule.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { body["title"] = trimmedTitle }
+        if !trimmedPrompt.isEmpty { body["prompt"] = trimmedPrompt }
+        if !trimmedTrigger.isEmpty { body["trigger"] = trimmedTrigger }
+        if !trimmedSchedule.isEmpty { body["schedule"] = trimmedSchedule }
+        let data = try await send(method: "PATCH", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)"), body: body)
         return try Self.makeDecoder().decode(BotAutomationDTO.self, from: data).toDomain()
     }
 
@@ -248,6 +280,8 @@ extension LiveCoveServeClient {
             "kind": connector.kind,
             "enabled": connector.enabled
         ]
+        let trimmedID = connector.connectorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedID.isEmpty { cfg["id"] = trimmedID }
         if !connector.target.isEmpty { cfg["target"] = connector.target }
         if !connector.workspace.isEmpty { cfg["workspace"] = connector.workspace }
         if !connector.hookID.isEmpty { cfg["hook_id"] = connector.hookID }
@@ -259,8 +293,19 @@ extension LiveCoveServeClient {
     }
 
     public func removeBotConnector(botID: String, kind: String) async throws {
+        try await removeBotConnector(botID: botID, kind: kind, connectorID: "")
+    }
+
+    public func removeBotConnector(botID: String, kind: String, connectorID: String) async throws {
         let escapedKind = kind.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? kind
-        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/connectors/\(escapedKind)"), body: nil)
+        let trimmedID = connectorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryItems = trimmedID.isEmpty ? [] : [URLQueryItem(name: "id", value: trimmedID)]
+        _ = try await send(
+            method: "DELETE",
+            path: botEndpoint(botID, suffix: "/connectors/\(escapedKind)"),
+            queryItems: queryItems,
+            body: nil
+        )
     }
 
     public func allowBlockedBotSender(botID: String, messageID: String) async throws {
@@ -417,19 +462,29 @@ private struct BotAutomationDTO: Decodable {
     let prompt: String?
     let schedule: String?
     let cron: String?
+    let once: Bool?
+    let run_at: String?
+    let event_source: String?
+    let event_filter: String?
     let precheck: String?
     let silent_when_ok: Bool?
     let enabled: Bool?
     let last_run: String?
 
     func toDomain() -> BotAutomation {
-        BotAutomation(
+        let rawRunAt = (run_at ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRunAt = rawRunAt.hasPrefix("0001-01-01") ? "" : rawRunAt
+        return BotAutomation(
             id: id ?? UUID().uuidString,
             trigger: trigger ?? "Schedule",
             title: title ?? "",
             prompt: prompt ?? "",
             schedule: schedule ?? "",
             cronExpr: cron ?? "",
+            once: once ?? false,
+            runAt: normalizedRunAt,
+            eventSource: event_source ?? "",
+            eventFilter: event_filter ?? "",
             precheck: precheck ?? "",
             silentWhenOK: silent_when_ok ?? false,
             enabled: enabled ?? false,
@@ -457,6 +512,7 @@ private struct BotActivityEntryDTO: Decodable {
 }
 
 private struct BotConnectorDTO: Decodable {
+    let id: String?
     let kind: String?
     let enabled: Bool?
     let target: String?
@@ -473,7 +529,8 @@ private struct BotConnectorDTO: Decodable {
             workspace: workspace ?? "",
             hookID: hook_id ?? "",
             secretRef: secret_ref ?? "",
-            settings: settings ?? [:]
+            settings: settings ?? [:],
+            connectorID: id ?? ""
         )
     }
 }

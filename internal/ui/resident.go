@@ -43,7 +43,6 @@ func (a *App) ConnectResident(ctx context.Context, path, executable string) erro
 func (a *App) StartResidentWorkspace() {
 	d := a.resident
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
 	d.lease.Serve(eng)
 	mgr := a.ensureBotsManager()
 	ctx := a.background.ctx

@@ -221,7 +221,7 @@ func TestHandoffGeneratedNotesAndOutcomes(t *testing.T) {
 	restored.DisableLiveTerminal()
 	defer restored.Close()
 	restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
-		ID: "mock", Workspace: "quick", Provider: "codex", HandoffGoal: dst.HandoffGoal, Messages: buildSavedMessages(dst),
+		ID: "mock", Workspace: "quick", Provider: "codex", HandoffGoal: dst.HandoffGoal, Messages: savedMessagesForTest(t, a, dst),
 	}}})
 	for _, th := range []*Thread{dst, restored.threadByID("mock")} {
 		got := handoffExcerpt(th, handoffBudget)
@@ -322,7 +322,7 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	if len(src.Messages) != 6 || src.Messages[4].Text != "continue now" || strings.Contains(strings.Join(src.TerminalLogs, " "), "initial goal") {
 		t.Fatal("visible transcript includes hidden prompt")
 	}
-	saved := buildSavedMessages(src)
+	saved := savedMessagesForTest(t, a, src)
 	if saved[4].HandoffFrom != "claude" || saved[4].HandoffTo != "codex" {
 		t.Fatal("missing switch divider")
 	}

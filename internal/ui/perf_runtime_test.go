@@ -166,8 +166,11 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 		t.Fatalf("unexpected initial persisted messages: %+v", loaded.Threads)
 	}
 
-	// Mutating message text is persisted without any desktop dirty fingerprint.
+	// Mutating message text is persisted through the Engine mutation path.
 	th.Messages[0].Text = "updated reply text"
+	if !app.persistEngineThreadTranscript(th) {
+		t.Fatal("transcript mutation was rejected by Engine")
+	}
 	app.savePreferences()
 	loaded, err = config.Load(prefsPath)
 	if err != nil {

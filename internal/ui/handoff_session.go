@@ -79,6 +79,7 @@ func (a *App) switchAgent(t *Thread, h *handoffInput) {
 	t.Mode = h.mode
 	t.ServiceTier, t.ServiceTiers, t.CurrentTier = h.serviceTier, nil, ""
 	t.ContextWindowID, t.ContextOptions = "", nil
+	a.prepareEngineThreadForTurn(t)
 }
 
 func (t *Thread) resetAgentSession() {

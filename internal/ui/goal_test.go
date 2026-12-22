@@ -53,7 +53,7 @@ func TestGoalComposer(t *testing.T) {
 	tab.ensureComposerSig().Set("Keep draft")
 	msg := &Message{ID: "msg"}
 	update := func(sid, status string) {
-		a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: sid, Goal: &agent.Goal{Status: status, Objective: "Check mock data"}}, nil, false)
+		a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: sid, Goal: &agent.Goal{Status: status, Objective: "Check mock data"}}, nil, false)
 		tester.Frame()
 	}
 	live := make(chan string, 1)
@@ -80,7 +80,7 @@ func TestGoalComposer(t *testing.T) {
 	if got := <-live; got != "/goal pause" || len(th.Queue) != 0 {
 		t.Fatalf("live command %q queue %v", got, th.Queue)
 	}
-	th.cancelTurn()
+	th.cancelTurnForTest()
 	a.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("Resume"); tester.HasText("Goal active") || !ok {
@@ -147,7 +147,7 @@ func TestGoalUnsupportedServer(t *testing.T) {
 	a.DisableLiveTerminal()
 	defer a.Close()
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, SessionID: "example"}
-	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventGoal, SessionID: "example", Err: "method not found"}, nil, false)
+	a.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventGoal, SessionID: "example", Err: "method not found"}, nil, false)
 	if th.supportsGoal() {
 		t.Error("unsupported server still offers goal controls")
 	}
@@ -172,7 +172,7 @@ func TestAdvertisedGoalCommand(t *testing.T) {
 	if _, ok := tester.Find("Goal mode"); ok {
 		t.Fatal("control shown before discovery")
 	}
-	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "goal", InputHint: "condition"}}}, nil, false)
+	a.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "goal", InputHint: "condition"}}}, nil, false)
 	tester.Frame()
 	tab := a.activeTab()
 	tab.ensureComposerSig().Set("Check mock data\nthen verify")
@@ -200,7 +200,7 @@ func TestGoalSnapshotDoesNotAddWorkToOrdinaryReply(t *testing.T) {
 	th := &Thread{ID: "mock", Provider: ProviderCodex, SessionID: "mock-session"}
 	for _, g := range []*agent.Goal{nil, {Status: "paused", Objective: "Check mock data"}} {
 		msg := &Message{ID: "mock-message"}
-		a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: g}, nil, false)
+		a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: g}, nil, false)
 		if msg.Tools != nil || th.goal != g {
 			t.Error("a session snapshot became work in this reply or was lost")
 		}
@@ -309,7 +309,7 @@ func TestGoalTerminalFallback(t *testing.T) {
 	tester.Frame()
 	tab := a.activeTab()
 	tab.ensureComposerSig().Set("Unrelated draft")
-	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventGoalFallback, Text: "/goal Verify mock data"}, nil, false)
+	a.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventGoalFallback, Text: "/goal Verify mock data"}, nil, false)
 	tester.Frame()
 	if err := tester.Click("Open in TUI"); err != nil {
 		t.Fatal(err)
@@ -435,7 +435,7 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	tester := ui.NewTester(a.View, 1100, 740)
 	a.Sync()
 	tester.Frame()
-	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
+	a.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
 	tab := a.activeTab()
 	tab.ensureComposerSig().Set("/goal Check mock data")
 	tester.Frame()
@@ -661,7 +661,7 @@ func TestReportedGoalBanner(t *testing.T) {
 				g.Checks = 2
 			}
 			report := func(goal *agent.Goal) {
-				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: goal}, nil, false)
+				a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: goal}, nil, false)
 				tester.Frame()
 			}
 			report(&g)
@@ -699,7 +699,7 @@ func TestReportedGoalBanner(t *testing.T) {
 				if len(th.Queue) != 1 || th.Queue[0].Text != "/goal clear" {
 					t.Fatal("busy agent should queue clear")
 				}
-				th.cancelTurn()
+				th.cancelTurnForTest()
 			}
 			next := g
 			next.Status = "active"
@@ -728,7 +728,7 @@ func TestGoalRestore(t *testing.T) {
 	a.ApplyPreferences(path, prefs)
 	th := a.activeThread()
 	g := &agent.Goal{Objective: "Mock objective", Status: "paused", ID: "mock-id", TimeUsedSeconds: 19, TokenBudget: 99}
-	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: g}, nil, false)
+	a.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: g}, nil, false)
 	a.Close()
 	loaded, err := config.Load(path)
 	if err != nil {
@@ -823,8 +823,8 @@ func TestCodexGoalStatusEcho(t *testing.T) {
 	defer a.Close()
 	th := &Thread{ID: "mock", SessionID: "mock-session", Provider: ProviderCodex, goal: &agent.Goal{Status: "active", Objective: "Example"}}
 	msg := &Message{ID: "mock-reply"}
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: &agent.Goal{Status: "paused", Objective: "Example"}}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventStatus, StatusKey: "goal.paused"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: &agent.Goal{Status: "paused", Objective: "Example"}}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventStatus, StatusKey: "goal.paused"}, nil, false)
 	if msg.Tools == nil || len(msg.Tools.Items) != 1 {
 		t.Fatal("duplicate pause in the timeline")
 	}
@@ -841,7 +841,7 @@ func TestGoalQueueIsolation(t *testing.T) {
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
 			msg := &Message{ID: "mock-msg"}
 			report := func(goal *agent.Goal) {
-				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: goal}, nil, false)
+				a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: goal}, nil, false)
 			}
 			a.sendGoalCommand(nil, th, "/goal pause")
 			a.sendOrQueuePrompt(nil, th, "/goal  pause", nil, nil)
@@ -862,14 +862,14 @@ func TestGoalQueueIsolation(t *testing.T) {
 			case "session":
 				a.setThreadSession(th, "new-session")
 			case "commands":
-				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
+				a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
 			case "complete":
 				report(&agent.Goal{ID: "a", Objective: "Example", Status: "complete"})
 			}
 			if len(th.Queue) != 2 || th.Queue[0].Text != "ordinary" || th.Queue[1].Text != "/goal pause the mock job" {
 				t.Fatalf("stale control or lost draft: %v", th.Queue)
 			}
-			th.cancelTurn()
+			th.cancelTurnForTest()
 		})
 	}
 }
@@ -926,9 +926,9 @@ func TestGoalBannerLifecycle(t *testing.T) {
 		t.Error("unavailable toggle after command discovery")
 	}
 	msg := &Message{ID: "m"}
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "goal"}}}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "goal"}}}, nil, false)
 	report := func(status string, n int64) {
-		a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: &agent.Goal{ID: "mock-id", Status: status, Objective: "Verify a long synthetic example and the dependent mock modules across several configurations without truncating the original goal", TokensUsed: n}}, nil, false)
+		a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: &agent.Goal{ID: "mock-id", Status: status, Objective: "Verify a long synthetic example and the dependent mock modules across several configurations without truncating the original goal", TokensUsed: n}}, nil, false)
 		tester.Frame()
 	}
 	report("paused", 2)

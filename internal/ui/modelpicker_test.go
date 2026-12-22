@@ -580,13 +580,13 @@ func TestHermesSpeedStaysWithLiveSession(t *testing.T) {
 	th.ServiceTier = "fast"
 	msg := &Message{}
 	old := agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{CurrentTier: "fast", ServiceTiers: []agent.ServiceTier{{ID: "normal"}, {ID: "fast"}}}}
-	app.applyAgentEvent(th, msg, old, nil, false)
+	app.applyDesktopEventForTest(th, msg, old, nil, false)
 	app.setThreadSession(th, "session-new")
-	app.applyAgentEvent(th, msg, old, nil, false)
+	app.applyDesktopEventForTest(th, msg, old, nil, false)
 	if len(th.ServiceTiers) != 0 || th.CurrentTier != "" || th.ServiceTier != "fast" {
 		t.Fatalf("stale speed %q %+v", th.CurrentTier, th.ServiceTiers)
 	}
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{CurrentTier: "normal", ServiceTiers: []agent.ServiceTier{{ID: "normal"}}}}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{CurrentTier: "normal", ServiceTiers: []agent.ServiceTier{{ID: "normal"}}}}, nil, false)
 	if th.ServiceTier != "" {
 		t.Fatalf("obsolete speed %q", th.ServiceTier)
 	}

@@ -88,7 +88,6 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	pairCode := auth.CreatePairingCode(10 * time.Minute)
 
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
 	handler := remote.NewServer(eng, auth)
 	serverCtx, serverCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
@@ -252,7 +251,6 @@ func (a *App) RemoteQRSVG() *ui.SVG {
 // by this App's canonical core.Engine without opening a network socket.
 func (a *App) RemoteHandler(auth *remote.AuthStore) http.Handler {
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
 	a.remote.mu.Lock()
 	a.remote.auth = auth
 	a.remote.mu.Unlock()

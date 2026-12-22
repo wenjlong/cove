@@ -329,6 +329,7 @@ func (a *App) togglePinRepo(id string) {
 			// Reveal the newly pinned project immediately instead of hiding it inside a collapsed Pinned section.
 			a.PinnedSectionCollapsed = false
 		}
+		a.persistEngineRepo(*repo)
 		a.savePreferences()
 		a.markSidebar()
 	}

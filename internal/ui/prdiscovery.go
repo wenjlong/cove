@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -51,10 +52,32 @@ func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
 		found = true
 		if th.Branch != branch {
 			th.Branch = branch
+			if !th.IsDemo {
+				v := branch
+				a.persistEngineThreadPatch(th, core.ThreadPatch{Branch: &v})
+			}
 			changed = true
 		}
 	}
+	if found && changed {
+		a.persistEngineWorktreePR(key)
+	}
 	return found, changed
+}
+
+// persistEngineWorktreePR mirrors the resolved shared-checkout PR badge onto
+// every Engine-owned thread in that worktree so remote views match desktop.
+func (a *App) persistEngineWorktreePR(key string) {
+	for _, th := range a.Threads {
+		if th == nil || th.IsDemo || threadWorktreeKey(th) != key {
+			continue
+		}
+		url, number := "", ""
+		if badge := a.currentPR(th); badge != nil {
+			url, number = badge.URL, badge.Number
+		}
+		a.persistEngineThreadPatch(th, core.ThreadPatch{PRURL: &url, PRNumber: &number})
+	}
 }
 
 func (a *App) discoverPRs(refreshRepoID string) {
@@ -112,6 +135,7 @@ func (a *App) linkWorktreePR(th *Thread, slug string, badge *PRBadge) *prWorktre
 	}
 	link := &prWorktree{slug: slug, branch: th.Branch, badge: badge}
 	a.prs.worktrees[key] = link
+	a.persistEngineWorktreePR(key)
 	return link
 }
 
@@ -209,6 +233,7 @@ func (a *App) findBranchPR(key string, link *prWorktree) {
 			}
 			if _, number, ok := git.ParseGitHubPR(raw); ok {
 				link.badge = &PRBadge{Number: number, URL: raw}
+				a.persistEngineWorktreePR(key)
 				a.refreshPR(raw)
 				a.markPR(raw)
 			}

@@ -46,9 +46,9 @@ func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
 				{Kind: agent.EventText, Text: "Follow-up."},
 				{Kind: agent.EventDone},
 			} {
-				a.applyAgentEvent(th, msg, ev, nil, false)
+				a.applyDesktopEventForTest(th, msg, ev, nil, false)
 			}
-			want := a.convertDesktopThread(th, nil, true).Messages[0]
+			want := a.remoteThreadForTest(th, nil, true).Messages[0]
 			data, err := json.Marshal(want)
 			if err != nil {
 				t.Fatal(err)
@@ -101,11 +101,11 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
 		{Kind: agent.EventThinking, Text: "Second summary."},
 	} {
-		a.applyAgentEvent(th, msg, ev, nil, false)
+		a.applyDesktopEventForTest(th, msg, ev, nil, false)
 	}
 	assertTimeline := func(app *App, thread *Thread) {
 		t.Helper()
-		data, err := json.Marshal(app.convertDesktopThread(thread, nil, true).Messages[0])
+		data, err := json.Marshal(app.remoteThreadForTest(thread, nil, true).Messages[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,12 +122,12 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 		}
 	}
 	assertTimeline(a, th)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Sample complete."}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Sample complete."}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	restored := NewApp()
 	restored.DisableLiveTerminal()
 	restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
-		ID: th.ID, Workspace: "quick", Provider: "codex", Messages: buildSavedMessages(th),
+		ID: th.ID, Workspace: "quick", Provider: "codex", Messages: savedMessagesForTest(t, a, th),
 	}}})
 	assertTimeline(restored, restored.Threads[0])
 }
@@ -378,7 +378,7 @@ func TestDesktopEngineSSEDeliversCoalescedEventsOnce(t *testing.T) {
 	app.Threads = []*Thread{th}
 	app.ActiveThreadID = th.ID
 	eng := app.ensureEngine()
-	app.syncEngineReposAndPrefs(eng)
+	app.seedEngineForTest(eng)
 
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
 	if err != nil {
@@ -756,7 +756,7 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 	msg := &Message{ID: "mock-message", ThinkingLive: true}
 	thread.Messages = []*Message{msg}
 	reply := &captureQuestionReply{pending: true}
-	app.applyAgentEvent(thread, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+	app.applyDesktopEventForTest(thread, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 		{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
 	}}, nil, false)
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
@@ -815,7 +815,7 @@ func TestDesktopPhoneAttachmentMessage(t *testing.T) {
 	defer app.Close()
 
 	eng := app.ensureEngine()
-	app.syncEngineReposAndPrefs(eng)
+	app.seedEngineForTest(eng)
 	msg, err := eng.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
 		Attachments: []core.AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}},
 	})
@@ -833,26 +833,56 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.attachmentDir = t.TempDir()
 	defer app.Close()
-	active := &Message{ID: "mock-active", ThinkingLive: true}
-	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active}}
-	app.Runner = nil
-	app.Threads = []*Thread{thread}
+	runner := newDesktopEngineRunner()
+	app.Runner = runner
+	ctx := t.Context()
 	eng := app.ensureEngine()
-	app.syncEngineReposAndPrefs(eng)
-	msg, err := eng.SendMessage(t.Context(), thread.ID, core.SendMessageInput{Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only", Attachments: []core.AttachmentUpload{{Name: "queued.log", Data: []byte("synthetic")}}})
+	created, err := eng.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(thread.Messages) != 1 || !active.ThinkingLive || len(thread.Queue) != 1 {
-		t.Fatalf("expected follow-up to wait behind active turn: messages=%d, queue=%+v", len(thread.Messages), thread.Queue)
+	waitTurn := func() *desktopEngineTurn {
+		t.Helper()
+		select {
+		case turn := <-runner.turns:
+			return turn
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Engine turn")
+			return nil
+		}
 	}
-	if msg.Text != "Follow-up" || msg.ID != thread.Queue[0].ID {
+	if _, err := eng.SendMessage(ctx, created.ID, core.SendMessageInput{Text: "Start"}); err != nil {
+		t.Fatal(err)
+	}
+	first := waitTurn()
+	uiThread := app.threadByID(created.ID)
+	if uiThread == nil {
+		t.Fatalf("desktop did not project Engine-created thread: %+v", app.Threads)
+	}
+	waitUntil(t, "active Engine turn projected", func() bool {
+		return uiThread.Status == StatusRunning && len(uiThread.Messages) >= 2 && uiThread.Messages[len(uiThread.Messages)-1].ThinkingLive
+	})
+	activeBefore := uiThread.Mode
+	msg, err := eng.SendMessage(ctx, created.ID, core.SendMessageInput{
+		Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only",
+		Attachments: []core.AttachmentUpload{{Name: "queued.log", Data: []byte("synthetic")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "queued follow-up projected", func() bool {
+		return len(uiThread.Queue) == 1 && uiThread.Queue[0].ID == msg.ID
+	})
+	if !uiThread.Messages[len(uiThread.Messages)-1].ThinkingLive {
+		t.Fatal("queued follow-up ended the active turn early")
+	}
+	if msg.Text != "Follow-up" || msg.ID != uiThread.Queue[0].ID {
 		t.Fatalf("unexpected queued message receipt: %+v", msg)
 	}
-	if thread.Mode != "" {
-		t.Fatalf("queued permission mode changed active turn: %q", thread.Mode)
+	if uiThread.Mode != activeBefore {
+		t.Fatalf("queued permission mode changed active turn: %q", uiThread.Mode)
 	}
-	detail, err := eng.ThreadByID(thread.ID)
+	detail, err := eng.ThreadByID(created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -873,20 +903,45 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	if len(summary.QueuedMessages) != 1 || summary.QueuedMessages[0].ID != msg.ID || len(summary.Messages) != 0 {
 		t.Fatalf("remote snapshot did not include the queue separately from the transcript: %+v", summary)
 	}
-	app.applyAgentEvent(thread, active, agent.Event{Kind: agent.EventDone}, nil, false)
-	if len(thread.Queue) != 0 || len(thread.Messages) != 3 || thread.Messages[1].ID != msg.ID || thread.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only")) {
-		t.Fatalf("queued prompt did not start with saved settings: messages=%d, queue=%+v, mode=%q", len(thread.Messages), thread.Queue, thread.Mode)
+	first.finish()
+	second := waitTurn()
+	wantMode := agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only"))
+	waitUntil(t, "queued follow-up drained into Engine turn", func() bool {
+		snap, err := eng.ThreadByID(created.ID)
+		return err == nil && len(snap.QueuedMessages) == 0 && snap.PermissionMode == wantMode && len(snap.Messages) >= 4
+	})
+	waitUntil(t, "drained queued message projected to desktop", func() bool {
+		if len(uiThread.Queue) != 0 || uiThread.Mode != wantMode {
+			return false
+		}
+		for _, m := range uiThread.Messages {
+			if m != nil && m.IsUser && m.Text == "Follow-up" {
+				return len(m.Attachments) == 1
+			}
+		}
+		return false
+	})
+	var followUp *Message
+	for _, m := range uiThread.Messages {
+		if m != nil && m.IsUser && m.Text == "Follow-up" {
+			followUp = m
+			break
+		}
 	}
-	if len(thread.Messages[1].Attachments) != 1 {
-		t.Fatalf("dispatched turn lost the staged attachment: %+v", thread.Messages[1])
+	if followUp == nil || len(followUp.Attachments) != 1 {
+		t.Fatalf("dispatched turn lost the staged attachment: %+v", followUp)
 	}
-	if data, err := os.ReadFile(thread.Messages[1].Attachments[0].Path); err != nil || string(data) != "synthetic" {
+	if data, err := os.ReadFile(followUp.Attachments[0].Path); err != nil || string(data) != "synthetic" {
 		t.Fatalf("dispatched attachment content: %q, %v", data, err)
 	}
-
 	if queue := eng.Snapshot().Threads[0].QueuedMessages; queue == nil || len(queue) != 0 {
 		t.Fatalf("remote snapshot did not publish an explicit empty queue: %#v", queue)
 	}
+	second.finish()
+	waitUntil(t, "queued turn finished", func() bool {
+		snap, err := eng.ThreadByID(created.ID)
+		return err == nil && snap.Status == "ready"
+	})
 }
 
 type queueActionTestRunner struct {
@@ -996,7 +1051,7 @@ func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {
 
 func TestRemoteToolIncludesHookName(t *testing.T) {
 	item := &ToolCallItem{ID: "mock-hook", Kind: "status", HookName: "MockEvent"}
-	payload, err := json.Marshal(convertDesktopTool(item))
+	payload, err := json.Marshal(remoteToolForTest(item))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1057,7 +1112,7 @@ func TestDesktopRemoteProjectsTurnChangedFiles(t *testing.T) {
 	msg := &Message{ID: "mock-answer", InlineDiff: &InlineDiffBlock{
 		Files: []*DiffFile{newDiffFile("sample.txt", "src/sample.txt", "A", "", "sample\n")},
 	}}
-	data, err := json.Marshal(convertDesktopMessage(msg))
+	data, err := json.Marshal(remoteMessageForTest(msg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1322,7 +1377,7 @@ func TestCanceledDiffRefreshDoesNotStartWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
+	a.seedEngineForTest(eng)
 	if _, err := eng.RefreshThreadDiffs(ctx, th.ID); err != context.Canceled {
 		t.Fatalf("canceled refresh should exit before starting Git, got %v", err)
 	}
@@ -1334,12 +1389,12 @@ func TestRemoteWorkspaceModes(t *testing.T) {
 	th := a.activeThread()
 	th.Provider, th.WorktreePath = ProviderOpenCode, t.TempDir()
 	a.applySessionConfig(th, &Message{}, &agent.SessionConfig{Modes: []agent.PermissionOption{{ID: "allow-all", Label: "Sample"}, {ID: "plan", Label: "Review"}}})
-	remote := a.convertDesktopThread(th, nil, true)
+	remote := a.remoteThreadForTest(th, nil, true)
 	if len(remote.Permissions) < 2 || remote.Permissions[0].ID != "opencode:allow-all" || remote.Permissions[1].ID != "plan" {
 		t.Fatalf("remote modes=%v", remote.Permissions)
 	}
 	th.WorktreePath = t.TempDir()
-	if got := a.convertDesktopThread(th, nil, false); len(got.Permissions) != 0 {
+	if got := a.remoteThreadForTest(th, nil, false); len(got.Permissions) != 0 {
 		t.Fatalf("other workspace modes=%v", got.Permissions)
 	}
 }
@@ -1461,7 +1516,7 @@ func TestRemoteWorkspaceModesPublishesThreadUpdated(t *testing.T) {
 	runner := newWBContractRunner()
 	a.Runner = runner
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
+	a.seedEngineForTest(eng)
 
 	bus := a.ensureRemoteBus()
 	_, _, events, unsub := bus.Subscribe(bus.Seq())

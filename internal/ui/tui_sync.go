@@ -105,11 +105,7 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 			a.syncThreadTurn(th)
 			bumpSig(a.sig.chatRev)
 			if !th.IsDemo {
-				if a.Engine != nil {
-					if eng := a.syncEngineForThreadTurn(th); eng != nil {
-						eng.TouchThread(th.ID)
-					}
-				}
+				a.persistEngineTUIState(th)
 				a.savePreferences()
 			}
 		})
@@ -248,7 +244,10 @@ syncNow:
 		if res.th == nil || res.err != nil {
 			continue
 		}
-		a.applySyncedTranscript(res.th, res.tr, false)
+		changed, sessionBound, titleChanged := a.applySyncedTranscript(res.th, res.tr, false)
+		if !res.th.IsDemo && (changed || sessionBound || titleChanged) {
+			a.persistEngineTUIState(res.th)
+		}
 	}
 }
 

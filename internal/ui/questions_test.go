@@ -186,9 +186,9 @@ func TestCodexQuestionCardRepliesDuringTurn(t *testing.T) {
 			msg := &Message{ID: "codex-question", ThinkingLive: true}
 			th.Messages = []*Message{msg}
 			const text = "Which preview?\n- Desktop preview\n- Mobile preview\n\nWhich size?\n- [1] Small\n- [2] Large"
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: text}, nil, false)
+			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: text}, nil, false)
 			reply := &captureQuestionReply{pending: true}
-			app.applyAgentEvent(th, msg, agent.Event{
+			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind: agent.EventQuestions, QuestionID: "mock-question", QuestionRequest: reply,
 				Questions: []agent.QuestionItem{{
 					Prompt: "Choose a color", Required: true,
@@ -212,7 +212,7 @@ func TestCodexQuestionCardRepliesDuringTurn(t *testing.T) {
 				t.Fatal("answer changed the active turn")
 			}
 
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 			tester.Frame()
 			tester.Advance(time.Second)
 			if !tester.HasText("Desktop preview") || !tester.HasText("[1] Small") {
@@ -251,45 +251,37 @@ func mockAsyncQuestion() agent.Event {
 
 func TestCodexAsyncQuestionDuringTurn(t *testing.T) {
 	for _, tc := range []struct {
-		locale, submit string
-		dark, accepted bool
-	}{
-		{"en", "Submit answers", false, true},
-		{"zh-Hans", "提交回答", true, false},
-	} {
+		locale string
+		dark   bool
+	}{{"en", false}, {"zh-Hans", true}} {
 		t.Run(tc.locale, func(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			defer app.Close()
 			app.ShowDiff = false
-			th := app.activeThread()
-			th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
-			msg := &Message{ID: "mock-reply", ThinkingLive: true}
-			th.Messages, th.runningMessage = []*Message{msg}, msg
-			var steered []string
-			handle := agent.NewRunHandle(func() { t.Error("cancelled current turn") }, make(chan struct{})).
-				WithSteer(func(text string, _ []string) bool {
-					steered = append(steered, text)
-					return tc.accepted
-				})
-			th.RunHandle = handle
-			ev := mockAsyncQuestion()
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text}, nil, false)
+			runner := newDesktopEngineRunner()
+			app.Runner = runner
+			th, tab := prepareEngineTurnTestThread(app)
+			th.Provider = ProviderCodex
+			tester.Frame()
+			tab.ComposerInput = "ask"
 			app.Sync()
 			tester.Frame()
-			app.applyAgentEvent(th, msg, ev, nil, false)
-			tester.Frame()
-			if strings.Count(strings.Join(tester.Texts(), "\n"), "Which shape?") != 1 || !tester.HasText(app.t("chat.questionSubmit")) {
-				t.Fatal("the card should replace the streamed list before the next event")
-			}
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "mock-tool", ToolLabel: "Check preview"}, nil, false)
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Still working."}, nil, false)
+			app.sendMessageInTab(app.focusedPane(), tab)
+			turn := nextDesktopEngineTurn(t, tester, runner)
+			ev := mockAsyncQuestion()
+			turn.emitEvent(agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text})
+			turn.emitEvent(ev)
+			frameUntil(t, tester, "question card rendered", func() bool {
+				if len(th.Messages) < 2 {
+					return false
+				}
+				msg := th.Messages[len(th.Messages)-1]
+				return msg.LiveQuestions != nil && len(msg.LiveQuestions) == 1 && msg.LiveQuestions[0].engineQuestionID != "" && tester.HasText(app.t("chat.questionSubmit"))
+			})
+			turn.emitEvent(agent.Event{Kind: agent.EventToolStart, ToolID: "mock-tool", ToolLabel: "Check preview"})
+			turn.emitEvent(agent.Event{Kind: agent.EventText, Text: "Still working."})
 			tester.Frame()
 			tester.Advance(time.Second)
-			if len(msg.LiveQuestions) != 1 || th.Status != StatusRunning || !msg.ThinkingLive {
-				t.Fatalf("expected an interactive question while running, cards=%d status=%v", len(msg.LiveQuestions), th.Status)
-			}
-			if !tester.HasText("Preview ready.") || !tester.HasText("Still working.") || strings.Count(strings.Join(tester.Texts(), "\n"), "Which shape?") != 1 {
-				t.Fatalf("question echoed or unrelated prose lost: %q", tester.Texts())
-			}
 			if err := tester.Click("2. Square"); err != nil {
 				t.Fatal(err)
 			}
@@ -297,20 +289,32 @@ func TestCodexAsyncQuestionDuringTurn(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-async-question-"+tc.locale+".png"), tester.Image())
 			}
-			if err := tester.Click(tc.submit); err != nil {
+			if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
 				t.Fatal(err)
 			}
 			const want = "> Which shape?\n\nSquare"
-			if len(steered) != 1 || steered[0] != want || th.RunHandle != handle || !msg.LiveQuestions[0].Submitted {
-				t.Fatalf("expected one non-interrupting answer, got %q", steered)
-			}
-			if tc.accepted {
-				if len(th.Queue) != 0 || len(th.Messages) != 3 || th.Messages[1].Text != want || !th.runningMessage.ThinkingLive {
-					t.Fatal("accepted answer was not recorded on the existing run")
+			frameUntil(t, tester, "async question answer queued through Engine", func() bool {
+				if len(th.Queue) != 1 || th.Queue[0].Text != want || th.Status != StatusRunning {
+					return false
 				}
-			} else if len(th.Queue) != 1 || th.Queue[0].Text != want || len(th.Messages) != 1 || !msg.ThinkingLive {
-				t.Fatal("rejected steer should queue the answer and leave the turn running")
+				if len(th.Messages) < 2 {
+					return false
+				}
+				msg := th.Messages[len(th.Messages)-1]
+				return len(msg.LiveQuestions) == 1 && msg.LiveQuestions[0].Submitted
+			})
+			select {
+			case <-turn.cancelled:
+				t.Fatal("answering an async question cancelled the active Engine turn")
+			default:
 			}
+			turn.finish()
+			next := nextDesktopEngineTurn(t, tester, runner)
+			if next.req.Prompt != want {
+				t.Fatalf("queued async answer prompt = %q, want %q", next.req.Prompt, want)
+			}
+			next.finish()
+			frameUntil(t, tester, "async question follow-up finished", func() bool { return th.Status == StatusReady })
 		})
 	}
 }
@@ -323,9 +327,9 @@ func TestCodexAsyncQuestionAfterTurn(t *testing.T) {
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages = []*Message{msg}
 	ev := mockAsyncQuestion()
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
-	app.applyAgentEvent(th, msg, ev, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
+	app.applyDesktopEventForTest(th, msg, ev, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	app.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
@@ -351,8 +355,8 @@ func TestCodexAsyncQuestionSkip(t *testing.T) {
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages = []*Message{msg}
 	ev := mockAsyncQuestion()
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
-	app.applyAgentEvent(th, msg, ev, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
+	app.applyDesktopEventForTest(th, msg, ev, nil, false)
 	app.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
@@ -377,9 +381,9 @@ func TestCodexAsyncAnswerPreservesPendingRPC(t *testing.T) {
 	})
 	ev := mockAsyncQuestion()
 	ev.Questions = append(ev.Questions, agent.QuestionItem{Prompt: "Which shade?"})
-	app.applyAgentEvent(th, msg, ev, nil, false)
+	app.applyDesktopEventForTest(th, msg, ev, nil, false)
 	reply := &captureQuestionReply{pending: true}
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventQuestions, QuestionID: "rpc", QuestionRequest: reply,
 		Questions: []agent.QuestionItem{{Prompt: "Choose a size"}},
 	}, nil, false)
@@ -402,7 +406,7 @@ func TestLiveQuestionCardRepliesDuringRunningTurn(t *testing.T) {
 	msg := &Message{ID: "live-question", ThinkingLive: true}
 	th.Messages = []*Message{msg}
 	reply := &captureQuestionReply{pending: true}
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventQuestions, QuestionRequest: reply,
 		Questions: []agent.QuestionItem{{
 			Prompt: "Which color?", Required: true, HasOther: true,
@@ -440,7 +444,7 @@ func TestSecretQuestionDoesNotShowTypedAnswer(t *testing.T) {
 		message := &Message{ID: "secret-question", ThinkingLive: true}
 		thread.Messages = []*Message{message}
 		reply := &captureQuestionReply{pending: true}
-		app.applyAgentEvent(thread, message, agent.Event{
+		app.applyDesktopEventForTest(thread, message, agent.Event{
 			Kind: agent.EventQuestions, QuestionRequest: reply,
 			Questions: []agent.QuestionItem{{Prompt: "Enter a test value", Required: true, IsSecret: true}},
 		}, nil, false)
@@ -503,7 +507,7 @@ func TestTypedQuestionCard(t *testing.T) {
 			msg := &Message{ID: "mock-form", ThinkingLive: true}
 			th.Messages = []*Message{msg}
 			reply := &captureQuestionReply{pending: true}
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 				{Prompt: "Show labels?", Required: true, HasOther: true, Options: []agent.QuestionOption{{Number: 1, Label: "Yes", LabelKey: "chat.questionYes"}, {Number: 2, Label: "No", LabelKey: "chat.questionNo"}}},
 				{Prompt: "Copies", Number: &agent.QuestionNumber{Integer: true}},
 			}}, nil, false)
@@ -545,7 +549,7 @@ func TestPiEditorQuestion(t *testing.T) {
 		th.Messages = []*Message{msg}
 		reply := &captureQuestionReply{pending: true}
 		const initial = "  First line\nSecond line\n"
-		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 			{Prompt: "Edit note", Required: true, TextInput: &agent.QuestionTextInput{Multiline: true, Prefill: initial}},
 		}}, nil, false)
 		app.Sync()
@@ -586,7 +590,7 @@ func TestPiSelectCustomOtherQuestion(t *testing.T) {
 		msg := &Message{ID: "mock-pi-other", ThinkingLive: true}
 		th.Messages = []*Message{msg}
 		reply := &captureQuestionReply{pending: true}
-		app.applyAgentEvent(th, msg, agent.Event{
+		app.applyDesktopEventForTest(th, msg, agent.Event{
 			Kind:            agent.EventQuestions,
 			QuestionRequest: reply,
 			Questions: []agent.QuestionItem{{
@@ -645,14 +649,14 @@ func TestACPQuestionToolEcho(t *testing.T) {
 		if reverse {
 			first, second = second, first
 		}
-		app.applyAgentEvent(thread, msg, first, nil, false)
-		app.applyAgentEvent(thread, msg, second, nil, false)
+		app.applyDesktopEventForTest(thread, msg, first, nil, false)
+		app.applyDesktopEventForTest(thread, msg, second, nil, false)
 		msg.ThinkingLive = false
 		if _, card, _ := resolveMessageQuestions(thread, msg, ""); card != nil || len(msg.LiveQuestions) != 1 {
 			t.Fatal("duplicate fallback after the live question")
 		}
 		tool.ToolID = "different"
-		app.applyAgentEvent(thread, msg, tool, nil, false)
+		app.applyDesktopEventForTest(thread, msg, tool, nil, false)
 		if _, card, _ := resolveMessageQuestions(thread, msg, ""); card == nil {
 			t.Fatal("lost unrelated fallback")
 		}
@@ -681,7 +685,7 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 			msg := &Message{ID: "timeline-live-q", ThinkingLive: true}
 			th.Messages = []*Message{msg}
 
-			app.applyAgentEvent(th, msg, agent.Event{
+			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind:       agent.EventToolEnd,
 				ToolID:     "tool-before",
 				ToolAction: agent.ToolActionRead,
@@ -689,7 +693,7 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 			}, nil, false)
 
 			reply := &captureQuestionReply{pending: true}
-			app.applyAgentEvent(th, msg, agent.Event{
+			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind:            agent.EventQuestions,
 				QuestionRequest: reply,
 				Questions: []agent.QuestionItem{
@@ -731,14 +735,14 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 				t.Fatal("expected submitted live question card to auto-collapse")
 			}
 
-			app.applyAgentEvent(th, msg, agent.Event{
+			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind:        agent.EventToolStart,
 				ToolID:      "tool-after",
 				ToolAction:  agent.ToolActionCommand,
 				ToolTarget:  "go test ./...",
 				ToolSummary: "Run verification suite",
 			}, nil, false)
-			app.applyAgentEvent(th, msg, agent.Event{
+			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind: agent.EventText,
 				Text: "Waiting for the verification suite to finish.",
 			}, nil, false)

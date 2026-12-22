@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"cove/internal/agent"
-	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/i18n"
 )
@@ -35,66 +34,6 @@ func (a *App) engineThread(t *Thread) *core.Engine {
 	return a.Engine
 }
 
-// syncEngineForThreadTurn refreshes runner/prefs/metadata before sending a
-// desktop turn through the Engine. Existing Engine transcripts are never
-// overwritten by the UI projection.
-func (a *App) syncEngineForThreadTurn(t *Thread) *core.Engine {
-	if a == nil || t == nil || t.IsDemo {
-		return nil
-	}
-	eng := a.ensureEngine()
-	if eng == nil {
-		return nil
-	}
-	a.configureEnginePersistence(eng)
-	eng.SyncPresentation(a.workspacePresentation())
-	eng.SyncRepos(a.realReposForEngine())
-	_, existedErr := eng.ThreadByID(t.ID)
-	meta := a.realThreadMetaForEngine()
-	active := eng.HasActiveRun(t.ID)
-	if !active {
-		for i := range meta {
-			if meta[i].ID == t.ID && meta[i].Status == "running" && !threadHasLiveMessage(t) {
-				meta[i].Status = "ready"
-			}
-		}
-	}
-	eng.SyncThreadMeta(meta)
-	if existedErr != nil {
-		qm := make([]core.Message, 0, len(t.Queue))
-		for _, q := range t.Queue {
-			qm = append(qm, syncQueuedMessageForEngine(q))
-		}
-		eng.SyncThreadQueue(t.ID, qm)
-		if len(t.Messages) > 0 {
-			eng.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
-		}
-	} else if !active {
-		// Desktop-side metadata edits (review notes, titles, model fields,
-		// queue edits) ride the Engine's single-writer persistence path.
-		eng.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
-	}
-	return eng
-}
-
-func savedAttachmentsFromUI(atts []Attachment) []core.StagedAttachment {
-	if len(atts) == 0 {
-		return nil
-	}
-	out := make([]core.StagedAttachment, 0, len(atts))
-	for _, att := range atts {
-		out = append(out, config.SavedAttachment{
-			ID:      att.ID,
-			Name:    att.Name,
-			Path:    att.Path,
-			Size:    att.Size,
-			IsImage: att.IsImage,
-			IsDir:   att.IsDir,
-		})
-	}
-	return out
-}
-
 func coreHandoffFromUI(t *Thread, h *handoffInput) *core.Handoff {
 	if h == nil {
 		return nil
@@ -115,7 +54,7 @@ func coreSendInputFromUI(t *Thread, msg QueuedMessage) core.SendMessageInput {
 	input := core.SendMessageInput{
 		Text:             strings.TrimSpace(msg.Text),
 		QuotedFiles:      slices.Clone(msg.QuotedRefs),
-		LocalAttachments: savedAttachmentsFromUI(msg.Attachments),
+		LocalAttachments: savedAttachmentsFromView(msg.Attachments),
 	}
 	if msg.PermissionMode != "" {
 		input.PermissionMode = string(msg.PermissionMode)
@@ -157,7 +96,7 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 	if msg.PermissionMode != "" {
 		t.Mode = msg.PermissionMode
 	}
-	eng := a.syncEngineForThreadTurn(t)
+	eng := a.prepareEngineThreadForTurn(t)
 	if eng == nil {
 		return false, false
 	}
@@ -169,7 +108,7 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 		a.markChat()
 		return true, false
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
 	if tab != nil {
 		tab.ForceScrollBottom = true
@@ -246,12 +185,9 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 		return false
 	}
 	th.Status = StatusReady
-	eng := a.syncEngineForThreadTurn(th)
+	eng := a.prepareEngineThreadForTurn(th)
 	if eng == nil {
 		return false
-	}
-	if !eng.HasActiveRun(th.ID) {
-		eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 	}
 	eng.AnnounceThreadCreated(th.ID)
 	input := coreSendInputFromUI(th, msg)
@@ -261,7 +197,7 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 		a.markChat()
 		return true
 	}
-	a.syncThreadFromEngine(th.ID)
+	a.renderThreadFromEngine(th.ID)
 	a.mergeEngineSentSidecars(th, userMsg.ID, msg, input)
 	if tab != nil {
 		tab.ForceScrollBottom = true
@@ -300,7 +236,7 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 		return true
 	}
 	_, _ = eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, "steer")
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
 	a.markChat()
 	a.markSidebar()
@@ -330,7 +266,7 @@ func (a *App) engineContinueQueuedTasks(th *Thread) {
 	if ok, err := eng.UpdateQueue(context.Background(), th.ID, first.ID, "steer"); err != nil || !ok {
 		return
 	}
-	a.syncThreadFromEngine(th.ID)
+	a.renderThreadFromEngine(th.ID)
 	a.markChat()
 	a.markSidebar()
 }
@@ -341,7 +277,7 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 	if !a.engineTurnEligible(t) {
 		return false
 	}
-	eng := a.syncEngineForThreadTurn(t)
+	eng := a.prepareEngineThreadForTurn(t)
 	if eng == nil {
 		return false
 	}
@@ -357,7 +293,7 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 		// message was already promoted by normal draining it is still handled.
 		_ = ok
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, prompt, input)
 	a.markChat()
 	a.markSidebar()
@@ -372,7 +308,7 @@ func (a *App) engineMoveQueuedMessage(t *Thread, messageID string, to int) bool 
 	if ok, err := eng.MoveQueuedMessage(context.Background(), t.ID, messageID, to); err != nil || !ok {
 		return false
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.markChat()
 	return true
 }
@@ -386,7 +322,7 @@ func (a *App) engineQueueAction(t *Thread, messageID, action string) bool {
 	if err != nil || !ok {
 		return false
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.markChat()
 	a.markSidebar()
 	return true
@@ -417,7 +353,7 @@ func (a *App) engineClearQueue(t *Thread) bool {
 	for _, id := range ids {
 		_, _ = eng.UpdateQueue(context.Background(), t.ID, id, "remove")
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.markChat()
 	return true
 }
@@ -446,12 +382,12 @@ func (a *App) engineResolveApproval(t *Thread, ap *ApprovalCard, decision agent.
 	}
 	if _, err := eng.ResolveApproval(id, decStr); err != nil {
 		if errors.Is(err, core.ErrApprovalResolved) {
-			a.syncThreadFromEngine(t.ID)
+			a.renderThreadFromEngine(t.ID)
 			return true, false
 		}
 		return true, false
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	return true, true
 }
 
@@ -479,10 +415,10 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 	}
 	err := eng.AnswerQuestion(context.Background(), t.ID, questionID, in)
 	if err != nil {
-		a.syncThreadFromEngine(t.ID)
+		a.renderThreadFromEngine(t.ID)
 		return true, false
 	}
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	return true, true
 }
 
@@ -492,7 +428,7 @@ func (a *App) engineCancelThread(t *Thread) bool {
 		return false
 	}
 	_ = eng.CancelThread(t.ID)
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	a.markChat()
 	a.markSidebar()
 	return true
@@ -504,8 +440,75 @@ func (a *App) engineStopTask(t *Thread, taskID string) bool {
 		return false
 	}
 	ok := eng.StopTask(t.ID, taskID)
-	a.syncThreadFromEngine(t.ID)
+	a.renderThreadFromEngine(t.ID)
 	return ok
+}
+
+// cancelThreadTurn stops any live turn owned by t through its owner: the
+// background-run client handle in client mode, or *core.Engine otherwise.
+func (a *App) cancelThreadTurn(t *Thread) bool {
+	if t == nil {
+		return false
+	}
+	if t.background != nil {
+		if t.RunHandle != nil {
+			t.RunHandle.Cancel()
+		}
+		return true
+	}
+	if a.usingBackgroundClient() {
+		if t.RunHandle != nil {
+			t.RunHandle.Cancel()
+			return true
+		}
+		return false
+	}
+	eng := a.engineThread(t)
+	if eng == nil {
+		return false
+	}
+	if !eng.HasActiveRun(t.ID) {
+		return false
+	}
+	_ = eng.CancelThread(t.ID)
+	a.renderThreadFromEngine(t.ID)
+	return true
+}
+
+// stopActiveThreadTurn handles the desktop Stop control for the active tab.
+func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
+	if th := t; th != nil {
+		if th.background != nil {
+			if th.RunHandle != nil {
+				th.RunHandle.Cancel()
+			}
+			a.syncThreadTurn(th)
+			return
+		}
+		if a.engineCancelThread(th) {
+			return
+		}
+		if th.runningMessage != nil {
+			m = th.runningMessage
+		}
+		if th.RunHandle != nil {
+			th.sessionRelease = th.RunHandle.Done()
+			th.RunHandle.Cancel()
+			th.tasks = nil
+			th.finishGoalTurn()
+			th.RunHandle = nil
+		}
+		if m != nil {
+			m.outcome = agent.TurnCancelled
+			m.finishStream()
+			a.appendAgentStatus(m, a.t("reply.agentStopped"))
+		}
+		th.runningMessage = nil
+		th.Status = StatusReady
+		th.touchActivity()
+		th.appendTerminalLog("■ " + a.t("reply.agentStopped"))
+		a.syncThreadTurn(th)
+	}
 }
 
 // engineThreadActive reports whether Engine currently runs a turn for t.
@@ -520,20 +523,10 @@ func (a *App) engineThreadActive(t *Thread) bool {
 // (title, pin, unread) through the Engine so persistence and paired-client
 // events stay canonical.
 func (a *App) updateEngineThreadFields(th *Thread, in core.UpdateThreadInput) (core.Thread, bool) {
-	if a == nil || th == nil || th.IsDemo || a.Engine == nil {
+	if a == nil || th == nil || th.IsDemo {
 		return core.Thread{}, false
 	}
-	if _, err := a.Engine.ThreadByID(th.ID); err != nil {
-		return core.Thread{}, false
-	}
-	if len(th.Messages) > 0 {
-		a.Engine.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
-	}
-	updated, err := a.Engine.UpdateThread(context.Background(), th.ID, in)
-	if err != nil {
-		return core.Thread{}, false
-	}
-	return updated, true
+	return a.persistEngineThreadUpdate(th, in)
 }
 
 // updateEngineThreadUnread sends explicit desktop unread changes through the
@@ -544,7 +537,7 @@ func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
 		return false
 	}
 	if cur := a.threadByID(th.ID); cur != nil {
-		projectCoreThread(cur, updated)
+		applyEngineThreadView(cur, updated)
 		cur.manualUnread = manual
 		bumpSig(cur.turnRev)
 	}
@@ -554,13 +547,19 @@ func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
 // deleteEngineThreadRecord removes a host-deleted thread from the Engine (when
 // present) so the Engine owns persistence and workspace.updated delivery.
 func (a *App) deleteEngineThreadRecord(threadID string) bool {
-	if a == nil || a.Engine == nil || threadID == "" {
+	if a == nil || threadID == "" {
 		return false
 	}
-	if _, err := a.Engine.ThreadByID(threadID); err != nil {
+	eng := a.ensureEngine()
+	if eng == nil {
 		return false
 	}
-	_ = a.Engine.DeleteThread(context.Background(), threadID, false, false)
+	if _, err := eng.ThreadByID(threadID); err != nil {
+		return false
+	}
+	a.muteEngineEcho(func() {
+		_ = eng.DeleteThread(context.Background(), threadID, false, false)
+	})
 	return true
 }
 

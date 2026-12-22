@@ -238,6 +238,12 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		Runner:                 runner,
 		DeltaCoalesceWindow:    time.Hour,
 		SessionCacheGeneration: "contract-base-",
+		AgentUpdateCache: func(provider string) (string, bool) {
+			if provider == "codex" {
+				return "9.9.9", true
+			}
+			return "", false
+		},
 	})
 	if err != nil {
 		t.Fatalf("core.NewEngine: %v", err)
@@ -274,10 +280,15 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 		agent.ProviderClaude: {Installed: true},
 		agent.ProviderCodex:  {Installed: true},
 	}
+	app.AgentUpdates = map[Provider]*AgentUpdateEntry{
+		ProviderCodex: {LatestVersion: "9.9.9", Phase: AgentUpdateAvailable},
+	}
 	runner := newWBContractRunner()
 	app.Runner = runner
 	eng := app.ensureEngineWithHooks(true)
-	app.syncEngineReposAndPrefs(eng)
+	if err := eng.UpdatePresentation(app.workspacePresentation()); err != nil {
+		t.Fatalf("UpdatePresentation: %v", err)
+	}
 	return wbContractEnv{
 		name:      "desktopAppEngine",
 		backend:   eng,
@@ -398,37 +409,24 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				if err != nil {
 					t.Fatalf("CreateThread: %v", err)
 				}
-				syncer, ok := env.backend.(interface{ SyncThreadMeta([]core.Thread) })
-				if !ok {
-					t.Fatalf("%s does not expose SyncThreadMeta for desktop metadata setup", env.name)
-				}
 				imported := t.TempDir()
 				goal := &config.SavedGoal{ID: "goal-1", Objective: "Finish the task", Status: "active"}
-				meta := []core.Thread{{
-					ID:                th.ID,
-					RepoID:            repo.ID,
-					RepoName:          repo.Name,
-					Title:             th.Title,
-					Branch:            th.Branch,
-					BaseBranch:        th.BaseBranch,
-					WorktreePath:      th.WorktreePath,
-					Workspace:         "main",
-					Provider:          "claude",
-					Model:             "Claude Opus 4",
-					ModelID:           modelID,
-					Effort:            "max",
-					ServiceTier:       tier,
-					PermissionMode:    agent.ModePlan,
-					ContextWindowID:   "200k",
-					SessionID:         "session-abc",
-					ForkPending:       true,
-					CacheGeneration:   "thread-gen-",
+				ctxWindow := "200k"
+				sessionID := "session-abc"
+				forkPending := true
+				cacheGen := "thread-gen-"
+				cmds := []agent.SlashCommand{{Name: "compact"}}
+				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
+					ContextWindowID:   &ctxWindow,
+					SessionID:         &sessionID,
+					ForkPending:       &forkPending,
+					CacheGeneration:   &cacheGen,
 					Goal:              goal,
-					AvailableCommands: []agent.SlashCommand{{Name: "compact"}},
+					AvailableCommands: &cmds,
 					ImportedDir:       &imported,
-					Status:            "ready",
-				}}
-				syncer.SyncThreadMeta(meta)
+				}); err != nil {
+					t.Fatalf("PatchThread metadata: %v", err)
+				}
 
 				reqCh := make(chan agent.RunRequest, 4)
 				env.runner.mu.Lock()
@@ -489,10 +487,14 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					t.Fatal("expected ForkPending to clear after forked turn started")
 				}
 
-				meta[0].ImportedDir = nil
-				meta[0].ForkPending = false
-				meta[0].WorktreePath = th.WorktreePath
-				syncer.SyncThreadMeta(meta)
+				clearImported := true
+				notForked := false
+				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
+					ClearImportedDir: clearImported,
+					ForkPending:      &notForked,
+				}); err != nil {
+					t.Fatalf("PatchThread turn 2 metadata: %v", err)
+				}
 				pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 				noteBytes := []byte("hello attachment\n")
 				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{
@@ -1223,6 +1225,84 @@ func TestWorkspaceBackendContract(t *testing.T) {
 		}
 	})
 
+	t.Run("AsyncQuestionScanAcrossMessagesWhileActive", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				release := make(chan struct{})
+				env.runner.mu.Lock()
+				env.runner.steer = func(string) bool { return true }
+				env.runner.onStart = func(runCtx context.Context, req agent.RunRequest, emit func(agent.Event)) {
+					if req.Prompt != "ask" {
+						emit(agent.Event{Kind: agent.EventDone})
+						return
+					}
+					emit(agent.Event{
+						Kind:            agent.EventQuestions,
+						AsyncQuestionID: "mock-async-2",
+						Questions:       []agent.QuestionItem{{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}}},
+					})
+					select {
+					case <-release:
+						emit(agent.Event{Kind: agent.EventDone})
+					case <-runCtx.Done():
+					}
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "ask"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, events, "question.updated")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				qid := snap.Messages[len(snap.Messages)-1].Questions[0].ID
+				queued, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "steer"})
+				if err != nil {
+					t.Fatalf("SendMessage queued: %v", err)
+				}
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					ok, err := env.updateQueue(t, ctx, th.ID, queued.ID, "steer")
+					if err != nil {
+						t.Fatalf("steer queue: %v", err)
+					}
+					if ok {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("active run never became steerable")
+					}
+					runtime.Gosched()
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.Messages) != 4 || len(snap.Messages[1].Questions) != 1 {
+					t.Fatalf("expected earlier async question preserved after steer: %+v", snap.Messages)
+				}
+				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, core.AnswerQuestionInput{
+					Answers: []agent.QuestionAnswer{{Selected: []int{0}}},
+				}); err != nil {
+					t.Fatalf("AnswerQuestion earlier message: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.queue")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 1 || snap.QueuedMessages[0].Text != "> Which color?\n\nBlue" {
+					t.Fatalf("queued async reply from earlier message = %+v", snap.QueuedMessages)
+				}
+				close(release)
+				env.waitForEvent(t, events, "thread.finished")
+			})
+		}
+	})
+
 	t.Run("HostSettingsRoundTripAndEmitsUpdated", func(t *testing.T) {
 		for _, env := range newWBContractEnvs(t) {
 			t.Run(env.name, func(t *testing.T) {
@@ -1474,6 +1554,116 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				snap, _ = env.backend.ThreadByID(th.ID)
 				if snap.Status != "ready" || !snap.Unread {
 					t.Fatalf("failed transition: status=%q unread=%v", snap.Status, snap.Unread)
+				}
+			})
+		}
+	})
+
+	t.Run("UpdateThreadClearsServiceTierOnModelChange", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					Provider:      "codex",
+					WorkspaceMode: "quick",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				tier := "priority"
+				if _, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{
+					ModelID: "gpt-5", ModelLabel: "GPT-5", Effort: "high", ServiceTier: &tier,
+				}); err != nil {
+					t.Fatalf("UpdateThread tier: %v", err)
+				}
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				updated, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{
+					ModelID: "gpt-5.2", ModelLabel: "GPT-5.2",
+				})
+				if err != nil {
+					t.Fatalf("UpdateThread model: %v", err)
+				}
+				if updated.ServiceTier != "" {
+					t.Fatalf("ServiceTier = %q, want cleared on ModelID change", updated.ServiceTier)
+				}
+				waitForContractEvent(t, ch, "thread.updated")
+			})
+		}
+	})
+
+	t.Run("HostAgentsMergesCachedUpdatePort", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ext := env.backend.(wbExtended)
+				agents, err := ext.HostAgents(t.Context())
+				if err != nil {
+					t.Fatalf("HostAgents: %v", err)
+				}
+				var found *core.HostAgentStatus
+				for i := range agents {
+					if agents[i].ID == "codex" {
+						found = &agents[i]
+						break
+					}
+				}
+				if found == nil || found.LatestVersion != "9.9.9" || !found.UpdateAvailable {
+					t.Fatalf("codex HostAgentStatus = %+v, want cached update 9.9.9 available", found)
+				}
+			})
+		}
+	})
+
+	t.Run("ThreadPRPersistsDiscoveredPRAndEmits", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("synthetic POSIX gh CLI")
+		}
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				repo.RemoteSlug = "example-owner/mock-project"
+				env.engine.UpsertRepo(repo)
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:      repo.Name,
+					Provider:      "codex",
+					WorkspaceMode: "main",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				binDir := t.TempDir()
+				gh := `#!/bin/sh
+case "$*" in
+*associatedPullRequests*)
+  echo '{"data":{"repository":{"ref":{"associatedPullRequests":{"nodes":[{"url":"https://github.com/example-owner/mock-project/pull/42","headRepository":{"nameWithOwner":"example-owner/mock-project"},"headRefName":"main"}]}}}}}' ;;
+*pullRequest\(number*)
+  echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","title":"Fixture PR","headRefName":"main","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"nameWithOwner":"example-owner/mock-project"}}}}}' ;;
+*) exit 3 ;;
+esac
+`
+				if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(gh), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+				_, _, ch, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.(wbExtended).ThreadPR(ctx, th.ID, false); err != nil {
+					t.Fatalf("ThreadPR: %v", err)
+				}
+				waitForContractEvent(t, ch, "pr.updated")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if snap.PRURL != "https://github.com/example-owner/mock-project/pull/42" || snap.PRNumber != "#42" {
+					t.Fatalf("persisted PR metadata = url=%q number=%q", snap.PRURL, snap.PRNumber)
 				}
 			})
 		}

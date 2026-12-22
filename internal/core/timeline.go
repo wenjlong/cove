@@ -24,6 +24,16 @@ func (m *Message) SetTimelineActivities(activities []ToolCall, recorded bool) {
 	m.timelineRecorded = recorded
 }
 
+// Activities returns the ordered tool/reasoning activities for host UI views.
+// Engine snapshots strip reasoning rows from legacy Tools while retaining them
+// in the timeline activities so desktop work-log rendering can rebuild them.
+func (m Message) Activities() []ToolCall {
+	if len(m.activities) > 0 {
+		return slices.Clone(m.activities)
+	}
+	return slices.Clone(m.Tools)
+}
+
 func (m Message) MarshalJSON() ([]byte, error) {
 	// Projection parses Markdown. Do it during response encoding, outside
 	// the desktop UI thread and the headless engine's snapshot lock.

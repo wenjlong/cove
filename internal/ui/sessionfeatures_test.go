@@ -42,7 +42,7 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 			app.resetChatPanes()
 			tester := ui.NewTester(app.View, 880, 580)
 			tester.SetLocale(tc.locale)
-			app.applyAgentEvent(th, msg, agent.Event{
+			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{
 					Mode: agent.ModeCodeBuddyManual,
 					ContextWindow: &agent.ContextWindowConfig{
@@ -115,7 +115,7 @@ func captureSessionFollowup(t *testing.T, app *App, th *Thread, runner *sessionC
 	runner.finish = make(chan struct{})
 	msg := &Message{ID: "mock-followup"}
 	th.Messages = append(th.Messages, msg)
-	app.launchAgentTurn(th, msg, "Mock follow-up")
+	app.launchLocalTurnForTest(th, msg, "Mock follow-up")
 	handle := th.RunHandle
 	select {
 	case req := <-runner.requests:
@@ -146,7 +146,7 @@ func TestOhMyPiSteerAcceptedAsTurnEnds(t *testing.T) {
 		th.RunHandle, th.runningMessage, th.Status = nil, nil, StatusReady
 		return true
 	})
-	if !app.trySteerActiveRun(nil, th, reply, QueuedMessage{Text: "Append mock requirement"}) {
+	if !app.steerLocalRunForTest(nil, th, reply, QueuedMessage{Text: "Append mock requirement"}) {
 		t.Fatal("expected the admitted steering request to be handled")
 	}
 	if th.Status != StatusReady || th.runningMessage != nil || len(th.Messages) != 2 || !th.Messages[1].IsUser {

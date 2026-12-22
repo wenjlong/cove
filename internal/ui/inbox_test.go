@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/core"
 )
 
 func TestInboxLiveUpdates(t *testing.T) {
@@ -21,7 +22,7 @@ func TestInboxLiveUpdates(t *testing.T) {
 	tt.SetWindowActive(true)
 	a.setActivePage("inbox")
 	tt.Frame()
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: &captureQuestionReply{pending: true},
+	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: &captureQuestionReply{pending: true},
 		Questions: []agent.QuestionItem{{Prompt: "Choose a sample"}}}, nil, false)
 	tt.Frame()
 	if !tt.HasText(th.Title) || !tt.HasText(a.t("inbox.input")) {
@@ -45,7 +46,7 @@ func TestInboxLiveUpdates(t *testing.T) {
 	if !tt.HasText(a.t("inbox.empty")) {
 		t.Fatal("closed question still requests input")
 	}
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 	tt.Frame()
 	if !th.Unread || !tt.HasText(th.Title) || !tt.HasText(a.t("inbox.unread")) {
 		t.Fatal("completion behind the inbox should appear without an obsolete filter")
@@ -192,7 +193,7 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 			tt.SetWindowActive(true)
 			a.setActivePage("inbox")
 			tt.Frame()
-			a.applyAgentEvent(th, m, mockAsyncQuestion(), nil, false)
+			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			tt.Frame()
 			click := func(label string) {
 				t.Helper()
@@ -208,7 +209,7 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 				t.Fatal("opening the question should clear unread")
 			}
 			if tc.finish {
-				a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+				a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 				tt.Frame()
 			}
 			a.setActivePage("inbox")
@@ -385,9 +386,9 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	msg := &Message{ID: "m-launch"}
 	th.Messages = []*Message{msg}
 	th.lastActivity = past
-	a.launchAgentTurnWithImages(th, msg, "synthetic prompt", nil)
+	a.launchLocalTurnWithImagesForTest(th, msg, "synthetic prompt", nil)
 	if !th.lastActivity.After(past) {
-		t.Fatalf("launchAgentTurnWithImages did not advance lastActivity: %v <= %v", th.lastActivity, past)
+		t.Fatalf("turn launch did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}
 	<-done
 	tt.Frame()
@@ -399,7 +400,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	m := &Message{ID: "m-events", ThinkingLive: true}
 	th.Status, th.Messages, th.runningMessage = StatusRunning, []*Message{m}, m
 	th.lastActivity = past
-	a.applyAgentEvent(th, m, agent.Event{
+	a.applyDesktopEventForTest(th, m, agent.Event{
 		Kind:             agent.EventApproval,
 		ApprovalID:       "ap-synth",
 		ApprovalHeadline: "Run synthetic tool",
@@ -409,7 +410,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 
 	th.lastActivity = past
-	a.applyAgentEvent(th, m, agent.Event{
+	a.applyDesktopEventForTest(th, m, agent.Event{
 		Kind:            agent.EventQuestions,
 		QuestionRequest: &captureQuestionReply{pending: true},
 		Questions:       []agent.QuestionItem{{Prompt: "Synthetic question"}},
@@ -419,22 +420,22 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 
 	th.lastActivity = past
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 	if !th.lastActivity.After(past) {
 		t.Fatalf("EventDone did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}
 
 	th.lastActivity = past
-	a.handleHookEvent(agent.HookEvent{ThreadID: th.ID, EventName: "PreToolUse", ApprovalID: "hook-ap", ToolName: "Bash", Command: "echo ok"})
+	a.onEngineEvent(core.Event{Kind: "approval.requested", Payload: core.Approval{ID: "hook-ap", ThreadID: th.ID, Command: "echo ok"}})
 	tt.Frame()
 	if !th.lastActivity.After(past) {
-		t.Fatalf("hook PreToolUse did not advance lastActivity: %v <= %v", th.lastActivity, past)
+		t.Fatalf("Engine approval hook did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}
 	th.Status = StatusRunning
 	th.lastActivity = past
-	a.handleHookEvent(agent.HookEvent{ThreadID: th.ID, EventName: "Stop"})
+	a.onEngineEvent(core.Event{Kind: "thread.finished", Payload: map[string]string{"thread_id": th.ID}})
 	tt.Frame()
 	if !th.lastActivity.After(past) {
-		t.Fatalf("hook Stop did not advance lastActivity: %v <= %v", th.lastActivity, past)
+		t.Fatalf("Engine stop hook did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}
 }

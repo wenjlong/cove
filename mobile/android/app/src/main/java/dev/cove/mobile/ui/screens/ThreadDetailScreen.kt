@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import dev.cove.mobile.model.*
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
+import dev.cove.mobile.store.closeThreadFileEditor
+import dev.cove.mobile.store.openTerminals
 import dev.cove.mobile.ui.components.*
 import dev.cove.mobile.ui.sheets.GitCreatePRSheet
 import dev.cove.mobile.ui.sheets.ThreadFilesSheet

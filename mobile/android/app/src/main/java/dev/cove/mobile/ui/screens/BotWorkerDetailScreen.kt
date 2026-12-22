@@ -56,6 +56,8 @@ fun BotWorkerDetailScreen(
     var activeTab by remember(workerId) { mutableStateOf(initialTab) }
     var selectedFileId by remember(workerId) { mutableStateOf("") }
     val draftText = state.botWorkerDraft(botId, workerId)
+    val workerChips = state.botWorkerAttachments[BotLaneKey(botId, workerId)].orEmpty()
+    val sendingAttachments = "worker:$botId:$workerId" in state.sendingBotAttachmentKeys
 
     LaunchedEffect(workerId) {
         if (state.workerDiffsById[workerId] == null) {
@@ -326,12 +328,21 @@ fun BotWorkerDetailScreen(
                 items(worker.messages, key = { it.id }) { msg ->
                     if (msg.kind == "user") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            Box(
+                            Column(
                                 modifier = Modifier
+                                    .widthIn(max = 310.dp)
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(pal.surfaceMuted)
-                                    .padding(horizontal = 13.dp, vertical = 10.dp)
-                            ) { Text(msg.text, fontSize = 14.sp, color = pal.text) }
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (msg.text.isNotEmpty()) {
+                                    Text(msg.text, fontSize = 14.sp, color = pal.text)
+                                }
+                                if (msg.attachmentMeta.isNotEmpty()) {
+                                    BotMessageAttachmentList(store = store, message = msg)
+                                }
+                            }
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -344,65 +355,92 @@ fun BotWorkerDetailScreen(
                             } else {
                                 CoveMarkdownView(markdown = msg.text)
                             }
+                            if (msg.attachmentMeta.isNotEmpty()) {
+                                BotMessageAttachmentList(store = store, message = msg)
+                            }
                         }
                     }
                 }
             }
 
             HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(pal.background)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(pal.surface)
-                    .border(1.dp, pal.border, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(Modifier.weight(1f)) {
-                    if (draftText.isEmpty()) {
-                        Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
+                BotAttachmentChipStrip(
+                    chips = workerChips,
+                    onRemove = { chipId -> store.removeBotWorkerAttachment(botId, workerId, chipId) }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.surface)
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (draftText.isEmpty()) {
+                            Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
+                        }
+                        BasicTextField(
+                            value = draftText,
+                            onValueChange = { store.setBotWorkerDraft(botId, workerId, it) },
+                            textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                            cursorBrush = SolidColor(pal.text),
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = { store.setBotWorkerDraft(botId, workerId, it) },
-                        textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                        cursorBrush = SolidColor(pal.text),
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (isStreaming) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.danger)
-                            .clickable { scope.launch { store.cancelBotWorker(bot.id, worker.id) } },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                    if (state.supportsBotAttachments) {
+                        BotAttachmentPickerButton(
+                            store = store,
+                            enabled = !isStreaming,
+                            onPicked = { name, data, isImage ->
+                                store.addBotWorkerAttachment(botId, workerId, name, data, isImage)
+                            }
+                        )
                     }
-                } else {
-                    val canSend = draftText.isNotBlank()
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
-                            .clickable(enabled = canSend) {
-                                val text = draftText
-                                store.setBotWorkerDraft(botId, workerId, "")
-                                scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                    if (isStreaming) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.danger)
+                                .clickable { scope.launch { store.cancelBotWorker(bot.id, worker.id) } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        val hasUploads = workerChips.any { it.attachmentData != null }
+                        val canSend = (draftText.isNotBlank() || hasUploads) && !sendingAttachments
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
+                                .clickable(enabled = canSend) {
+                                    val text = draftText
+                                    store.setBotWorkerDraft(botId, workerId, "")
+                                    scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (sendingAttachments) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = pal.primaryText)
+                            } else {
+                                Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
             }

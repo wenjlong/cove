@@ -53,6 +53,7 @@ fun HostSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingRevoke by remember { mutableStateOf<PairedDeviceInfo?>(null) }
+    var pendingRemoveHost by remember { mutableStateOf<SavedHost?>(null) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var langMenuOpen by remember { mutableStateOf(false) }
     var pendingTestNotification by remember { mutableStateOf(false) }
@@ -114,6 +115,130 @@ fun HostSettingsScreen(
                 .padding(bottom = 112.dp)
         ) {
             HostHeroCard(store = store, state = state, onRequestDisconnect = { confirmDisconnect = true })
+
+            if (state.savedHosts.isNotEmpty() || state.isLiveMode) {
+                SettingsSectionTitle(l10n.t("host.savedHostsTitle"))
+                SettingsGroupCard {
+                    state.savedHosts.forEach { host ->
+                        val isActive = host.id == state.activeHostId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Computer,
+                                contentDescription = null,
+                                tint = if (isActive) pal.text else pal.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = host.hostName.ifBlank { host.baseURL },
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = pal.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isActive) {
+                                        Text(
+                                            text = l10n.t("host.currentHost"),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = pal.success,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(pal.successBg)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = host.baseURL,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = pal.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!isActive) {
+                                Text(
+                                    text = l10n.t("host.connectHost"),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pal.text,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(pal.surfaceMuted)
+                                        .clickable { scope.launch { store.switchHost(host.id) } }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(pal.dangerBg)
+                                    .clickable { pendingRemoveHost = host },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = l10n.t("host.removeHost"),
+                                    tint = pal.danger,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = pal.borderSubtle)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { store.setShowQRPairingSheet(true) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = l10n.t("host.addHost"),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = pal.text,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Rounded.QrCodeScanner, null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (state.supportsTerminals) {
+                SettingsSectionTitle(l10n.t("terminal.sessionsTitle"))
+                SettingsGroupCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { store.openTerminals(null) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Terminal, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(l10n.t("terminal.title"), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = pal.text)
+                            Text(l10n.t("terminal.openHostDesc"), fontSize = 11.5.sp, color = pal.textMuted, lineHeight = 16.sp)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = pal.textMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
 
             SettingsSectionTitle(l10n.t("host.secPush"))
             SettingsGroupCard {
@@ -371,6 +496,42 @@ fun HostSettingsScreen(
         )
     }
 
+    pendingRemoveHost?.let { host ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveHost = null },
+            containerColor = pal.surface,
+            titleContentColor = pal.text,
+            textContentColor = pal.textSecondary,
+            title = {
+                Text(
+                    l10n.tf("host.removeHostConfirmTitle", mapOf("name" to host.hostName.ifBlank { host.baseURL })),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pal.text
+                )
+            },
+            text = { Text(l10n.t("host.removeHostConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = host
+                    pendingRemoveHost = null
+                    if (target.id == state.activeHostId) {
+                        store.disconnectHost()
+                    } else {
+                        scope.launch { store.removeSavedHost(target.id) }
+                    }
+                }) {
+                    Text(l10n.t("host.removeHost"), color = pal.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveHost = null }) {
+                    Text(l10n.t("common.cancel"), color = pal.textSecondary)
+                }
+            }
+        )
+    }
+
     pendingRevoke?.let { dev ->
         AlertDialog(
             onDismissRequest = { pendingRevoke = null },
@@ -578,7 +739,7 @@ private fun HostHeroCard(store: CoveStore, state: CoveUiState, onRequestDisconne
                         scope.launch { store.reconnectNow() }
                     }
                 } else {
-                    CovePrimaryButton(l10n.t("host.switchHost"), modifier = Modifier.weight(1f)) {
+                    CovePrimaryButton(l10n.t("host.addHost"), modifier = Modifier.weight(1f)) {
                         store.setShowQRPairingSheet(true)
                     }
                 }

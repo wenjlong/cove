@@ -45,14 +45,22 @@ import dev.cove.mobile.ui.sheets.QuickCreateActionSheet
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 
+private object TerminalNavTarget
+
 @Composable
 fun RootScreen(store: CoveStore) {
     val state by store.state.collectAsState()
     val pal = LocalCovePalette.current
 
-    val navTarget: Any? = state.activeWorkerRoute ?: state.activeBotRoute ?: state.activeThreadId
+    val navTarget: Any? = when {
+        state.showTerminals -> TerminalNavTarget
+        else -> state.activeWorkerRoute ?: state.activeBotRoute ?: state.activeThreadId
+    }
 
-    BackHandler(enabled = state.activeWorkerRoute != null || state.activeBotRoute != null) {
+    BackHandler(enabled = state.showTerminals) {
+        store.closeTerminals()
+    }
+    BackHandler(enabled = !state.showTerminals && (state.activeWorkerRoute != null || state.activeBotRoute != null)) {
         store.closeBotRoute()
     }
 
@@ -71,6 +79,7 @@ fun RootScreen(store: CoveStore) {
             label = "rootNav"
         ) { target ->
             when (target) {
+                TerminalNavTarget -> TerminalScreen(store = store, state = state)
                 is String -> ThreadDetailScreen(store = store, state = state, threadId = target)
                 is BotRoute.Bot -> BotDetailScreen(
                     store = store,

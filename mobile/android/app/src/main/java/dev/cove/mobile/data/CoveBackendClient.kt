@@ -50,6 +50,23 @@ interface CoveBackendClient {
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}
 
+    // Thread files & review notes (`/api/v1/threads/{id}/files|file|review-notes`)
+    suspend fun listThreadFiles(threadID: String, path: String = ""): List<HostFileEntry> = emptyList()
+    suspend fun readThreadFile(threadID: String, path: String): HostFileContent =
+        throw CoveRemoteException.NotConnected()
+    suspend fun writeThreadFile(threadID: String, path: String, content: String, force: Boolean = false) {}
+    suspend fun upsertReviewNote(threadID: String, note: ReviewNote): List<ReviewNote> = emptyList()
+    suspend fun deleteReviewNote(threadID: String, noteID: String): List<ReviewNote> = emptyList()
+
+    // Remote PTY terminals (`/api/v1/terminals*`)
+    suspend fun listTerminals(threadID: String = ""): List<TerminalInfo> = emptyList()
+    suspend fun createTerminal(input: TerminalCreateInput): TerminalInfo =
+        throw CoveRemoteException.NotConnected()
+    suspend fun deleteTerminal(id: String) {}
+    suspend fun takeTerminalControl(id: String): TerminalInfo =
+        throw CoveRemoteException.NotConnected()
+    suspend fun openTerminalSocket(id: String, callbacks: TerminalSocketCallbacks): TerminalSocketHandle? = null
+
     // Bots API (`/api/v1/bots/*`)
     suspend fun fetchBotsSnapshot(): BotsSnapshot = BotsSnapshot()
     suspend fun createBot(draft: BotCreateDraft): BotModel = BotModel(
@@ -70,6 +87,13 @@ interface CoveBackendClient {
     suspend fun deleteBotChat(botId: String, chatId: String) {}
     suspend fun resetBotChat(botId: String, chatId: String) {}
     suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {}
+    suspend fun sendBotChatMessageWithAttachments(
+        botId: String,
+        chatId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotChatMessage(botId, chatId, text)
+
     suspend fun cancelBotChat(botId: String, chatId: String) {}
     suspend fun dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker = BotWorker(
         id = java.util.UUID.randomUUID().toString(),
@@ -82,6 +106,13 @@ interface CoveBackendClient {
     )
     suspend fun fetchBotWorkerDiff(botId: String, workerId: String): List<DiffFile> = emptyList()
     suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {}
+    suspend fun sendBotWorkerMessageWithAttachments(
+        botId: String,
+        workerId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotWorkerMessage(botId, workerId, text)
+
     suspend fun cancelBotWorker(botId: String, workerId: String) {}
     suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {}
     suspend fun changeBotGoal(botId: String, change: BotGoalChange) {}
@@ -136,6 +167,11 @@ interface CoveBackendClient {
     )
     suspend fun deleteBotGroup(id: String) {}
     suspend fun sendBotGroupMessage(groupId: String, text: String) {}
+    suspend fun sendBotGroupMessageWithAttachments(
+        groupId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotGroupMessage(groupId, text)
 }
 
 internal suspend fun CoveBackendClient.devicesAfterPairing(

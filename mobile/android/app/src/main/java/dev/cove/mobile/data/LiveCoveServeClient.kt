@@ -133,7 +133,7 @@ internal fun formatRemoteError(error: Throwable, l10n: CoveL10n): String =
 
 class LiveCoveServeClient(
     val credentials: PairedHostCredentials,
-    private val httpClient: OkHttpClient = defaultHttpClient(),
+    internal val httpClient: OkHttpClient = defaultHttpClient(),
     internal val sseClient: OkHttpClient = defaultSSEClient(),
     internal val l10nProvider: (() -> CoveL10n?)? = null
 ) : CoveBackendClient {
@@ -263,7 +263,7 @@ class LiveCoveServeClient(
             }
         }
 
-        private fun validateResponse(code: Int, bodyStr: String) {
+        internal fun validateResponse(code: Int, bodyStr: String) {
             if (code == 401) throw CoveRemoteException.Unauthorized()
             if (code !in 200..299) {
                 val error = runCatching { json.decodeFromString(ErrorDTO.serializer(), bodyStr) }.getOrNull()
@@ -662,6 +662,32 @@ class LiveCoveServeClient(
         }
     }
 
+    override suspend fun listThreadFiles(threadID: String, path: String): List<HostFileEntry> =
+        listThreadFilesImpl(threadID, path)
+
+    override suspend fun readThreadFile(threadID: String, path: String): HostFileContent =
+        readThreadFileImpl(threadID, path)
+
+    override suspend fun writeThreadFile(threadID: String, path: String, content: String, force: Boolean) =
+        writeThreadFileImpl(threadID, path, content, force)
+
+    override suspend fun upsertReviewNote(threadID: String, note: ReviewNote): List<ReviewNote> =
+        upsertReviewNoteImpl(threadID, note)
+
+    override suspend fun deleteReviewNote(threadID: String, noteID: String): List<ReviewNote> =
+        deleteReviewNoteImpl(threadID, noteID)
+
+    override suspend fun listTerminals(threadID: String): List<TerminalInfo> = listTerminalsImpl(threadID)
+
+    override suspend fun createTerminal(input: TerminalCreateInput): TerminalInfo = createTerminalImpl(input)
+
+    override suspend fun deleteTerminal(id: String) = deleteTerminalImpl(id)
+
+    override suspend fun takeTerminalControl(id: String): TerminalInfo = takeTerminalControlImpl(id)
+
+    override suspend fun openTerminalSocket(id: String, callbacks: TerminalSocketCallbacks): TerminalSocketHandle =
+        openTerminalSocketImpl(id, callbacks)
+
     override suspend fun fetchDevices(): List<PairedDeviceInfo> = withContext(Dispatchers.IO) {
         val body = send("GET", listOf("api", "v1", "devices"), emptyMap(), null)
         val dto = json.decodeFromString(DevicesListDTO.serializer(), body)
@@ -683,10 +709,24 @@ class LiveCoveServeClient(
     override suspend fun deleteBotChat(botId: String, chatId: String) = deleteBotChatImpl(botId, chatId)
     override suspend fun resetBotChat(botId: String, chatId: String) = resetBotChatImpl(botId, chatId)
     override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) = sendBotChatMessageImpl(botId, chatId, text)
+    override suspend fun sendBotChatMessageWithAttachments(
+        botId: String,
+        chatId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotChatMessageWithAttachmentsImpl(botId, chatId, text, attachments)
+
     override suspend fun cancelBotChat(botId: String, chatId: String) = cancelBotChatImpl(botId, chatId)
     override suspend fun dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker = dispatchBotWorkerImpl(botId, chatId, repo, prompt)
     override suspend fun fetchBotWorkerDiff(botId: String, workerId: String): List<DiffFile> = fetchBotWorkerDiffImpl(botId, workerId)
     override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) = sendBotWorkerMessageImpl(botId, workerId, text)
+    override suspend fun sendBotWorkerMessageWithAttachments(
+        botId: String,
+        workerId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotWorkerMessageWithAttachmentsImpl(botId, workerId, text, attachments)
+
     override suspend fun cancelBotWorker(botId: String, workerId: String) = cancelBotWorkerImpl(botId, workerId)
     override suspend fun resolveBotItem(botId: String, itemId: String, decision: String) = resolveBotItemImpl(botId, itemId, decision)
     override suspend fun changeBotGoal(botId: String, change: BotGoalChange) = changeBotGoalImpl(botId, change)
@@ -708,6 +748,11 @@ class LiveCoveServeClient(
     override suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup = createBotGroupImpl(name, memberBotIds, routingMode)
     override suspend fun deleteBotGroup(id: String) = deleteBotGroupImpl(id)
     override suspend fun sendBotGroupMessage(groupId: String, text: String) = sendBotGroupMessageImpl(groupId, text)
+    override suspend fun sendBotGroupMessageWithAttachments(
+        groupId: String,
+        text: String,
+        attachments: List<ComposerChip>
+    ) = sendBotGroupMessageWithAttachmentsImpl(groupId, text, attachments)
 
     fun streamEvents(sinceSeq: Long, onConnected: () -> Unit): Flow<CoveSSEFrame> = callbackFlow {
         val urlBuilder = baseUrl.newBuilder().addPathSegments("api/v1/events")
@@ -772,7 +817,8 @@ class LiveCoveServeClient(
         method: String,
         pathSegments: List<String>,
         query: Map<String, String>,
-        body: JsonObject?
+        body: JsonObject?,
+        headers: Map<String, String> = emptyMap()
     ): String {
         val ub = baseUrl.newBuilder()
         pathSegments.forEach { ub.addPathSegment(it) }
@@ -780,6 +826,7 @@ class LiveCoveServeClient(
         val rb = Request.Builder()
             .url(ub.build())
             .header("Authorization", "Bearer ${credentials.token}")
+        headers.forEach { (k, v) -> rb.header(k, v) }
 
         when (method) {
             "GET" -> rb.get()
@@ -1208,6 +1255,7 @@ private data class ThreadDTO(
     @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     @SerialName("can_manage_queue") val canManageQueue: Boolean = false,
     val diffs: List<DiffFileDTO>? = null,
+    @SerialName("review_notes") val reviewNotes: List<ReviewNoteDTO>? = null,
     val unread: Boolean = false
 ) {
     fun toDomain(l10n: CoveL10n? = null): AgentThread {
@@ -1239,6 +1287,7 @@ private data class ThreadDTO(
             prUrl = prUrl.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
             diffs = diffs.orEmpty().map { it.toDomain() },
+            reviewNotes = reviewNotes.orEmpty().map { it.toDomain() },
             queuedMessages = queuedMessages?.map { it.toDomain() },
             canManageQueue = canManageQueue,
             unread = unread

@@ -214,6 +214,39 @@ data class BotResolvedTrigger(
     val body: String
 )
 
+data class BotAttachment(
+    val index: Int = 0,
+    val name: String,
+    val size: Long = 0L,
+    val mimeType: String = "",
+    val isImage: Boolean = false,
+    val url: String = ""
+) {
+    val fileExtension: String
+        get() = name.substringAfterLast('.', "").lowercase()
+
+    val isPdf: Boolean
+        get() = fileExtension == "pdf" || mimeType.equals("application/pdf", ignoreCase = true)
+
+    fun formattedSize(): String? {
+        if (size <= 0L) return null
+        return when {
+            size < 1024L -> "$size B"
+            size < 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f KB", size / 1024.0)
+            else -> String.format(java.util.Locale.US, "%.1f MB", size / (1024.0 * 1024.0))
+        }
+    }
+
+    fun asChatFile(): ChatFile = ChatFile(
+        id = "bot-attachment-$index-${name.hashCode()}",
+        name = name.ifBlank { "attachment" },
+        path = null,
+        size = size.takeIf { it > 0L },
+        mimeType = mimeType.ifBlank { null },
+        attached = true
+    )
+}
+
 data class BotMessage(
     val id: String = UUID.randomUUID().toString(),
     val kind: String, // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
@@ -236,8 +269,15 @@ data class BotMessage(
     val createBotOffer: BotCreateOffer? = null,
     val workerRef: String = "",
     val itemRef: String = "",
-    val timeText: String = ""
+    val timeText: String = "",
+    val attachmentMeta: List<BotAttachment> = emptyList()
 ) {
+    val imageAttachments: List<BotAttachment>
+        get() = attachmentMeta.filter { it.isImage }
+
+    val fileAttachments: List<BotAttachment>
+        get() = attachmentMeta.filterNot { it.isImage }
+
     val durationLabel: String
         get() = when {
             durationMs <= 0L -> ""

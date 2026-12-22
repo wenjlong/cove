@@ -593,6 +593,25 @@ private data class BotCreateOfferDTO(
 }
 
 @Serializable
+private data class WireBotAttachmentDTO(
+    val index: Int = 0,
+    val name: String = "",
+    val size: Long = 0L,
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("is_image") val isImage: Boolean = false,
+    val url: String = ""
+) {
+    fun toDomain() = BotAttachment(
+        index = index,
+        name = name,
+        size = size,
+        mimeType = mimeType,
+        isImage = isImage,
+        url = url
+    )
+}
+
+@Serializable
 private data class WireBotMessageDTO(
     val id: String = "",
     val kind: String = "assistant",
@@ -615,7 +634,8 @@ private data class WireBotMessageDTO(
     @SerialName("create_bot_offer") val createBotOffer: BotCreateOfferDTO? = null,
     @SerialName("worker_ref") val workerRef: String = "",
     @SerialName("item_ref") val itemRef: String = "",
-    @SerialName("created_at") val createdAt: String = ""
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("attachment_meta") val attachmentMeta: List<WireBotAttachmentDTO>? = null
 ) {
     fun toDomain(l10n: CoveL10n? = null) = BotMessage(
         id = id.ifEmpty { UUID.randomUUID().toString() },
@@ -639,7 +659,8 @@ private data class WireBotMessageDTO(
         createBotOffer = createBotOffer?.toDomain(),
         workerRef = workerRef,
         itemRef = itemRef,
-        timeText = RelativeTimeFormatter.format(createdAt, l10n)
+        timeText = RelativeTimeFormatter.format(createdAt, l10n),
+        attachmentMeta = attachmentMeta.orEmpty().map { it.toDomain() }
     )
 }
 

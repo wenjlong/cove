@@ -205,6 +205,8 @@ fun BotDetailScreen(
                 val chat = bot.chats.firstOrNull { it.id == activeChatId } ?: bot.chats.firstOrNull()
                 val chatId = chat?.id.orEmpty()
                 val draftText = state.botChatDraft(bot.id, chatId)
+                val chatChips = state.botChatAttachments[BotLaneKey(bot.id, chatId)].orEmpty()
+                val sendingAttachments = "chat:${bot.id}:$chatId" in state.sendingBotAttachmentKeys
                 val isStreaming = state.isBotChatStreaming(bot.id, chatId)
                 val listState = rememberLazyListState()
                 val msgs = chat?.messages.orEmpty()
@@ -334,6 +336,7 @@ fun BotDetailScreen(
                     } else {
                         items(msgs, key = { it.id }) { msg ->
                             BotChatMessageRow(
+                                store = store,
                                 bot = bot,
                                 msg = msg,
                                 expanded = msg.id in expandedWorklogs,
@@ -404,6 +407,11 @@ fun BotDetailScreen(
                             )
                         }
 
+                        BotAttachmentChipStrip(
+                            chips = chatChips,
+                            onRemove = { chipId -> store.removeBotChatAttachment(bot.id, chatId, chipId) }
+                        )
+
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             BotComposerChip(
                                 label = l10n.t("bots.dispatchWorker"),
@@ -416,6 +424,15 @@ fun BotDetailScreen(
                                     configSection = BotConfigSection.SECURITY
                                 }
                             )
+                            if (state.supportsBotAttachments) {
+                                BotAttachmentPickerButton(
+                                    store = store,
+                                    enabled = !isStreaming && chatId.isNotEmpty(),
+                                    onPicked = { name, data, isImage ->
+                                        store.addBotChatAttachment(bot.id, chatId, name, data, isImage)
+                                    }
+                                )
+                            }
                             Spacer(Modifier.weight(1f))
                             if (isStreaming) {
                                 Box(
@@ -429,7 +446,8 @@ fun BotDetailScreen(
                                     Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
                                 }
                             } else {
-                                val canSend = draftText.isNotBlank() && chatId.isNotEmpty()
+                                val hasUploads = chatChips.any { it.attachmentData != null }
+                                val canSend = (draftText.isNotBlank() || hasUploads) && chatId.isNotEmpty() && !sendingAttachments
                                 Box(
                                     modifier = Modifier
                                         .size(30.dp)
@@ -442,7 +460,11 @@ fun BotDetailScreen(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                                    if (sendingAttachments) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = pal.primaryText)
+                                    } else {
+                                        Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                         }
@@ -1502,6 +1524,7 @@ fun BotDetailScreen(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BotChatMessageRow(
+    store: CoveStore,
     bot: BotModel,
     msg: BotMessage,
     expanded: Boolean,
@@ -1693,7 +1716,7 @@ private fun BotChatMessageRow(
                 if (msg.sender.isNotEmpty() && msg.sender != "Owner") {
                     Text("${msg.sender}${if (msg.timeText.isEmpty()) "" else " · ${msg.timeText}"}", fontSize = 10.5.sp, color = pal.textMuted)
                 }
-                Box(
+                Column(
                     modifier = Modifier
                         .widthIn(max = 310.dp)
                         .clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
@@ -1701,11 +1724,15 @@ private fun BotChatMessageRow(
                         .border(1.dp, pal.borderSubtle, RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
                         .combinedClickable(
                             onClick = {},
-                            onLongClick = { onCopyText(msg.text) }
+                            onLongClick = { if (msg.text.isNotEmpty()) onCopyText(msg.text) }
                         )
-                        .padding(horizontal = 13.dp, vertical = 10.dp)
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(msg.text, fontSize = 14.sp, color = pal.text)
+                    if (msg.text.isNotEmpty()) {
+                        Text(msg.text, fontSize = 14.sp, color = pal.text)
+                    }
+                    BotMessageAttachmentList(store = store, message = msg)
                 }
             }
         }
@@ -1837,6 +1864,10 @@ private fun BotChatMessageRow(
                     } else {
                         CoveMarkdownView(markdown = trigger.body)
                     }
+                }
+
+                if (msg.attachmentMeta.isNotEmpty()) {
+                    BotMessageAttachmentList(store = store, message = msg)
                 }
 
                 if (msg.workerRef.isNotEmpty()) {

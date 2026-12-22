@@ -16,6 +16,28 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.UUID
 
+data class ThreadFilesState(
+    val path: String = "",
+    val entries: List<HostFileEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null
+)
+
+data class ThreadFileEditorState(
+    val path: String = "",
+    val original: HostFileContent? = null,
+    val draft: String = "",
+    val loading: Boolean = false,
+    val saving: Boolean = false,
+    val error: String? = null,
+    val conflictController: String? = null
+) {
+    val isDirty: Boolean get() = original != null && draft != original.content
+    val isReadOnly: Boolean get() = original?.let { it.binary || it.truncated || it.readOnly } == true
+    val isBinary: Boolean get() = original?.binary == true
+    val isTruncated: Boolean get() = original?.truncated == true
+}
+
 data class CoveUiState(
     val isLiveMode: Boolean = false,
     val isSyncing: Boolean = false,
@@ -34,6 +56,8 @@ data class CoveUiState(
     val threads: List<AgentThread> = emptyList(),
     val approvals: List<ApprovalGate> = emptyList(),
     val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+    val savedHosts: List<SavedHost> = emptyList(),
+    val activeHostId: String? = null,
 
     // Bots state (`/api/v1/bots/*`)
     val bots: List<BotModel> = emptyList(),
@@ -56,6 +80,10 @@ data class CoveUiState(
     val botChatDrafts: Map<BotLaneKey, String> = emptyMap(),
     val botGroupDrafts: Map<String, String> = emptyMap(),
     val botWorkerDrafts: Map<BotLaneKey, String> = emptyMap(),
+    val botChatAttachments: Map<BotLaneKey, List<ComposerChip>> = emptyMap(),
+    val botGroupAttachments: Map<String, List<ComposerChip>> = emptyMap(),
+    val botWorkerAttachments: Map<BotLaneKey, List<ComposerChip>> = emptyMap(),
+    val sendingBotAttachmentKeys: Set<String> = emptySet(),
     val sendingAttachmentThreadIds: Set<String> = emptySet(),
     val permissionMode: PermissionMode = PermissionMode.HOST,
     val threadPermissionOverrides: Map<String, String> = emptyMap(),
@@ -65,6 +93,11 @@ data class CoveUiState(
     val prDetailsByThread: Map<String, PRDetails> = emptyMap(),
     val loadingPRThreadIds: Set<String> = emptySet(),
     val prErrorByThread: Map<String, String> = emptyMap(),
+    val threadFilesByThread: Map<String, ThreadFilesState> = emptyMap(),
+    val threadFileEditorsByThread: Map<String, ThreadFileEditorState> = emptyMap(),
+
+    val showTerminals: Boolean = false,
+    val terminal: TerminalUiState = TerminalUiState(),
 
     val showNewTaskSheet: Boolean = false,
     val showQRPairingSheet: Boolean = false,
@@ -92,6 +125,18 @@ data class CoveUiState(
 
     val isConnectedOverPlainHttp: Boolean
         get() = host?.tailscaleHost?.let { dev.cove.mobile.data.CoveTransportPolicy.isInsecureHttp(it) } == true
+
+    val supportsBotAttachments: Boolean
+        get() = isLiveMode && host?.supportsBotAttachments == true
+
+    val supportsTerminals: Boolean
+        get() = isLiveMode && host?.supportsTerminals == true
+
+    val supportsFiles: Boolean
+        get() = isLiveMode && host?.supportsFiles == true
+
+    val supportsReviewNotes: Boolean
+        get() = isLiveMode && host?.supportsReviewNotes == true
 
     val pendingApprovals: List<ApprovalGate>
         get() = approvals.filter { it.isPending }
@@ -265,7 +310,8 @@ class CoveStore(
     private val imageCacheDirProvider: () -> java.io.File? = { null },
     private val l10nFactory: (AppLanguage) -> CoveL10n,
     internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-    private val onKeepAliveChanged: ((dev.cove.mobile.service.KeepAliveSnapshot) -> Unit)? = null
+    private val onKeepAliveChanged: ((dev.cove.mobile.service.KeepAliveSnapshot) -> Unit)? = null,
+    private val hostClientFactory: ((PairedHostCredentials, () -> CoveL10n) -> CoveBackendClient)? = null
 ) {
     internal val imageCache = BoundedImageCache<ImageBitmap> { bitmap ->
         (bitmap.width * bitmap.height * 4).coerceAtLeast(1)
@@ -274,6 +320,9 @@ class CoveStore(
 
     internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray? =
         (client as? LiveCoveServeClient)?.fetchMessageImage(threadID, messageID, image)
+
+    internal suspend fun fetchBotAttachmentImage(url: String): ByteArray? =
+        (client as? LiveCoveServeClient)?.fetchBotAttachmentImage(url)
 
     internal suspend fun downloadMessageFile(
         threadID: String,
@@ -285,8 +334,16 @@ class CoveStore(
         return live.downloadMessageFile(threadID, messageID, file, cacheDir)
     }
 
+    internal suspend fun downloadBotAttachment(attachment: BotAttachment, cacheDir: File): File {
+        val live = client as? LiveCoveServeClient ?: throw java.io.IOException("Attachment unavailable")
+        return live.downloadBotAttachment(attachment, cacheDir)
+    }
+
     internal fun cachedMessageImage(threadID: String, messageID: String, image: ChatImage): ImageBitmap? =
         imageCache.get(chatImageCacheKey(threadID, messageID, image))
+
+    internal fun cachedBotAttachmentImage(url: String): ImageBitmap? =
+        imageCache.get("bot-attachment:$url")
 
     internal suspend fun loadMessageImage(threadID: String, messageID: String, image: ChatImage): ImageBitmap? {
         val key = chatImageCacheKey(threadID, messageID, image)
@@ -305,7 +362,27 @@ class CoveStore(
         }
     }
 
+    internal suspend fun loadBotAttachmentImage(url: String): ImageBitmap? {
+        val key = "bot-attachment:$url"
+        return imageCache.getOrLoad(key) {
+            val diskBytes = withContext(Dispatchers.IO) { diskImageCache.read(key) }
+            if (diskBytes != null) {
+                val decoded = withContext(Dispatchers.Default) { decodeChatImageBitmap(diskBytes) }
+                if (decoded != null) return@getOrLoad decoded
+            }
+            val bytes = fetchBotAttachmentImage(url) ?: return@getOrLoad null
+            val decoded = withContext(Dispatchers.Default) { decodeChatImageBitmap(bytes) }
+            if (decoded != null) {
+                withContext(Dispatchers.IO) { diskImageCache.write(key, bytes) }
+            }
+            decoded
+        }
+    }
+
     private var liveClient: LiveCoveServeClient? = null
+    internal var terminalSocket: TerminalSocketHandle? = null
+    internal var terminalConnectionSeq: Long = 0L
+    internal val terminalBuffers = mutableMapOf<String, TerminalBuffer>()
     private var sseJob: Job? = null
     private var sseSyncJob: Job? = null
     internal var botsSseJob: Job? = null
@@ -350,12 +427,32 @@ class CoveStore(
         get() = l10nFactory(_state.value.language)
 
     suspend fun bootstrap() {
-        if (client == null) {
-            val saved = runCatching { prefs.loadCredentials() }
-                .onFailure { e -> showToast(l10n.t("error.storageReadFailed"), e.message.orEmpty()) }
-                .getOrNull()
-            if (saved != null) {
-                runCatching { LiveCoveServeClient(saved, l10nProvider = { l10n }) }.getOrNull()?.let { attachLiveClient(it) }
+        var reportedStorageFailure = false
+        val savedHosts = runCatching { prefs.loadSavedHosts() }
+            .onFailure { e ->
+                reportedStorageFailure = true
+                showToast(l10n.t("error.storageReadFailed"), e.message.orEmpty())
+            }
+            .getOrDefault(emptyList())
+        val saved = runCatching { prefs.loadCredentials() }
+            .onFailure { e ->
+                if (!reportedStorageFailure) {
+                    reportedStorageFailure = true
+                    showToast(l10n.t("error.storageReadFailed"), e.message.orEmpty())
+                }
+            }
+            .getOrNull()
+        val storedActive = runCatching { prefs.loadActiveHostId() }.getOrNull()
+        val activeId = storedActive ?: saved?.let(::savedHostId)
+        _state.update {
+            it.copy(
+                savedHosts = savedHosts,
+                activeHostId = if (saved != null) activeId else null
+            )
+        }
+        if (client == null && saved != null) {
+            runCatching { buildHostClient(saved) }.getOrNull()?.let { (backend, live) ->
+                attachHostClient(backend, live, saved.baseURL)
             }
         }
         if (client != null) {
@@ -366,16 +463,32 @@ class CoveStore(
         consumePendingDeepLink()
     }
 
-    private fun attachLiveClient(live: LiveCoveServeClient) {
-        if (liveClient?.credentials?.baseURL != live.credentials.baseURL) {
+    private fun loadSavedHostsSafe(): List<SavedHost> =
+        runCatching { prefs.loadSavedHosts() }.getOrDefault(emptyList())
+
+    private fun loadActiveHostIdSafe(): String? =
+        runCatching { prefs.loadActiveHostId() }.getOrNull()
+
+    private fun buildHostClient(creds: PairedHostCredentials): Pair<CoveBackendClient, LiveCoveServeClient?> {
+        val factory = hostClientFactory
+        if (factory != null) return factory(creds, { l10n }) to null
+        val live = LiveCoveServeClient(creds, l10nProvider = { l10n })
+        return live to live
+    }
+
+    private fun attachHostClient(backend: CoveBackendClient, live: LiveCoveServeClient?, baseURL: String) {
+        val previousBase = (client as? LiveCoveServeClient)?.credentials?.baseURL
+        if (previousBase != null && previousBase != baseURL) {
             imageCache.clear()
         }
-        diskImageCache.setHostScope(live.credentials.baseURL)
+        diskImageCache.setHostScope(baseURL)
         liveClient = live
-        client = live
+        client = backend
         _state.update { it.copy(isLiveMode = true, botsSupported = true, authExpired = false, pairingErrorMessage = null) }
-        startSSELoop(live)
-        startBotsSSELoop(live)
+        if (live != null) {
+            startSSELoop(live)
+            startBotsSSELoop(live)
+        }
     }
 
     suspend fun refreshSnapshot(silent: Boolean = false, forceDiffs: Boolean = false) {
@@ -1400,7 +1513,9 @@ class CoveStore(
     suspend fun pairWithLANHost(rawHost: String, code: String) {
         _state.update { it.copy(pairingErrorMessage = null, isPairingInProgress = true) }
         try {
-            val previous = runCatching { prefs.loadCredentials() }.getOrNull()
+            val previous = loadSavedHostsSafe()
+                .firstOrNull { sameHostBaseUrl(it.credentials.baseURL, rawHost) }?.credentials
+                ?: runCatching { prefs.loadCredentials() }.getOrNull()
             val deviceName = readableAndroidDeviceName()
             val clientId = prefs.getOrCreateClientId()
             val (creds, pairedHost) = LiveCoveServeClient.pair(
@@ -1409,17 +1524,33 @@ class CoveStore(
                 deviceName = deviceName,
                 clientID = clientId
             )
-            val live = LiveCoveServeClient(creds, l10nProvider = { l10n })
+            val built = buildHostClient(creds)
+            val hostId = savedHostId(creds)
+            // saveCredentials upserts into the saved host list and activates this host.
             prefs.saveCredentials(creds)
-            lastEventSeq = 0L
+            resetHostSessionState()
+            _state.update {
+                it.copy(
+                    savedHosts = loadSavedHostsSafe(),
+                    activeHostId = loadActiveHostIdSafe() ?: hostId
+                )
+            }
+            val (backend, live) = built
+            attachHostClient(backend, live, creds.baseURL)
             _state.update { it.copy(host = pairedHost) }
-            attachLiveClient(live)
             refreshSnapshot(silent = true, forceDiffs = true)
             refreshBotsSnapshot(silent = true)
-            runCatching { live.devicesAfterPairing(creds, previous) }.getOrNull()?.let { devices ->
-                if (liveClient === live) _state.update { it.copy(pairedDevices = devices) }
+            runCatching { backend.devicesAfterPairing(creds, previous) }.getOrNull()?.let { devices ->
+                if (client === backend) _state.update { it.copy(pairedDevices = devices) }
             }
-            _state.update { it.copy(showQRPairingSheet = false, isPairingInProgress = false) }
+            _state.update {
+                it.copy(
+                    showQRPairingSheet = false,
+                    isPairingInProgress = false,
+                    savedHosts = loadSavedHostsSafe(),
+                    activeHostId = loadActiveHostIdSafe() ?: hostId
+                )
+            }
             showToast(
                 l10n.t("toast.pairedTitle"),
                 l10n.tf("toast.pairedDesc", mapOf("name" to pairedHost.name, "ms" to "${pairedHost.latencyMs}"))
@@ -1439,7 +1570,85 @@ class CoveStore(
         }
     }
 
+    suspend fun switchHost(hostId: String) {
+        val current = _state.value
+        if (hostId == current.activeHostId && liveClient != null) return
+        val saved = loadSavedHostsSafe().firstOrNull { it.id == hostId }
+        if (saved == null) {
+            _state.update { it.copy(savedHosts = loadSavedHostsSafe()) }
+            showToast(l10n.t("toast.hostSwitchFailTitle"), l10n.t("toast.hostNotFound"))
+            return
+        }
+        val built = try {
+            buildHostClient(saved.credentials)
+        } catch (e: Exception) {
+            showToast(l10n.t("toast.hostSwitchFailTitle"), formatRemoteError(e, l10n))
+            return
+        }
+        val creds = try {
+            prefs.setActiveHost(hostId)
+        } catch (e: Exception) {
+            showToast(l10n.t("toast.hostSwitchFailTitle"), formatRemoteError(e, l10n))
+            return
+        }
+        if (creds == null) {
+            _state.update { it.copy(savedHosts = loadSavedHostsSafe()) }
+            showToast(l10n.t("toast.hostSwitchFailTitle"), l10n.t("toast.hostNotFound"))
+            return
+        }
+        resetHostSessionState()
+        _state.update { it.copy(savedHosts = loadSavedHostsSafe(), activeHostId = hostId) }
+        val (backend, live) = built
+        attachHostClient(backend, live, creds.baseURL)
+        refreshSnapshot(silent = true)
+        refreshBotsSnapshot(silent = true)
+        refreshDevices()
+        _state.update {
+            it.copy(
+                savedHosts = loadSavedHostsSafe(),
+                activeHostId = loadActiveHostIdSafe() ?: hostId
+            )
+        }
+        showToast(l10n.t("toast.hostSwitchedTitle"), creds.hostName.ifBlank { creds.baseURL })
+    }
+
+    suspend fun removeSavedHost(hostId: String) {
+        if (hostId == _state.value.activeHostId) {
+            disconnectHost()
+            return
+        }
+        val removed = _state.value.savedHosts.firstOrNull { it.id == hostId }
+        try {
+            prefs.removeHost(hostId)
+        } catch (e: Exception) {
+            showToast(l10n.t("toast.hostRemoveFailTitle"), formatRemoteError(e, l10n))
+            return
+        }
+        val remaining = loadSavedHostsSafe()
+        val storedActive = loadActiveHostIdSafe()
+        val nextActive = storedActive?.takeIf { id -> remaining.any { it.id == id } }
+            ?: _state.value.activeHostId?.takeIf { id -> remaining.any { it.id == id } }
+        _state.update { it.copy(savedHosts = remaining, activeHostId = nextActive) }
+        showToast(l10n.t("toast.hostRemovedTitle"), removed?.hostName?.ifBlank { removed.baseURL } ?: hostId)
+    }
+
     fun disconnectHost() {
+        val saved = loadSavedHostsSafe()
+        val activeId = loadActiveHostIdSafe() ?: _state.value.activeHostId
+        if (activeId != null && saved.any { it.id == activeId }) {
+            runCatching { prefs.removeHost(activeId) }
+        } else if (saved.isEmpty()) {
+            prefs.clearCredentials()
+        }
+        resetHostSessionState()
+        val remaining = loadSavedHostsSafe()
+        val nextActive = loadActiveHostIdSafe()?.takeIf { id -> remaining.any { it.id == id } }
+        _state.update { it.copy(savedHosts = remaining, activeHostId = nextActive) }
+        showToast(l10n.t("toast.disconnectedTitle"), l10n.t("toast.disconnectedDesc"))
+    }
+
+    /** Cancels host-scoped loops/caches and clears all transient state before switching hosts. */
+    internal fun resetHostSessionState() {
         sseJob?.cancel(); sseJob = null
         sseSyncJob?.cancel(); sseSyncJob = null
         botsSseJob?.cancel(); botsSseJob = null
@@ -1456,6 +1665,10 @@ class CoveStore(
         hasLoadedSnapshotOnce = false
         pendingDeepLink = null
         pendingFinishedThreadIds.clear()
+        terminalConnectionSeq++
+        runCatching { terminalSocket?.close() }
+        terminalSocket = null
+        terminalBuffers.clear()
         liveClient = null
         client = null
         imageCache.clear()
@@ -1463,7 +1676,6 @@ class CoveStore(
         lastEventSeq = 0L
         pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()
-        prefs.clearCredentials()
         syncKeepAlive()
         prefs.lastTaskRepoPath = null
         prefs.lastTaskAgent = null
@@ -1501,11 +1713,19 @@ class CoveStore(
                 activeWorkerRoute = null,
                 workerDiffsById = emptyMap(),
                 loadingWorkerDiffIds = emptySet(),
+                botChatAttachments = emptyMap(),
+                botGroupAttachments = emptyMap(),
+                botWorkerAttachments = emptyMap(),
+                sendingBotAttachmentKeys = emptySet(),
                 sendingAttachmentThreadIds = emptySet(),
                 selectedDiffFileIdByThread = emptyMap(),
                 prDetailsByThread = emptyMap(),
                 loadingPRThreadIds = emptySet(),
                 prErrorByThread = emptyMap(),
+                threadFilesByThread = emptyMap(),
+                threadFileEditorsByThread = emptyMap(),
+                showTerminals = false,
+                terminal = TerminalUiState(),
                 threadDrafts = emptyMap(),
                 threadDraftChips = emptyMap(),
                 botChatDrafts = emptyMap(),
@@ -1520,7 +1740,6 @@ class CoveStore(
                 activeThreadId = null
             )
         }
-        showToast(l10n.t("toast.disconnectedTitle"), l10n.t("toast.disconnectedDesc"))
     }
 
     suspend fun refreshDevices() {

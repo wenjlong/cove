@@ -768,18 +768,33 @@ class BotsUnitTests {
     fun connectorStatusLookupPrefersInstanceIdWithFallback() {
         val state = CoveUiState(
             botConnectorStatus = mapOf(
-                "b1:mcp:mcp-2" to "error: timeout",
+                "b1:mcp_2" to "error: timeout",
+                "b1:tg-main" to "connected",
+                "b1:telegram" to "retrying",
                 "b1:mcp" to "connected",
-                "b1:telegram" to "ok",
                 "b1:discord" to "   "
             )
         )
-        assertEquals("error: timeout", state.connectorStatusMessage("b1", "mcp", "mcp-2"))
+        assertEquals("error: timeout", state.connectorStatusMessage("b1", "mcp", "mcp_2"))
         assertEquals("connected", state.connectorStatusMessage("b1", "mcp", "mcp-3"))
         assertEquals("connected", state.connectorStatusMessage("b1", "mcp"))
-        assertEquals("ok", state.connectorStatusMessage("b1", "telegram", ""))
+        assertEquals("connected", state.connectorStatusMessage("b1", "telegram", "tg-main"))
+        assertEquals("retrying", state.connectorStatusMessage("b1", "telegram", ""))
         assertNull(state.connectorStatusMessage("b1", "discord", ""))
         assertNull(state.connectorStatusMessage("b1", "slack", ""))
+    }
+
+    @Test
+    fun goalAwaitsAnswerOnlyWhileOpenAndUnanswered() {
+        val open = BotGoal(id = "g1", objective = "Ship release", status = "active", ask = "Deploy?")
+        assertTrue(open.awaitsAnswer)
+        assertTrue(open.copy(status = "paused").awaitsAnswer)
+        assertFalse(open.copy(answer = "Yes").awaitsAnswer)
+        assertFalse(open.copy(status = "stopped").awaitsAnswer)
+        assertFalse(open.copy(status = "done").awaitsAnswer)
+        assertFalse(open.copy(ask = "").awaitsAnswer)
+        assertTrue(open.copy(status = "stopped").isClosed)
+        assertFalse(open.isClosed)
     }
 
     @Test

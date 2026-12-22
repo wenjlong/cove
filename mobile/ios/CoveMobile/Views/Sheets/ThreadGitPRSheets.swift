@@ -170,7 +170,7 @@ public struct ThreadPRSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(pal.textSecondary)
                         .multilineTextAlignment(.center)
-                    if let onRequestCreatePR, thread?.workspace != "quick" {
+                    if let onRequestCreatePR, store.supportsPRGitActions, thread?.workspace != "quick" {
                         CovePrimaryButton(l10n.t("git.createPR"), systemImage: "arrow.triangle.pull") {
                             dismiss()
                             onRequestCreatePR()

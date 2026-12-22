@@ -376,7 +376,10 @@ data class BotGoal(
     val ask: String = "",
     val answer: String = "",
     val journal: List<BotGoalEntry> = emptyList()
-)
+) {
+    val isClosed: Boolean get() = status == "stopped" || status == "done"
+    val awaitsAnswer: Boolean get() = ask.isNotEmpty() && answer.isEmpty() && !isClosed
+}
 
 data class BotGoalBoard(
     val mode: String = "suggest",

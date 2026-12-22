@@ -1569,6 +1569,88 @@ func TestConnectorHealth(t *testing.T) {
 	}
 }
 
+func TestConnectorSupervisorReportsStatusKeyedByConnectorKey(t *testing.T) {
+	var failing atomic.Bool
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": []any{}})
+	}))
+	defer tgSrv.Close()
+
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "KeyedConnector"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ConfigureConnector(b.ID, ConnectorConfig{
+		ID:       "tg-main",
+		Kind:     ConnectorTelegram,
+		Enabled:  true,
+		Settings: map[string]string{"api_base": tgSrv.URL},
+	}, "tg_synthetic_token"); err != nil {
+		t.Fatal(err)
+	}
+
+	supCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cs := m.Connectors()
+	cs.Start(supCtx)
+	defer cs.Stop()
+
+	keyed := b.ID + ":tg-main"
+	legacy := b.ID + ":telegram"
+	waitStatus := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			if cs.Status()[keyed] == want {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("connector status %q = %q, want %q (full=%v)", keyed, cs.Status()[keyed], want, cs.Status())
+	}
+	waitStatus("connected")
+	if got := cs.Status()[legacy]; got != "" {
+		t.Fatalf("unexpected legacy status key %s = %q; supervisor writers must key by connector Key()", legacy, got)
+	}
+	bot := m.BotByID(b.ID)
+	if state := cs.State(bot, bot.Connectors[0]); state != "connected" {
+		t.Fatalf("State = %q, want connected", state)
+	}
+
+	failing.Store(true)
+	waitStatus("retrying")
+	if got := cs.Status()[legacy]; got != "" {
+		t.Fatalf("unexpected legacy status key %s = %q after report", legacy, got)
+	}
+	if state := cs.State(bot, bot.Connectors[0]); state != "retrying" {
+		t.Fatalf("State = %q, want retrying", state)
+	}
+}
+
+func TestConnectorSupervisorStateFallsBackToLegacyKindKey(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "LegacyStatus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := ConnectorConfig{ID: "tg-main", Kind: ConnectorTelegram, Enabled: true}
+	m.Connectors().ApplyResidentStatus(map[string]string{b.ID + ":telegram": "connected"})
+	if got := m.Connectors().State(m.BotByID(b.ID), c); got != "connected" {
+		t.Fatalf("State legacy fallback = %q, want connected", got)
+	}
+}
+
 func TestSharedStreamingAndDelivery(t *testing.T) {
 	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
 	if err != nil {

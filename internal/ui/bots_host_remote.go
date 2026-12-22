@@ -445,13 +445,16 @@ func (h *remoteBotHost) distillStatus(botID string) bots.DistillStatus {
 	return h.snap.DistillStatus[botID]
 }
 
-// connectorState looks up snap.ConnectorStatus under botID:kind (matching the
-// existing internal/remote/bots_api.go keying).
+// connectorState looks up snap.ConnectorStatus under botID:connectorKey with
+// fallback to the legacy botID:kind key emitted for unambiguous connectors.
 func (h *remoteBotHost) connectorState(botID string, c bots.ConnectorConfig) string {
 	if h == nil || botID == "" {
 		return ""
 	}
-	state := h.snap.ConnectorStatus[botID+":"+string(c.Kind)]
+	state := h.snap.ConnectorStatus[bots.ConnectorStatusKey(botID, c)]
+	if state == "" && c.Key() != string(c.Kind) {
+		state = h.snap.ConnectorStatus[bots.LegacyConnectorStatusKey(botID, c.Kind)]
+	}
 	switch state {
 	case "connected", "connecting", "offline", "paused", "retrying", "failed", "missingSecret", "missingAppID":
 		return state

@@ -87,14 +87,23 @@ extension CoveStore {
         }
     }
 
-    public func connectorStatusMessage(botID: String, kind: String, connectorID: String = "") -> String? {
+    /// Host wire keys are `botID:connectorID` (new) and `botID:kind` (legacy).
+    static func connectorStatusKeys(botID: String, kind: String, connectorID: String = "") -> [String] {
         let trimmedID = connectorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        var keys: [String] = []
         if !trimmedID.isEmpty {
-            let scoped = botConnectorStatus["\(botID):\(kind):\(trimmedID)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !scoped.isEmpty { return scoped }
+            keys.append("\(botID):\(trimmedID)")
         }
-        let msg = botConnectorStatus["\(botID):\(kind)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return msg.isEmpty ? nil : msg
+        keys.append("\(botID):\(kind)")
+        return keys
+    }
+
+    public func connectorStatusMessage(botID: String, kind: String, connectorID: String = "") -> String? {
+        for key in Self.connectorStatusKeys(botID: botID, kind: kind, connectorID: connectorID) {
+            let msg = botConnectorStatus[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !msg.isEmpty { return msg }
+        }
+        return nil
     }
 
     public func isBotRunning(_ bot: BotModel) -> Bool {

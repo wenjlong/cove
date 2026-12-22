@@ -457,6 +457,7 @@ func TestBotHostRemoteReadsAndMutationsNoOptimisticWrite(t *testing.T) {
 				},
 				"connector_status": map[string]string{
 					"b1:slack":   "connected",
+					"b1:tg-main": "connected",
 					"b1:discord": "mystery-state",
 				},
 				"active_runs": []string{"0:b1:c1"},
@@ -517,9 +518,16 @@ func TestBotHostRemoteReadsAndMutationsNoOptimisticWrite(t *testing.T) {
 	if g := rem.groupByID("g1"); g == nil || g.Name != "Ops" {
 		t.Fatalf("unexpected groupByID: %+v", g)
 	}
-	// Connector status uses botID:kind keying and filters unknown states.
+	// Connector status prefers botID:connectorKey, falls back to legacy botID:kind,
+	// and filters unknown states.
 	if got := rem.connectorState("b1", bots.ConnectorConfig{Kind: bots.ConnectorSlack}); got != "connected" {
 		t.Fatalf("expected slack connected, got %q", got)
+	}
+	if got := rem.connectorState("b1", bots.ConnectorConfig{ID: "tg-main", Kind: bots.ConnectorTelegram}); got != "connected" {
+		t.Fatalf("expected keyed tg-main connected, got %q", got)
+	}
+	if got := rem.connectorState("b1", bots.ConnectorConfig{ID: "slack-main", Kind: bots.ConnectorSlack}); got != "connected" {
+		t.Fatalf("expected legacy slack fallback connected, got %q", got)
 	}
 	if got := rem.connectorState("b1", bots.ConnectorConfig{Kind: bots.ConnectorDiscord}); got != "" {
 		t.Fatalf("expected unknown status filtered to empty, got %q", got)

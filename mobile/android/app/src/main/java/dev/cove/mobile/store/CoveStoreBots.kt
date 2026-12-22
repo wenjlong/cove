@@ -51,9 +51,12 @@ fun CoveStore.setBotWorkerDraft(botId: String, workerId: String, text: String) {
     }
 }
 
-private fun botChatAttachmentKey(botId: String, chatId: String) = "chat:$botId:$chatId"
-private fun botGroupAttachmentKey(groupId: String) = "group:$groupId"
-private fun botWorkerAttachmentKey(botId: String, workerId: String) = "worker:$botId:$workerId"
+private fun botAttachmentLaneKey(scope: String, vararg parts: String): String =
+    (listOf(scope) + parts).joinToString(":")
+
+private fun botChatAttachmentKey(botId: String, chatId: String) = botAttachmentLaneKey("chat", botId, chatId)
+private fun botGroupAttachmentKey(groupId: String) = botAttachmentLaneKey("group", groupId)
+private fun botWorkerAttachmentKey(botId: String, workerId: String) = botAttachmentLaneKey("worker", botId, workerId)
 
 private fun botAttachmentPayloadAllowed(existing: List<ComposerChip>, data: ByteArray): Boolean {
     if (data.isEmpty()) return false
@@ -70,77 +73,108 @@ private fun newBotAttachmentChip(laneKey: String, name: String, data: ByteArray,
         attachmentThreadId = laneKey
     )
 
+private fun CoveStore.newCheckedBotAttachmentChip(
+    existing: List<ComposerChip>,
+    laneKey: String,
+    name: String,
+    data: ByteArray,
+    isImage: Boolean
+): ComposerChip? {
+    if (!botAttachmentPayloadAllowed(existing, data)) {
+        showToast(l10n.t("detail.attach"), l10n.t("detail.attachmentLimit"))
+        return null
+    }
+    return newBotAttachmentChip(laneKey, name, data, isImage)
+}
+
+// Shared lane-map operations keep the three public chip maps behaviorally identical.
+private fun <K> Map<K, List<ComposerChip>>.withBotChipAdded(key: K, chip: ComposerChip): Map<K, List<ComposerChip>> =
+    this + (key to (this[key].orEmpty() + chip))
+
+private fun <K> Map<K, List<ComposerChip>>.withBotChipRemoved(
+    key: K,
+    chipId: String
+): Map<K, List<ComposerChip>> {
+    val next = this[key].orEmpty().filterNot { it.id == chipId }
+    return if (next.isEmpty()) this - key else this + (key to next)
+}
+
+private fun <K> Map<K, List<ComposerChip>>.withBotChipsRestored(
+    key: K,
+    failed: List<ComposerChip>
+): Map<K, List<ComposerChip>> {
+    val existing = this[key].orEmpty()
+    val restored = restoreBotAttachmentChips(existing, failed)
+    return if (restored === existing) this else this + (key to restored)
+}
+
+private data class BotAttachmentSendPlan(
+    val chips: List<ComposerChip>,
+    val uploads: List<ComposerChip>,
+    val laneKey: String
+)
+
+private fun CoveStore.prepareBotAttachmentSend(
+    chips: List<ComposerChip>,
+    trimmedText: String,
+    laneKey: String
+): BotAttachmentSendPlan? {
+    val uploads = chips.filter { it.attachmentData != null }
+    if (trimmedText.isEmpty() && uploads.isEmpty()) return null
+    if (uploads.isNotEmpty() && !_state.value.supportsBotAttachments) {
+        showToast(l10n.t("bots.attachmentsUnsupported"), "")
+        return null
+    }
+    return BotAttachmentSendPlan(chips, uploads, laneKey)
+}
+
 fun CoveStore.addBotChatAttachment(botId: String, chatId: String, name: String, data: ByteArray, isImage: Boolean) {
     val state = _state.value
     if (!state.supportsBotAttachments || chatId.isEmpty()) return
     val key = BotLaneKey(botId, chatId)
-    val existing = state.botChatAttachments[key].orEmpty()
-    if (!botAttachmentPayloadAllowed(existing, data)) {
-        showToast(l10n.t("detail.attach"), l10n.t("detail.attachmentLimit"))
-        return
-    }
-    val chip = newBotAttachmentChip(botChatAttachmentKey(botId, chatId), name, data, isImage)
-    _state.update { cur ->
-        cur.copy(botChatAttachments = cur.botChatAttachments + (key to (cur.botChatAttachments[key].orEmpty() + chip)))
-    }
+    val chip = newCheckedBotAttachmentChip(
+        state.botChatAttachments[key].orEmpty(),
+        botChatAttachmentKey(botId, chatId),
+        name, data, isImage
+    ) ?: return
+    _state.update { cur -> cur.copy(botChatAttachments = cur.botChatAttachments.withBotChipAdded(key, chip)) }
 }
 
 fun CoveStore.removeBotChatAttachment(botId: String, chatId: String, chipId: String) {
     val key = BotLaneKey(botId, chatId)
-    _state.update { cur ->
-        val next = cur.botChatAttachments[key].orEmpty().filterNot { it.id == chipId }
-        cur.copy(
-            botChatAttachments = if (next.isEmpty()) cur.botChatAttachments - key else cur.botChatAttachments + (key to next)
-        )
-    }
+    _state.update { cur -> cur.copy(botChatAttachments = cur.botChatAttachments.withBotChipRemoved(key, chipId)) }
 }
 
 fun CoveStore.addBotGroupAttachment(groupId: String, name: String, data: ByteArray, isImage: Boolean) {
     val state = _state.value
     if (!state.supportsBotAttachments || groupId.isEmpty()) return
-    val existing = state.botGroupAttachments[groupId].orEmpty()
-    if (!botAttachmentPayloadAllowed(existing, data)) {
-        showToast(l10n.t("detail.attach"), l10n.t("detail.attachmentLimit"))
-        return
-    }
-    val chip = newBotAttachmentChip(botGroupAttachmentKey(groupId), name, data, isImage)
-    _state.update { cur ->
-        cur.copy(botGroupAttachments = cur.botGroupAttachments + (groupId to (cur.botGroupAttachments[groupId].orEmpty() + chip)))
-    }
+    val chip = newCheckedBotAttachmentChip(
+        state.botGroupAttachments[groupId].orEmpty(),
+        botGroupAttachmentKey(groupId),
+        name, data, isImage
+    ) ?: return
+    _state.update { cur -> cur.copy(botGroupAttachments = cur.botGroupAttachments.withBotChipAdded(groupId, chip)) }
 }
 
 fun CoveStore.removeBotGroupAttachment(groupId: String, chipId: String) {
-    _state.update { cur ->
-        val next = cur.botGroupAttachments[groupId].orEmpty().filterNot { it.id == chipId }
-        cur.copy(
-            botGroupAttachments = if (next.isEmpty()) cur.botGroupAttachments - groupId else cur.botGroupAttachments + (groupId to next)
-        )
-    }
+    _state.update { cur -> cur.copy(botGroupAttachments = cur.botGroupAttachments.withBotChipRemoved(groupId, chipId)) }
 }
 
 fun CoveStore.addBotWorkerAttachment(botId: String, workerId: String, name: String, data: ByteArray, isImage: Boolean) {
     val state = _state.value
     if (!state.supportsBotAttachments || workerId.isEmpty()) return
     val key = BotLaneKey(botId, workerId)
-    val existing = state.botWorkerAttachments[key].orEmpty()
-    if (!botAttachmentPayloadAllowed(existing, data)) {
-        showToast(l10n.t("detail.attach"), l10n.t("detail.attachmentLimit"))
-        return
-    }
-    val chip = newBotAttachmentChip(botWorkerAttachmentKey(botId, workerId), name, data, isImage)
-    _state.update { cur ->
-        cur.copy(botWorkerAttachments = cur.botWorkerAttachments + (key to (cur.botWorkerAttachments[key].orEmpty() + chip)))
-    }
+    val chip = newCheckedBotAttachmentChip(
+        state.botWorkerAttachments[key].orEmpty(),
+        botWorkerAttachmentKey(botId, workerId),
+        name, data, isImage
+    ) ?: return
+    _state.update { cur -> cur.copy(botWorkerAttachments = cur.botWorkerAttachments.withBotChipAdded(key, chip)) }
 }
 
 fun CoveStore.removeBotWorkerAttachment(botId: String, workerId: String, chipId: String) {
     val key = BotLaneKey(botId, workerId)
-    _state.update { cur ->
-        val next = cur.botWorkerAttachments[key].orEmpty().filterNot { it.id == chipId }
-        cur.copy(
-            botWorkerAttachments = if (next.isEmpty()) cur.botWorkerAttachments - key else cur.botWorkerAttachments + (key to next)
-        )
-    }
+    _state.update { cur -> cur.copy(botWorkerAttachments = cur.botWorkerAttachments.withBotChipRemoved(key, chipId)) }
 }
 
 private fun restoreBotAttachmentChips(
@@ -417,14 +451,14 @@ suspend fun CoveStore.sendBotChatMessage(botId: String, chatId: String, text: St
     val activeClient = client ?: return
     val trimmed = text.trim()
     val key = BotLaneKey(botId, chatId)
-    val chips = _state.value.botChatAttachments[key].orEmpty()
-    val uploads = chips.filter { it.attachmentData != null }
-    if (trimmed.isEmpty() && uploads.isEmpty()) return
-    if (uploads.isNotEmpty() && !_state.value.supportsBotAttachments) {
-        showToast(l10n.t("bots.attachmentsUnsupported"), "")
-        return
-    }
-    val laneKey = botChatAttachmentKey(botId, chatId)
+    val plan = prepareBotAttachmentSend(
+        _state.value.botChatAttachments[key].orEmpty(),
+        trimmed,
+        botChatAttachmentKey(botId, chatId)
+    ) ?: return
+    val chips = plan.chips
+    val uploads = plan.uploads
+    val laneKey = plan.laneKey
     val optimisticId = UUID.randomUUID().toString()
     val addOptimistic = trimmed.isNotEmpty()
     // Optimistic local append and clear draft + attachments
@@ -459,15 +493,9 @@ suspend fun CoveStore.sendBotChatMessage(botId: String, chatId: String, text: St
             } else {
                 cur.botChatDrafts + (key to mergeBotDraft(text, cur.botChatDrafts[key].orEmpty()))
             }
-            val existingChips = cur.botChatAttachments[key].orEmpty()
-            val restoredChips = restoreBotAttachmentChips(existingChips, chips)
-            val nextAttachments = when {
-                restoredChips.isEmpty() -> cur.botChatAttachments
-                else -> cur.botChatAttachments + (key to restoredChips)
-            }
             cur.copy(
                 botChatDrafts = nextDrafts,
-                botChatAttachments = nextAttachments,
+                botChatAttachments = cur.botChatAttachments.withBotChipsRestored(key, chips),
                 bots = cur.bots.map { b ->
                     if (b.id != botId || !addOptimistic) b else b.copy(chats = b.chats.map { ch ->
                         if (ch.id != chatId) ch else ch.copy(
@@ -564,14 +592,14 @@ suspend fun CoveStore.sendBotWorkerMessage(botId: String, workerId: String, text
     val activeClient = client ?: return
     val trimmed = text.trim()
     val key = BotLaneKey(botId, workerId)
-    val chips = _state.value.botWorkerAttachments[key].orEmpty()
-    val uploads = chips.filter { it.attachmentData != null }
-    if (trimmed.isEmpty() && uploads.isEmpty()) return
-    if (uploads.isNotEmpty() && !_state.value.supportsBotAttachments) {
-        showToast(l10n.t("bots.attachmentsUnsupported"), "")
-        return
-    }
-    val laneKey = botWorkerAttachmentKey(botId, workerId)
+    val plan = prepareBotAttachmentSend(
+        _state.value.botWorkerAttachments[key].orEmpty(),
+        trimmed,
+        botWorkerAttachmentKey(botId, workerId)
+    ) ?: return
+    val chips = plan.chips
+    val uploads = plan.uploads
+    val laneKey = plan.laneKey
     _state.update { cur ->
         cur.copy(
             botWorkerDrafts = cur.botWorkerDrafts - key,
@@ -588,11 +616,9 @@ suspend fun CoveStore.sendBotWorkerMessage(botId: String, workerId: String, text
             if (!workerExists) {
                 cur
             } else {
-                val existingChips = cur.botWorkerAttachments[key].orEmpty()
-                val restoredChips = restoreBotAttachmentChips(existingChips, chips)
                 cur.copy(
                     botWorkerDrafts = cur.botWorkerDrafts + (key to mergeBotDraft(text, cur.botWorkerDrafts[key].orEmpty())),
-                    botWorkerAttachments = if (restoredChips.isEmpty()) cur.botWorkerAttachments else cur.botWorkerAttachments + (key to restoredChips)
+                    botWorkerAttachments = cur.botWorkerAttachments.withBotChipsRestored(key, chips)
                 )
             }
         }
@@ -940,14 +966,14 @@ suspend fun CoveStore.deleteBotGroup(id: String) {
 suspend fun CoveStore.sendBotGroupMessage(groupId: String, text: String) {
     val activeClient = client ?: return
     val trimmed = text.trim()
-    val chips = _state.value.botGroupAttachments[groupId].orEmpty()
-    val uploads = chips.filter { it.attachmentData != null }
-    if (trimmed.isEmpty() && uploads.isEmpty()) return
-    if (uploads.isNotEmpty() && !_state.value.supportsBotAttachments) {
-        showToast(l10n.t("bots.attachmentsUnsupported"), "")
-        return
-    }
-    val laneKey = botGroupAttachmentKey(groupId)
+    val plan = prepareBotAttachmentSend(
+        _state.value.botGroupAttachments[groupId].orEmpty(),
+        trimmed,
+        botGroupAttachmentKey(groupId)
+    ) ?: return
+    val chips = plan.chips
+    val uploads = plan.uploads
+    val laneKey = plan.laneKey
     val optimisticId = UUID.randomUUID().toString()
     val addOptimistic = trimmed.isNotEmpty()
     _state.update { cur ->
@@ -979,15 +1005,13 @@ suspend fun CoveStore.sendBotGroupMessage(groupId: String, text: String) {
             } else {
                 cur.botGroupDrafts + (groupId to mergeBotDraft(text, cur.botGroupDrafts[groupId].orEmpty()))
             }
-            val existingChips = cur.botGroupAttachments[groupId].orEmpty()
-            val restoredChips = restoreBotAttachmentChips(existingChips, chips)
-            val nextAttachments = when {
-                !groupExists || restoredChips.isEmpty() -> cur.botGroupAttachments
-                else -> cur.botGroupAttachments + (groupId to restoredChips)
-            }
             cur.copy(
                 botGroupDrafts = nextDrafts,
-                botGroupAttachments = nextAttachments,
+                botGroupAttachments = if (!groupExists) {
+                    cur.botGroupAttachments
+                } else {
+                    cur.botGroupAttachments.withBotChipsRestored(groupId, chips)
+                },
                 botGroups = cur.botGroups.map { g ->
                     if (g.id != groupId || !addOptimistic) g else g.copy(
                         messages = g.messages.filterNot { it.id == optimisticId }

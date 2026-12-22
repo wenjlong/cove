@@ -271,11 +271,17 @@ data class CoveUiState(
         }
     }
 
+    /** Host wire keys are `botId:connectorId` (new) and `botId:kind` (legacy). */
+    private fun connectorStatusKeys(botId: String, kind: String, id: String): List<String> {
+        val trimmedId = id.trim()
+        return if (trimmedId.isNotEmpty()) listOf("$botId:$trimmedId", "$botId:$kind") else listOf("$botId:$kind")
+    }
+
     fun connectorStatusMessage(botId: String, kind: String, id: String = ""): String? {
-        if (id.isNotBlank()) {
-            botConnectorStatus["$botId:$kind:$id"]?.trim()?.ifEmpty { null }?.let { return it }
+        for (key in connectorStatusKeys(botId, kind, id)) {
+            botConnectorStatus[key]?.trim()?.ifEmpty { null }?.let { return it }
         }
-        return botConnectorStatus["$botId:$kind"]?.trim()?.ifEmpty { null }
+        return null
     }
 
     fun isBotRunning(bot: BotModel): Boolean {

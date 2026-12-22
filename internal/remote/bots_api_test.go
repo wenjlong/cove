@@ -1613,10 +1613,18 @@ func TestRemoteBotsConnectorStatusKeyedByKey(t *testing.T) {
 	if _, err := mgr.ConfigureConnector(botSingle.ID, bots.ConnectorConfig{ID: "tg-main", Kind: bots.ConnectorTelegram, Enabled: true}, ""); err != nil {
 		t.Fatal(err)
 	}
+	botSingleMCP, err := mgr.CreateBot(bots.CreateBotInput{Name: "SingleMCP", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(botSingleMCP.ID, bots.ConnectorConfig{ID: "mcp-a", Kind: bots.ConnectorMCP, Enabled: true, Target: "https://single.example.test/mcp"}, "sec-single"); err != nil {
+		t.Fatal(err)
+	}
 	mgr.Connectors().ApplyResidentStatus(map[string]string{
-		botMulti.ID + ":mcp-a":    "connected",
-		botMulti.ID + ":mcp-b":    "retrying",
-		botSingle.ID + ":tg-main": "connected",
+		botMulti.ID + ":mcp-a":     "connected",
+		botMulti.ID + ":mcp-b":     "retrying",
+		botSingle.ID + ":tg-main":  "connected",
+		botSingleMCP.ID + ":mcp-a": "connected",
 	})
 
 	auth, err := NewAuthStore("")
@@ -1651,5 +1659,11 @@ func TestRemoteBotsConnectorStatusKeyedByKey(t *testing.T) {
 	}
 	if got := snap.ConnectorStatus[botSingle.ID+":telegram"]; got != "connected" {
 		t.Errorf("legacy ConnectorStatus[%s:telegram] = %q, want connected", botSingle.ID, got)
+	}
+	if got := snap.ConnectorStatus[botSingleMCP.ID+":mcp-a"]; got != "connected" {
+		t.Errorf("ConnectorStatus[%s:mcp-a] = %q, want connected", botSingleMCP.ID, got)
+	}
+	if got := snap.ConnectorStatus[botSingleMCP.ID+":mcp"]; got != "connected" {
+		t.Errorf("legacy ConnectorStatus[%s:mcp] for single MCP instance = %q, want connected", botSingleMCP.ID, got)
 	}
 }

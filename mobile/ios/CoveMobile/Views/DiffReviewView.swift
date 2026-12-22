@@ -230,12 +230,20 @@ public struct DiffReviewView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            if thread.workspace != "quick" {
+            if store.supportsPRGitActions, thread.workspace != "quick" {
                 stickyGitActionBar
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(pal.background)
+        .onChange(of: store.supportsPRGitActions) { _, allowed in
+            if !allowed {
+                showCommitSheet = false
+                showCreatePRSheet = false
+                showPRSheet = false
+                pendingCreatePR = false
+            }
+        }
         .sheet(isPresented: $showCommitSheet) {
             GitCommitSheet(store: store, thread: thread)
                 .presentationDetents([.medium, .large])
@@ -275,31 +283,29 @@ public struct DiffReviewView: View {
 
     private var stickyGitActionBar: some View {
         HStack(spacing: 8) {
-            if store.host?.supportsPR != false {
-                Button {
-                    showPRSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.triangle.pull")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(thread.prNumber.map { l10n.tf("status.pr", ["number": $0]) } ?? l10n.t("pr.shortLabel"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(pal.text)
-                    .padding(.horizontal, 12)
-                    .frame(height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(pal.surface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(pal.border, lineWidth: 1)
-                            )
-                    )
+            Button {
+                showPRSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.pull")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(thread.prNumber.map { l10n.tf("status.pr", ["number": $0]) } ?? l10n.t("pr.shortLabel"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
                 }
-                .buttonStyle(CovePressButtonStyle(pressedScale: 0.96, haptic: true))
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(pal.border, lineWidth: 1)
+                        )
+                )
             }
+            .buttonStyle(CovePressButtonStyle(pressedScale: 0.96, haptic: true))
 
             CoveSecondaryButton(l10n.t("git.commitShort")) {
                 showCommitSheet = true
@@ -307,7 +313,7 @@ public struct DiffReviewView: View {
             .disabled(thread.diffs.isEmpty)
             .opacity(thread.diffs.isEmpty ? 0.45 : 1.0)
 
-            if thread.prNumber == nil, store.host?.supportsPR != false {
+            if thread.prNumber == nil {
                 CovePrimaryButton(l10n.t("git.createPR"), systemImage: "arrow.triangle.pull") {
                     showCreatePRSheet = true
                 }

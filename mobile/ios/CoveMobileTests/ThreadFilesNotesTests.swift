@@ -316,10 +316,15 @@ struct ThreadFilesNotesTests {
         defer { session.invalidateAndCancel() }
         let client = try makeThreadToolsClient(session: session)
 
-        var requests: [(method: String, path: String, body: [String: Any]?)] = []
+        var requests: [(method: String, path: String, body: [String: Any]?, soft: String?)] = []
         MockThreadToolsURLProtocol.handler = { request in
             let url = request.url
-            requests.append((request.httpMethod ?? "", url?.path ?? "", readThreadToolsRequestBody(request)))
+            requests.append((
+                request.httpMethod ?? "",
+                url?.path ?? "",
+                readThreadToolsRequestBody(request),
+                request.value(forHTTPHeaderField: "X-Cove-Control-Mode")
+            ))
             switch (request.httpMethod ?? "", url?.path ?? "") {
             case ("POST", "/api/v1/threads/t1/review-notes"):
                 return (200, Data(#"{"notes":[{"id":"rn-1","anchor":{"path":"Sources/main.swift","old":false,"start":2,"end":3,"offset":10,"context":["let a = 1"],"digest":"abc"},"text":"Please add a test","resolved":true}]}"#.utf8))
@@ -366,8 +371,10 @@ struct ThreadFilesNotesTests {
 
         let remaining = try await client.deleteReviewNote(threadID: "t1", noteID: "rn-1")
         #expect(remaining.isEmpty)
+        #expect(requests[0].soft == "soft")
         #expect(requests[1].method == "DELETE")
         #expect(requests[1].path == "/api/v1/threads/t1/review-notes/rn-1")
+        #expect(requests[1].soft == "soft")
 
         let thread = try await client.fetchThread(id: "t1")
         #expect(thread.reviewNotes.count == 1)

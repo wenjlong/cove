@@ -1014,6 +1014,11 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var availableCommands: [SlashCommand]? = nil
     public var reviewNotes: [ReviewNote] = []
 
+    /// Mirrors Android's `effectiveServiceTier`: explicit selection wins over host-reported current tier.
+    public var effectiveServiceTier: String {
+        serviceTier.isEmpty ? currentTier : serviceTier
+    }
+
     var hasPendingQuestion: Bool {
         messages.last.map { $0.isStreaming && $0.questions?.contains { $0.async != true } == true } ?? false
     }

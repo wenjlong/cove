@@ -105,13 +105,23 @@ public extension CoveBackendClient {
     func updateThreadServiceTier(threadID: String, serviceTier: String) async throws -> AgentThread {
         throw CoveRemoteError.httpError(501, "Service tier switching unsupported")
     }
-    func fetchThreadPR(threadID: String) async throws -> PRDetails { PRDetails() }
-    func refreshThreadPR(threadID: String) async throws -> PRDetails { PRDetails() }
-    func fetchPRRunLogs(threadID: String, runID: String) async throws -> String { "" }
-    func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult { PRRunRerunResult() }
-    func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult { GitCommitResult() }
+    func fetchThreadPR(threadID: String) async throws -> PRDetails {
+        throw CoveRemoteError.httpError(501, "Pull request status unsupported")
+    }
+    func refreshThreadPR(threadID: String) async throws -> PRDetails {
+        throw CoveRemoteError.httpError(501, "Pull request refresh unsupported")
+    }
+    func fetchPRRunLogs(threadID: String, runID: String) async throws -> String {
+        throw CoveRemoteError.httpError(501, "Pull request run logs unsupported")
+    }
+    func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult {
+        throw CoveRemoteError.httpError(501, "Pull request rerun unsupported")
+    }
+    func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult {
+        throw CoveRemoteError.httpError(501, "Git commit unsupported")
+    }
     func createThreadPR(threadID: String, title: String, body: String) async throws -> CreatePRResult {
-        CreatePRResult(number: "")
+        throw CoveRemoteError.httpError(501, "Pull request creation unsupported")
     }
     func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
     func revokeDevice(id: String) async throws {}

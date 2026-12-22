@@ -40,7 +40,8 @@ extension LiveCoveServeClient {
         let data = try await send(
             method: "POST",
             path: "api/v1/threads/\(Self.encodePathSegment(threadID))/review-notes",
-            body: note.wireDictionary
+            body: note.wireDictionary,
+            headers: Self.softControlHeaders
         )
         let dto = try Self.makeDecoder().decode(ReviewNotesEnvelopeDTO.self, from: data)
         return dto.notes ?? []
@@ -50,7 +51,8 @@ extension LiveCoveServeClient {
         let data = try await send(
             method: "DELETE",
             path: "api/v1/threads/\(Self.encodePathSegment(threadID))/review-notes/\(Self.encodePathSegment(noteID))",
-            body: nil
+            body: nil,
+            headers: Self.softControlHeaders
         )
         let dto = try Self.makeDecoder().decode(ReviewNotesEnvelopeDTO.self, from: data)
         return dto.notes ?? []

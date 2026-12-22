@@ -161,6 +161,15 @@ data class PairedHostCredentials(
     val hostName: String
 )
 
+data class SavedHost(
+    val id: String,
+    val credentials: PairedHostCredentials
+) {
+    val hostName: String get() = credentials.hostName
+    val baseURL: String get() = credentials.baseURL
+    val deviceID: String get() = credentials.deviceID
+}
+
 data class HostProfile(
     val id: String,
     val name: String,
@@ -179,6 +188,9 @@ data class HostProfile(
     val supportsPR: Boolean
         get() = hasCapability("pr") || capabilities.none { it == "files" || it == "review_notes" || it == "service_tier" }
     val advertisesBots: Boolean get() = hasCapability("bots")
+    val supportsBotAttachments: Boolean get() = hasCapability("bot_attachments")
+    val supportsFiles: Boolean get() = capabilities.isEmpty() || hasCapability("files")
+    val supportsReviewNotes: Boolean get() = capabilities.isEmpty() || hasCapability("review_notes")
 }
 
 data class HostRepo(
@@ -554,6 +566,52 @@ data class GitPRResult(
     val url: String
 )
 
+data class HostFileEntry(
+    val name: String,
+    val path: String,
+    val isDir: Boolean,
+    val size: Long = 0L
+) {
+    val isFile: Boolean get() = !isDir
+
+    fun formattedSize(): String? {
+        if (isDir || size <= 0L) return null
+        return when {
+            size < 1024L -> "$size B"
+            size < 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f KB", size / 1024.0)
+            else -> String.format(java.util.Locale.US, "%.1f MB", size / (1024.0 * 1024.0))
+        }
+    }
+}
+
+data class HostFileContent(
+    val path: String,
+    val content: String = "",
+    val size: Long = 0L,
+    val binary: Boolean = false,
+    val truncated: Boolean = false,
+    val readOnly: Boolean = false
+) {
+    val isEditable: Boolean get() = !binary && !truncated && !readOnly
+}
+
+data class ReviewNoteAnchor(
+    val path: String,
+    val old: Boolean = false,
+    val start: Int = 0,
+    val end: Int = 0,
+    val offset: Int = 0,
+    val context: List<String> = emptyList(),
+    val digest: String = ""
+)
+
+data class ReviewNote(
+    val id: String = "",
+    val anchor: ReviewNoteAnchor = ReviewNoteAnchor(path = ""),
+    val text: String = "",
+    val resolved: Boolean = false
+)
+
 data class AgentThread(
     val id: String,
     val title: String,
@@ -580,6 +638,7 @@ data class AgentThread(
     val prUrl: String? = null,
     val messages: List<ChatTurn> = emptyList(),
     val diffs: List<DiffFile> = emptyList(),
+    val reviewNotes: List<ReviewNote> = emptyList(),
     val queuedMessages: List<ChatTurn>? = null,
     val canManageQueue: Boolean = false,
     val unread: Boolean = false

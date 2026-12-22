@@ -55,6 +55,8 @@ fun BotGroupDetailScreen(
     val listState = rememberLazyListState()
 
     val draftText = state.botGroupDraft(groupId)
+    val groupChips = state.botGroupAttachments[groupId].orEmpty()
+    val sendingAttachments = "group:$groupId" in state.sendingBotAttachmentKeys
     var showMentionPicker by remember(groupId) { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -171,7 +173,7 @@ fun BotGroupDetailScreen(
             items(group.messages, key = { it.id }) { msg ->
                 if (msg.kind == "user") {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .widthIn(max = 310.dp)
                                 .clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
@@ -180,13 +182,21 @@ fun BotGroupDetailScreen(
                                 .combinedClickable(
                                     onClick = {},
                                     onLongClick = {
-                                        clipboard.setText(AnnotatedString(msg.text))
-                                        store.showToast(l10n.t("bots.copied"), "")
+                                        if (msg.text.isNotEmpty()) {
+                                            clipboard.setText(AnnotatedString(msg.text))
+                                            store.showToast(l10n.t("bots.copied"), "")
+                                        }
                                     }
                                 )
-                                .padding(horizontal = 13.dp, vertical = 10.dp)
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(msg.text, fontSize = 14.sp, color = pal.text)
+                            if (msg.text.isNotEmpty()) {
+                                Text(msg.text, fontSize = 14.sp, color = pal.text)
+                            }
+                            if (msg.attachmentMeta.isNotEmpty()) {
+                                BotMessageAttachmentList(store = store, message = msg)
+                            }
                         }
                     }
                 } else {
@@ -240,6 +250,9 @@ fun BotGroupDetailScreen(
                             }
                         } else {
                             CoveMarkdownView(markdown = msg.text)
+                        }
+                        if (msg.attachmentMeta.isNotEmpty()) {
+                            BotMessageAttachmentList(store = store, message = msg)
                         }
                     }
                 }
@@ -318,6 +331,11 @@ fun BotGroupDetailScreen(
                     )
                 }
 
+                BotAttachmentChipStrip(
+                    chips = groupChips,
+                    onRemove = { chipId -> store.removeBotGroupAttachment(groupId, chipId) }
+                )
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -330,8 +348,18 @@ fun BotGroupDetailScreen(
                     ) {
                         Text("@ ${l10n.t("bots.mentionBtn")}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
                     }
+                    if (state.supportsBotAttachments) {
+                        BotAttachmentPickerButton(
+                            store = store,
+                            enabled = !sendingAttachments,
+                            onPicked = { name, data, isImage ->
+                                store.addBotGroupAttachment(group.id, name, data, isImage)
+                            }
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
-                    val canSend = draftText.isNotBlank()
+                    val hasUploads = groupChips.any { it.attachmentData != null }
+                    val canSend = (draftText.isNotBlank() || hasUploads) && !sendingAttachments
                     Box(
                         modifier = Modifier
                             .size(30.dp)
@@ -345,7 +373,11 @@ fun BotGroupDetailScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        if (sendingAttachments) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = pal.primaryText)
+                        } else {
+                            Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }

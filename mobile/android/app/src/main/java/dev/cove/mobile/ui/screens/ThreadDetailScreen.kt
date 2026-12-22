@@ -66,7 +66,9 @@ import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.*
 import dev.cove.mobile.ui.sheets.GitCreatePRSheet
+import dev.cove.mobile.ui.sheets.ThreadFilesSheet
 import dev.cove.mobile.ui.sheets.ThreadPRSheet
+import dev.cove.mobile.ui.sheets.ThreadReviewNotesSheet
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 import kotlinx.coroutines.CancellationException
@@ -92,7 +94,12 @@ fun ThreadDetailScreen(
     val expandedActivities = remember(threadId) { mutableStateMapOf<Pair<String, String>, Boolean>() }
     var showPRSheet by remember(threadId) { mutableStateOf(false) }
     var showCreatePRSheet by remember(threadId) { mutableStateOf(false) }
+    var showFilesSheet by remember(threadId) { mutableStateOf(false) }
+    var showNotesSheet by remember(threadId) { mutableStateOf(false) }
     val supportsPR = state.isLiveMode && (state.host?.supportsPR != false)
+    val supportsFiles = state.isLiveMode && (state.host?.supportsFiles != false)
+    val supportsReviewNotes = state.isLiveMode && (state.host?.supportsReviewNotes != false)
+    val supportsTerminals = state.isLiveMode && state.host?.supportsTerminals == true
 
     BackHandler { store.closeThread() }
 
@@ -165,6 +172,46 @@ fun ThreadDetailScreen(
                             color = pal.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (supportsTerminals) {
+                    IconButton(
+                        onClick = { store.openTerminals(thread.id) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Terminal,
+                            contentDescription = l10n.t("terminal.title"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (supportsFiles) {
+                    IconButton(
+                        onClick = { showFilesSheet = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.FolderOpen,
+                            contentDescription = l10n.t("files.title"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (supportsReviewNotes) {
+                    IconButton(
+                        onClick = { showNotesSheet = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Comment,
+                            contentDescription = l10n.t("notes.title"),
+                            tint = pal.textSecondary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -243,6 +290,27 @@ fun ThreadDetailScreen(
                 DiffReviewView(store = store, state = state, thread = thread)
             }
         }
+    }
+
+    if (showFilesSheet) {
+        ThreadFilesSheet(
+            store = store,
+            state = state,
+            thread = thread,
+            onDismiss = {
+                showFilesSheet = false
+                store.closeThreadFileEditor(thread.id)
+            }
+        )
+    }
+    if (showNotesSheet) {
+        ThreadReviewNotesSheet(
+            store = store,
+            state = state,
+            thread = thread,
+            initialPath = state.selectedDiffFile(thread)?.path.orEmpty(),
+            onDismiss = { showNotesSheet = false }
+        )
     }
 }
 
@@ -1356,11 +1424,11 @@ private fun AgentQuestionCard(
     }
 }
 
-private data class PickedAttachment(val name: String, val bytes: ByteArray, val isImage: Boolean)
+internal data class PickedAttachment(val name: String, val bytes: ByteArray, val isImage: Boolean)
 
-private class AttachmentTooLarge : IOException()
+internal class AttachmentTooLarge : IOException()
 
-private fun readAttachment(resolver: ContentResolver, uri: Uri, photo: Boolean): PickedAttachment {
+internal fun readAttachment(resolver: ContentResolver, uri: Uri, photo: Boolean): PickedAttachment {
     val mime = resolver.getType(uri)
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null

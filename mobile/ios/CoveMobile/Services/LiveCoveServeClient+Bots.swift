@@ -1,10 +1,11 @@
+import CryptoKit
 import Foundation
 
 extension LiveCoveServeClient {
     // MARK: - Bots REST API (`/api/v1/bots/*`)
 
     private func botEndpoint(_ botID: String, suffix: String = "") -> String {
-        let escaped = botID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botID
+        let escaped = Self.encodePathSegment(botID)
         return "api/v1/bots/\(escaped)\(suffix)"
     }
 
@@ -354,6 +355,146 @@ extension LiveCoveServeClient {
         let escaped = groupID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupID
         _ = try await send(method: "POST", path: "api/v1/bots/groups/\(escaped)/messages", body: ["text": text])
     }
+
+    // MARK: - Bot Attachments (`internal/remote/bots_attachments.go`)
+
+    private func encodeSegment(_ raw: String) -> String {
+        Self.encodePathSegment(raw)
+    }
+
+    public func sendBotChatMessageAttachments(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        guard !attachments.isEmpty else {
+            try await sendBotChatMessage(botID: botID, chatID: chatID, text: text)
+            return
+        }
+        let path = botEndpoint(botID, suffix: "/chats/\(encodeSegment(chatID))/messages/attachments")
+        _ = try await sendMultipartAttachments(
+            path: path,
+            metadata: ["text": text],
+            uploads: attachments.map { ($0.name, $0.data) }
+        )
+    }
+
+    public func sendBotWorkerMessageAttachments(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        guard !attachments.isEmpty else {
+            try await sendBotWorkerMessage(botID: botID, workerID: workerID, text: text)
+            return
+        }
+        let path = botEndpoint(botID, suffix: "/workers/\(encodeSegment(workerID))/messages/attachments")
+        _ = try await sendMultipartAttachments(
+            path: path,
+            metadata: ["text": text],
+            uploads: attachments.map { ($0.name, $0.data) }
+        )
+    }
+
+    public func sendBotGroupMessageAttachments(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        guard !attachments.isEmpty else {
+            try await sendBotGroupMessage(groupID: groupID, text: text)
+            return
+        }
+        let path = "api/v1/bots/groups/\(encodeSegment(groupID))/messages/attachments"
+        _ = try await sendMultipartAttachments(
+            path: path,
+            metadata: ["text": text],
+            uploads: attachments.map { ($0.name, $0.data) }
+        )
+    }
+
+    /// Resolves a host-relative attachment `url` (e.g. `/api/v1/bots/...`) against the paired base URL.
+    func resolveHostResourceURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let absolute = URL(string: trimmed), let scheme = absolute.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return absolute
+        }
+        let relative = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        return URL(string: relative, relativeTo: baseURL)?.absoluteURL
+    }
+
+    /// Fetches an authenticated host attachment (image preview or deliverable bytes) with a byte cap.
+    func fetchBotAttachmentData(urlString: String, maxBytes: Int = 10 * 1024 * 1024) async throws -> Data {
+        guard let url = resolveHostResourceURL(urlString) else {
+            throw CoveRemoteError.invalidURL
+        }
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await session.data(for: req)
+        try Self.validateHTTP(resp, data: data)
+        guard data.count <= maxBytes else { throw URLError(.dataLengthExceedsMaximum) }
+        return data
+    }
+
+    /// Streams a Bot attachment/deliverable into the host-scoped cache preserving its filename.
+    func downloadBotAttachment(
+        urlString: String,
+        name: String,
+        size: Int64 = 0,
+        cacheKey: String,
+        cacheBaseDirectory: URL? = nil
+    ) async throws -> URL {
+        let maxBytes: Int64 = 50 * 1024 * 1024
+        guard let url = resolveHostResourceURL(urlString) else {
+            throw CoveRemoteError.invalidURL
+        }
+        let safeSegment: (String) -> String = { raw in
+            let cleaned = raw.unicodeScalars.map { scalar -> Character in
+                let c = Character(scalar)
+                if CharacterSet.controlCharacters.contains(scalar) || c == "/" || c == "\\" || c == ":" {
+                    return "_"
+                }
+                return c
+            }
+            let str = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+            return str.isEmpty || str == "." || str == ".." ? "file" : str
+        }
+        let rootDir = cacheBaseDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let hostDigest = SHA256.hash(data: Data(credentials.baseURL.utf8))
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let keyDigest = SHA256.hash(data: Data(cacheKey.utf8))
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let slotDir = rootDir
+            .appendingPathComponent("CoveDownloadedFiles", isDirectory: true)
+            .appendingPathComponent(hostDigest, isDirectory: true)
+            .appendingPathComponent("bot-\(keyDigest)", isDirectory: true)
+        let targetURL = slotDir.appendingPathComponent(safeSegment(name), isDirectory: false)
+
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
+           let existingSize = attrs[.size] as? Int64,
+           existingSize > 0,
+           size <= 0 || existingSize == size {
+            return targetURL
+        }
+
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        let (tempURL, response) = try await session.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let errData = (try? Data(contentsOf: tempURL, options: .mappedIfSafe))?.prefix(4096) ?? Data()
+            try Self.validateHTTP(http, data: Data(errData))
+            throw URLError(.badServerResponse)
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let downloadedSize = (attrs[.size] as? Int64) ?? 0
+        guard downloadedSize > 0, downloadedSize <= maxBytes else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        try FileManager.default.createDirectory(at: slotDir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            try FileManager.default.removeItem(at: targetURL)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: targetURL)
+        return targetURL
+    }
 }
 
 // MARK: - Wire DTOs (`internal/remote/bots_wire.go`)
@@ -600,6 +741,7 @@ private struct WireBotMessageDTO: Decodable {
     let worker_ref: String?
     let item_ref: String?
     let created_at: String?
+    let attachment_meta: [BotAttachment]?
 
     func toDomain() -> BotMessage {
         BotMessage(
@@ -624,7 +766,8 @@ private struct WireBotMessageDTO: Decodable {
             createBotOffer: create_bot_offer?.toDomain(),
             workerRef: worker_ref ?? "",
             itemRef: item_ref ?? "",
-            timeText: RelativeTimeFormatter.format(isoString: created_at)
+            timeText: RelativeTimeFormatter.format(isoString: created_at),
+            attachments: attachment_meta ?? []
         )
     }
 }

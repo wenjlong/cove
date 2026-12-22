@@ -306,6 +306,7 @@ extension CoveStore {
                 bots.removeAll { $0.id == id }
                 botChatDrafts = botChatDrafts.filter { $0.key.botID != id }
                 botWorkerDrafts = botWorkerDrafts.filter { $0.key.botID != id }
+                removeBotAttachmentState(forBotID: id)
                 if case .bot(let activeID, _, _) = activeBotRoute, activeID == id {
                     activeBotRoute = nil
                 }
@@ -420,10 +421,22 @@ extension CoveStore {
         }
     }
 
-    public func sendBotChatMessage(botID: String, chatID: String, text: String) async {
+    public func sendBotChatMessage(botID: String, chatID: String, text: String, chips: [ComposerChip] = []) async {
         guard let activeClient = client else { return }
+        let lane = BotAttachmentLane.chat(botID: botID, chatID: chatID)
+        let uploads = Self.attachmentUploads(from: chips)
+        guard supportsBotAttachments || uploads.isEmpty else {
+            showToast(title: l10n.t("bots.attach"), subtitle: l10n.t("bots.attachmentsUnsupported"))
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !uploads.isEmpty else { return }
+        let hasAttachments = !uploads.isEmpty
+        let optimisticText = trimmed.isEmpty
+            ? chips.map { "[\($0.label)]" }.joined(separator: " ")
+            : trimmed
+        if hasAttachments { botSendingAttachmentLanes.insert(lane) }
+        defer { if hasAttachments { botSendingAttachmentLanes.remove(lane) } }
 
         // Optimistic user turn so mobile chat feels instantaneous.
         let optimisticID = UUID().uuidString
@@ -431,12 +444,16 @@ extension CoveStore {
         if let bIdx = bots.firstIndex(where: { $0.id == botID }),
            let cIdx = bots[bIdx].chats.firstIndex(where: { $0.id == chatID }) {
             bots[bIdx].chats[cIdx].messages.append(
-                BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
+                BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: optimisticText, timeText: l10n.t("common.justNow"))
             )
             appendedOptimistic = true
         }
         do {
-            try await activeClient.sendBotChatMessage(botID: botID, chatID: chatID, text: trimmed)
+            if hasAttachments {
+                try await activeClient.sendBotChatMessageAttachments(botID: botID, chatID: chatID, text: trimmed, attachments: uploads)
+            } else {
+                try await activeClient.sendBotChatMessage(botID: botID, chatID: chatID, text: trimmed)
+            }
             await refreshBotsSnapshot(silent: true)
         } catch {
             if appendedOptimistic,
@@ -445,8 +462,11 @@ extension CoveStore {
                 bots[bIdx].chats[cIdx].messages.removeAll { $0.id == optimisticID }
             }
             if bot(id: botID)?.chats.contains(where: { $0.id == chatID }) == true {
-                let existing = botChatDraft(botID: botID, chatID: chatID)
-                setBotChatDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), botID: botID, chatID: chatID)
+                if !trimmed.isEmpty {
+                    let existing = botChatDraft(botID: botID, chatID: chatID)
+                    setBotChatDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), botID: botID, chatID: chatID)
+                }
+                restoreBotChips(chips, to: lane)
             }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)
@@ -483,6 +503,7 @@ extension CoveStore {
                 bots[bIdx].chats.removeAll { $0.id == chatID }
             }
             botChatDrafts.removeValue(forKey: BotLaneKey(botID: botID, laneID: chatID))
+            removeBotAttachmentState(botID: botID, chatID: chatID)
             showToast(title: l10n.t("bots.toastChatDeleted"), subtitle: bot(id: botID)?.name ?? "")
             await refreshBotsSnapshot(silent: true)
         } catch {
@@ -520,19 +541,55 @@ extension CoveStore {
         }
     }
 
-    public func sendBotWorkerMessage(botID: String, workerID: String, text: String) async {
+    public func sendBotWorkerMessage(botID: String, workerID: String, text: String, chips: [ComposerChip] = []) async {
         guard let activeClient = client else { return }
+        let lane = BotAttachmentLane.worker(botID: botID, workerID: workerID)
+        let uploads = Self.attachmentUploads(from: chips)
+        guard supportsBotAttachments || uploads.isEmpty else {
+            showToast(title: l10n.t("bots.attach"), subtitle: l10n.t("bots.attachmentsUnsupported"))
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !uploads.isEmpty else { return }
+        let hasAttachments = !uploads.isEmpty
+        let optimisticText = trimmed.isEmpty
+            ? chips.map { "[\($0.label)]" }.joined(separator: " ")
+            : trimmed
+        let optimisticID = UUID().uuidString
+        var appendedOptimistic = false
+        if hasAttachments {
+            botSendingAttachmentLanes.insert(lane)
+            if let bIdx = bots.firstIndex(where: { $0.id == botID }),
+               let wIdx = bots[bIdx].workers.firstIndex(where: { $0.id == workerID }) {
+                bots[bIdx].workers[wIdx].messages.append(
+                    BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: optimisticText, timeText: l10n.t("common.justNow"))
+                )
+                appendedOptimistic = true
+            }
+        }
+        defer { if hasAttachments { botSendingAttachmentLanes.remove(lane) } }
         do {
-            try await activeClient.sendBotWorkerMessage(botID: botID, workerID: workerID, text: trimmed)
+            if hasAttachments {
+                try await activeClient.sendBotWorkerMessageAttachments(botID: botID, workerID: workerID, text: trimmed, attachments: uploads)
+            } else {
+                try await activeClient.sendBotWorkerMessage(botID: botID, workerID: workerID, text: trimmed)
+            }
             await refreshBotsSnapshot(silent: true)
         } catch {
+            if appendedOptimistic,
+               let bIdx = bots.firstIndex(where: { $0.id == botID }),
+               let wIdx = bots[bIdx].workers.firstIndex(where: { $0.id == workerID }) {
+                bots[bIdx].workers[wIdx].messages.removeAll { $0.id == optimisticID }
+            }
             if bot(id: botID)?.workers.contains(where: { $0.id == workerID }) == true {
-                let existing = botWorkerDraft(botID: botID, workerID: workerID)
-                setBotWorkerDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), botID: botID, workerID: workerID)
+                if !trimmed.isEmpty {
+                    let existing = botWorkerDraft(botID: botID, workerID: workerID)
+                    setBotWorkerDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), botID: botID, workerID: workerID)
+                }
+                restoreBotChips(chips, to: lane)
             }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            await refreshBotsSnapshot(silent: true)
         }
     }
 
@@ -881,6 +938,7 @@ extension CoveStore {
             withAnimation(CoveMotion.disclosure) {
                 botGroups.removeAll { $0.id == id }
                 botGroupDrafts.removeValue(forKey: id)
+                removeBotAttachmentState(groupID: id)
                 if case .group(let activeID) = activeBotRoute, activeID == id {
                     activeBotRoute = nil
                 }
@@ -892,20 +950,36 @@ extension CoveStore {
         }
     }
 
-    public func sendBotGroupMessage(groupID: String, text: String) async {
+    public func sendBotGroupMessage(groupID: String, text: String, chips: [ComposerChip] = []) async {
         guard let activeClient = client else { return }
+        let lane = BotAttachmentLane.group(groupID: groupID)
+        let uploads = Self.attachmentUploads(from: chips)
+        guard supportsBotAttachments || uploads.isEmpty else {
+            showToast(title: l10n.t("bots.attach"), subtitle: l10n.t("bots.attachmentsUnsupported"))
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !uploads.isEmpty else { return }
+        let hasAttachments = !uploads.isEmpty
+        let optimisticText = trimmed.isEmpty
+            ? chips.map { "[\($0.label)]" }.joined(separator: " ")
+            : trimmed
+        if hasAttachments { botSendingAttachmentLanes.insert(lane) }
+        defer { if hasAttachments { botSendingAttachmentLanes.remove(lane) } }
         let optimisticID = UUID().uuidString
         var appendedOptimistic = false
         if let idx = botGroups.firstIndex(where: { $0.id == groupID }) {
             botGroups[idx].messages.append(
-                BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
+                BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: optimisticText, timeText: l10n.t("common.justNow"))
             )
             appendedOptimistic = true
         }
         do {
-            try await activeClient.sendBotGroupMessage(groupID: groupID, text: trimmed)
+            if hasAttachments {
+                try await activeClient.sendBotGroupMessageAttachments(groupID: groupID, text: trimmed, attachments: uploads)
+            } else {
+                try await activeClient.sendBotGroupMessage(groupID: groupID, text: trimmed)
+            }
             await refreshBotsSnapshot(silent: true)
         } catch {
             if appendedOptimistic,
@@ -913,8 +987,11 @@ extension CoveStore {
                 botGroups[idx].messages.removeAll { $0.id == optimisticID }
             }
             if botGroup(id: groupID) != nil {
-                let existing = botGroupDraft(groupID: groupID)
-                setBotGroupDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), groupID: groupID)
+                if !trimmed.isEmpty {
+                    let existing = botGroupDraft(groupID: groupID)
+                    setBotGroupDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), groupID: groupID)
+                }
+                restoreBotChips(chips, to: lane)
             }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)

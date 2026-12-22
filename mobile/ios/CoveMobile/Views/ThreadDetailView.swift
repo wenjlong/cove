@@ -42,6 +42,9 @@ public struct ThreadDetailView: View {
     @State private var showPRSheet = false
     @State private var showCreatePRSheet = false
     @State private var pendingCreatePR = false
+    @State private var showFileBrowser = false
+    @State private var showReviewNotes = false
+    @State private var showTerminal = false
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, threadID: String) {
@@ -112,6 +115,21 @@ public struct ThreadDetailView: View {
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(24)
             }
+        }
+        .sheet(isPresented: $showFileBrowser) {
+            ThreadFileBrowserSheet(store: store, threadID: threadID)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $showReviewNotes) {
+            ReviewNotesSheet(store: store, threadID: threadID)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .fullScreenCover(isPresented: $showTerminal) {
+            RemoteTerminalSheet(store: store, threadID: threadID)
         }
         .alert(
             l10n.t("file.download"),
@@ -185,6 +203,35 @@ public struct ThreadDetailView: View {
                 }
 
                 Spacer(minLength: 6)
+
+                if store.isLiveMode, let hostProfile = store.host,
+                   hostProfile.supportsFiles || hostProfile.supportsReviewNotes || hostProfile.supportsTerminals {
+                    Menu {
+                        if hostProfile.supportsFiles {
+                            Button(l10n.t("files.browseTitle"), systemImage: "folder") {
+                                showFileBrowser = true
+                            }
+                        }
+                        if hostProfile.supportsReviewNotes {
+                            Button(l10n.t("notes.title"), systemImage: "note.text") {
+                                showReviewNotes = true
+                            }
+                        }
+                        if hostProfile.supportsTerminals {
+                            Button(l10n.t("terminal.title"), systemImage: "terminal") {
+                                showTerminal = true
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(pal.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(pal.surfaceMuted))
+                    }
+                    .buttonStyle(CovePressButtonStyle(pressedScale: 0.92))
+                    .accessibilityLabel(l10n.t("detail.moreActions"))
+                }
 
                 if store.host?.supportsPR != false, thread.workspace != "quick" {
                     if thread.prNumber != nil {
@@ -1565,7 +1612,7 @@ struct ChatImagePreview: View {
     }
 }
 
-private struct PickedAttachment: Transferable, Sendable {
+struct PickedAttachment: Transferable, Sendable {
     let name: String
     let data: Data
     let isImage: Bool

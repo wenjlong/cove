@@ -1012,6 +1012,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var currentTier: String = ""
     public var serviceTiers: [ServiceTierOption]? = nil
     public var availableCommands: [SlashCommand]? = nil
+    public var reviewNotes: [ReviewNote] = []
 
     var hasPendingQuestion: Bool {
         messages.last.map { $0.isStreaming && $0.questions?.contains { $0.async != true } == true } ?? false
@@ -1066,6 +1067,10 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public var supportsTerminals: Bool { hasCapability("terminals") }
     public var supportsFileRange: Bool { hasCapability("file_range") }
     public var advertisesBots: Bool { hasCapability("bots") }
+    public var supportsBotAttachments: Bool { hasCapability("bot_attachments") }
+    /// Older hosts predating capability negotiation omit `capabilities`; keep file/notes entry points available there.
+    public var supportsFiles: Bool { hasCapability("files") || capabilities.isEmpty }
+    public var supportsReviewNotes: Bool { hasCapability("review_notes") || capabilities.isEmpty }
     public var supportsPR: Bool {
         hasCapability("pr")
             || capabilities.isEmpty

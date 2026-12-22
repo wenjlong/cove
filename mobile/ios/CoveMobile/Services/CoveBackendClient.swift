@@ -82,6 +82,22 @@ public protocol CoveBackendClient: Sendable {
     func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup
     func deleteBotGroup(id: String) async throws
     func sendBotGroupMessage(groupID: String, text: String) async throws
+    func sendBotChatMessageAttachments(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws
+    func sendBotWorkerMessageAttachments(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws
+    func sendBotGroupMessageAttachments(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws
+
+    // Remote PTY terminals (`/api/v1/terminals`, gated on `terminals` capability + `terminal` scope)
+    func listTerminals(threadID: String?) async throws -> [RemoteTerminalInfo]
+    func createTerminal(threadID: String?, kind: String, cols: Int, rows: Int, reuse: Bool) async throws -> RemoteTerminalInfo
+    func deleteTerminal(id: String) async throws
+    func takeTerminalControl(id: String) async throws -> RemoteTerminalInfo
+
+    // Thread file browser/editor & review notes
+    func listThreadFiles(threadID: String, path: String) async throws -> [ThreadFileEntry]
+    func readThreadFile(threadID: String, path: String) async throws -> ThreadFileContent
+    func writeThreadFile(threadID: String, path: String, content: String) async throws
+    func upsertReviewNote(threadID: String, note: ReviewNote) async throws -> [ReviewNote]
+    func deleteReviewNote(threadID: String, noteID: String) async throws -> [ReviewNote]
 }
 
 public extension CoveBackendClient {
@@ -175,6 +191,67 @@ public extension CoveBackendClient {
     }
     func deleteBotGroup(id: String) async throws {}
     func sendBotGroupMessage(groupID: String, text: String) async throws {}
+
+    func sendBotChatMessageAttachments(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        if attachments.isEmpty {
+            try await sendBotChatMessage(botID: botID, chatID: chatID, text: text)
+            return
+        }
+        throw CoveRemoteError.httpError(501, "Bot attachments unsupported")
+    }
+    func sendBotWorkerMessageAttachments(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        if attachments.isEmpty {
+            try await sendBotWorkerMessage(botID: botID, workerID: workerID, text: text)
+            return
+        }
+        throw CoveRemoteError.httpError(501, "Bot attachments unsupported")
+    }
+    func sendBotGroupMessageAttachments(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        if attachments.isEmpty {
+            try await sendBotGroupMessage(groupID: groupID, text: text)
+            return
+        }
+        throw CoveRemoteError.httpError(501, "Bot attachments unsupported")
+    }
+
+    func sendBotChatMessage(botID: String, chatID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        try await sendBotChatMessageAttachments(botID: botID, chatID: chatID, text: text, attachments: attachments)
+    }
+    func sendBotWorkerMessage(botID: String, workerID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        try await sendBotWorkerMessageAttachments(botID: botID, workerID: workerID, text: text, attachments: attachments)
+    }
+    func sendBotGroupMessage(groupID: String, text: String, attachments: [BotAttachmentUpload]) async throws {
+        try await sendBotGroupMessageAttachments(groupID: groupID, text: text, attachments: attachments)
+    }
+
+    func listTerminals(threadID: String?) async throws -> [RemoteTerminalInfo] {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+    func createTerminal(threadID: String?, kind: String, cols: Int, rows: Int, reuse: Bool) async throws -> RemoteTerminalInfo {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+    func deleteTerminal(id: String) async throws {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+    func takeTerminalControl(id: String) async throws -> RemoteTerminalInfo {
+        throw CoveRemoteError.httpError(501, "Remote terminals unsupported")
+    }
+
+    func listThreadFiles(threadID: String, path: String) async throws -> [ThreadFileEntry] {
+        throw CoveRemoteError.httpError(501, "File browsing unsupported")
+    }
+    func readThreadFile(threadID: String, path: String) async throws -> ThreadFileContent {
+        throw CoveRemoteError.httpError(501, "File reading unsupported")
+    }
+    func writeThreadFile(threadID: String, path: String, content: String) async throws {
+        throw CoveRemoteError.httpError(501, "File writing unsupported")
+    }
+    func upsertReviewNote(threadID: String, note: ReviewNote) async throws -> [ReviewNote] {
+        throw CoveRemoteError.httpError(501, "Review notes unsupported")
+    }
+    func deleteReviewNote(threadID: String, noteID: String) async throws -> [ReviewNote] {
+        throw CoveRemoteError.httpError(501, "Review notes unsupported")
+    }
 }
 
 extension CoveBackendClient {

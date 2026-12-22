@@ -247,7 +247,7 @@ class BotAttachmentTests {
             assertEquals(listOf("report.pdf"), chatUser.fileAttachments.map { it.name })
             val pdf = chatUser.attachmentMeta[1]
             assertTrue(pdf.isPdf)
-            assertEquals("2.0 KB", pdf.formattedSize())
+            assertEquals("4.0 KB", pdf.formattedSize())
             val chatFile = pdf.asChatFile()
             assertEquals("report.pdf", chatFile.name)
             assertEquals(4096L, chatFile.size ?: -1L)

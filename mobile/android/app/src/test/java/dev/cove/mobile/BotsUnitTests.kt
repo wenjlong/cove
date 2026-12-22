@@ -521,6 +521,14 @@ class BotsUnitTests {
             override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
                 throw CoveRemoteException.Unauthorized()
             }
+            override suspend fun sendBotChatMessageWithAttachments(
+                botId: String,
+                chatId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
+                throw CoveRemoteException.Unauthorized()
+            }
         }
         val store = CoveStore(
             client = failingClient,
@@ -547,10 +555,33 @@ class BotsUnitTests {
             override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
                 throw CoveRemoteException.HttpError(500, "chat failed")
             }
+            override suspend fun sendBotChatMessageWithAttachments(
+                botId: String,
+                chatId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
+                throw CoveRemoteException.HttpError(500, "chat failed")
+            }
             override suspend fun sendBotGroupMessage(groupId: String, text: String) {
                 throw CoveRemoteException.HttpError(500, "group failed")
             }
+            override suspend fun sendBotGroupMessageWithAttachments(
+                groupId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
+                throw CoveRemoteException.HttpError(500, "group failed")
+            }
             override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {
+                throw CoveRemoteException.HttpError(500, "worker failed")
+            }
+            override suspend fun sendBotWorkerMessageWithAttachments(
+                botId: String,
+                workerId: String,
+                text: String,
+                attachments: List<ComposerChip>
+            ) {
                 throw CoveRemoteException.HttpError(500, "worker failed")
             }
         }

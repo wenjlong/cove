@@ -1012,7 +1012,9 @@ fun ConfigureBotConnectorSheet(
     var workspace by remember(existing?.id) { mutableStateOf(existing?.workspace.orEmpty()) }
     var secret by remember(existing?.id) { mutableStateOf("") }
     var settingsRows by remember(existing?.id) {
-        mutableStateOf(existing?.settings?.entries?.map { it.key to it.value } ?: emptyList())
+        mutableStateOf<List<Pair<String, String>>>(
+            existing?.settings?.entries?.map { it.key to it.value }.orEmpty()
+        )
     }
 
     ModalBottomSheet(

@@ -93,3 +93,132 @@ jobs:
         run: |
           go build -trimpath -o /dev/null .
           go build -trimpath -o /dev/null ./cmd/cove-serve
+
+  changes:
+    name: Detect Mobile Changes
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          android=false
+          ios=false
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            android=true
+            ios=true
+          else
+            CHANGED=""
+            if [ "${EVENT_NAME}" = "pull_request" ]; then
+              if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+                git fetch --no-tags origin "${PR_BASE_SHA}"
+              fi
+              CHANGED="$(git diff --name-only "${PR_BASE_SHA}...HEAD")"
+            elif [ -n "${PUSH_BEFORE_SHA}" ] && [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${PUSH_BEFORE_SHA}" "${HEAD_SHA}")"
+            else
+              android=true
+              ios=true
+            fi
+
+            while IFS= read -r file; do
+              case "${file}" in
+                mobile/android/*|scripts/package-android.sh|.github/workflows/ci.yml)
+                  android=true
+                  ;;
+              esac
+              case "${file}" in
+                mobile/ios/*|scripts/package-ios.sh|.github/workflows/ci.yml)
+                  ios=true
+                  ;;
+              esac
+            done <<< "${CHANGED}"
+          fi
+
+          echo "android=${android}" >> "${GITHUB_OUTPUT}"
+          echo "ios=${ios}" >> "${GITHUB_OUTPUT}"
+          echo "Detected changes: android=${android}, ios=${ios}"
+
+  android:
+    name: Android Test & Lint
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: mobile/android/**/*.gradle*
+
+      - name: Ensure Android SDK 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Run unit tests and lint
+        working-directory: mobile/android
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
+
+  ios:
+    name: iOS Unit Tests
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run CoveMobileTests on iPhone simulator
+        working-directory: mobile/ios
+        shell: bash
+        run: |
+          set -euo pipefail
+          SIM_ID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          ')"
+          if [ -z "${SIM_ID}" ]; then
+            echo "Error: No available iPhone simulator found." >&2
+            exit 1
+          fi
+          echo "Running CoveMobileTests on simulator ${SIM_ID}..."
+          xcodebuild test \
+            -project CoveMobile.xcodeproj \
+            -scheme CoveMobile \
+            -destination "id=${SIM_ID}" \
+            -only-testing:CoveMobileTests \
+            CODE_SIGNING_ALLOWED=NO

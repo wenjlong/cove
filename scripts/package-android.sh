@@ -66,14 +66,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+IS_RELEASE_TAG=false
+if [[ "${TAG}" =~ ^(android-|mobile-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+  IS_RELEASE_TAG=true
+fi
+
+MISSING_SIGNING_VARS=()
+for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+  if [[ -z "${!var_name:-}" ]]; then
+    MISSING_SIGNING_VARS+=("${var_name}")
+  fi
+done
+
+if (( ${#MISSING_SIGNING_VARS[@]} == 0 )); then
   KEYSTORE_TMP="$(mktemp "${TMPDIR:-/tmp}/cove-release-keystore.XXXXXX.jks")"
   printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_TMP}"
   export ANDROID_KEYSTORE_PATH="${KEYSTORE_TMP}"
   echo "Using configured Android release keystore for signing."
+elif [[ "${IS_RELEASE_TAG}" == "true" ]]; then
+  echo "Error: Missing required Android release signing credentials for tag '${TAG}': ${MISSING_SIGNING_VARS[*]}." >&2
+  echo "Refusing to fall back to debug signing for a release tag." >&2
+  exit 1
 else
   unset ANDROID_KEYSTORE_PATH || true
-  echo "No ANDROID_KEYSTORE_BASE64 set; falling back to debug signing so APK remains directly installable."
+  echo "Warning: Missing Android release signing credentials (${MISSING_SIGNING_VARS[*]}) for non-tag build '${TAG}'; falling back to debug signing." >&2
 fi
 
 echo "Building Cove Android ${TAG} (versionName=${VERSION_NAME}, versionCode=${VERSION_CODE})..."

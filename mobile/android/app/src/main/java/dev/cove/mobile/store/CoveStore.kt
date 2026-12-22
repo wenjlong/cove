@@ -223,8 +223,12 @@ data class CoveUiState(
         }
     }
 
-    fun connectorStatusMessage(botId: String, kind: String): String? =
-        botConnectorStatus["$botId:$kind"]?.trim()?.ifEmpty { null }
+    fun connectorStatusMessage(botId: String, kind: String, id: String = ""): String? {
+        if (id.isNotBlank()) {
+            botConnectorStatus["$botId:$kind:$id"]?.trim()?.ifEmpty { null }?.let { return it }
+        }
+        return botConnectorStatus["$botId:$kind"]?.trim()?.ifEmpty { null }
+    }
 
     fun isBotRunning(bot: BotModel): Boolean {
         if (bot.paused) return false

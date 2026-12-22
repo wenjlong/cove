@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -117,6 +118,10 @@ fun BotWorkerDetailScreen(
         }
         HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
 
+        CoveConnectionBanner(state = state.connectionState) {
+            scope.launch { store.reconnectNow() }
+        }
+
         if (activeTab == BotWorkerTab.DIFF) {
             val activeFile = diffFiles.firstOrNull { it.id == selectedFileId } ?: diffFiles.firstOrNull()
             val totalAdded = if (diffFiles.isEmpty()) worker.added else diffFiles.sumOf { it.added }
@@ -142,6 +147,20 @@ fun BotWorkerDetailScreen(
                         Text("+$totalAdded", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = pal.success)
                         Text("-$totalDeleted", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = pal.danger)
                         Spacer(Modifier.weight(1f))
+                        if (activeFile != null) {
+                            Text(
+                                text = if (state.diffWrapLines) l10n.t("diff.wrapOn") else l10n.t("diff.wrapOff"),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = pal.textSecondary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(pal.surface)
+                                    .border(1.dp, pal.border, CircleShape)
+                                    .clickable { store.toggleDiffWrapLines() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                         Icon(
                             Icons.Rounded.Refresh,
                             l10n.t("diff.refreshStatus"),
@@ -182,14 +201,48 @@ fun BotWorkerDetailScreen(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            diffFiles.forEach { f ->
-                                BotLaneChip(f.name, f.id == activeFile?.id) { selectedFileId = f.id }
+                            diffFiles.forEach { file ->
+                                val selected = file.id == activeFile?.id
+                                val kindBg = when {
+                                    selected -> Color.White.copy(alpha = 0.18f)
+                                    file.changeKind == "A" -> pal.successBg
+                                    else -> pal.warningBg
+                                }
+                                val kindFg = when {
+                                    selected -> pal.primaryText
+                                    file.changeKind == "A" -> pal.success
+                                    else -> pal.warning
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) pal.primaryBg else pal.surface)
+                                        .border(1.dp, if (selected) Color.Transparent else pal.border, CircleShape)
+                                        .clickable { selectedFileId = file.id }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(kindBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(file.changeKind, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = kindFg)
+                                    }
+                                    Text(file.name, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, color = if (selected) pal.primaryText else pal.textSecondary)
+                                    Text("+${file.added} -${file.deleted}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = (if (selected) pal.primaryText else pal.textSecondary).copy(alpha = 0.72f))
+                                }
                             }
                         }
                     }
 
                     if (activeFile != null) {
-                        item {
+                        item(key = "diff-${activeFile.id}") {
+                            val ext = activeFile.name.substringAfterLast('.', "go")
+                            val hScroll = rememberScrollState()
                             val shape = RoundedCornerShape(14.dp)
                             Column(
                                 modifier = Modifier
@@ -199,37 +252,60 @@ fun BotWorkerDetailScreen(
                                     .border(1.dp, pal.border, shape)
                             ) {
                                 Text(
-                                    text = "${activeFile.hunkHeader} · ${activeFile.path}",
+                                    text = "${activeFile.path} · ${activeFile.hunkHeader}",
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = pal.textMuted,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(pal.diffHunkBg)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
-                                activeFile.lines.forEach { line ->
-                                    val bg = when (line.kind) {
-                                        DiffLine.Kind.ADDITION -> pal.diffAddBg
-                                        DiffLine.Kind.DELETION -> pal.diffDelBg
-                                        DiffLine.Kind.CONTEXT -> Color.Transparent
-                                    }
-                                    val fg = when (line.kind) {
-                                        DiffLine.Kind.ADDITION -> pal.success
-                                        DiffLine.Kind.DELETION -> pal.danger
-                                        DiffLine.Kind.CONTEXT -> pal.textSecondary
-                                    }
-                                    val pfx = when (line.kind) {
-                                        DiffLine.Kind.ADDITION -> "+"
-                                        DiffLine.Kind.DELETION -> "-"
-                                        DiffLine.Kind.CONTEXT -> " "
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 8.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                                SelectionContainer {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(if (!state.diffWrapLines) Modifier.horizontalScroll(hScroll) else Modifier)
+                                            .padding(bottom = 6.dp)
                                     ) {
-                                        Text("${line.lineNumber}", fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted, modifier = Modifier.width(28.dp), textAlign = TextAlign.End)
-                                        Text("$pfx ${line.text}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = fg, modifier = Modifier.weight(1f))
+                                        activeFile.lines.forEach { line ->
+                                            val (sign, bg, signColor) = when (line.kind) {
+                                                DiffLine.Kind.ADDITION -> Triple("+", pal.diffAddBg, pal.success)
+                                                DiffLine.Kind.DELETION -> Triple("-", pal.diffDelBg, pal.danger)
+                                                DiffLine.Kind.CONTEXT -> Triple(" ", Color.Transparent, pal.textMuted)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(bg)
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Text(
+                                                    text = "${line.lineNumber}",
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = pal.textMuted.copy(alpha = 0.65f),
+                                                    textAlign = TextAlign.End,
+                                                    modifier = Modifier.width(34.dp).padding(end = 8.dp)
+                                                )
+                                                Text(
+                                                    text = sign,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = signColor,
+                                                    modifier = Modifier.width(14.dp)
+                                                )
+                                                Text(
+                                                    text = CoveSyntaxHighlighter.highlightLine(line.text, ext, pal),
+                                                    fontSize = 11.5.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    softWrap = state.diffWrapLines
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

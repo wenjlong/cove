@@ -66,11 +66,21 @@ fun BotDetailScreen(
     var showDispatchWorker by remember { mutableStateOf(false) }
     var showNewGoal by remember { mutableStateOf(false) }
     var showNewAutomation by remember { mutableStateOf(false) }
+    var editingAutomation by remember { mutableStateOf<BotAutomation?>(null) }
+    var showEditProfile by remember { mutableStateOf(false) }
+    var showConfigureConnector by remember { mutableStateOf(false) }
+    var editingConnector by remember { mutableStateOf<BotConnector?>(null) }
     var showAddMemory by remember { mutableStateOf(false) }
     var editingMemory by remember { mutableStateOf<BotMemoryEntry?>(null) }
     var showAddCaller by remember { mutableStateOf(false) }
     var showChatMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pendingDeleteAutomation by remember { mutableStateOf<BotAutomation?>(null) }
+    var pendingRemoveConnector by remember { mutableStateOf<BotConnector?>(null) }
+    var pendingForgetMemory by remember { mutableStateOf<BotMemoryEntry?>(null) }
+    var pendingResetChat by remember { mutableStateOf<BotChat?>(null) }
+    var pendingDeleteChat by remember { mutableStateOf<BotChat?>(null) }
+    var goalAnswerDrafts by remember(botId) { mutableStateOf(mapOf<String, String>()) }
 
     LaunchedEffect(bot?.chats?.size) {
         if (activeChatId.isEmpty() && bot != null) {
@@ -186,6 +196,10 @@ fun BotDetailScreen(
         }
         HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
 
+        CoveConnectionBanner(state = state.connectionState) {
+            scope.launch { store.reconnectNow() }
+        }
+
         when (activeTab) {
             BotDetailTab.CHAT -> {
                 val chat = bot.chats.firstOrNull { it.id == activeChatId } ?: bot.chats.firstOrNull()
@@ -250,7 +264,7 @@ fun BotDetailScreen(
                                     text = { Text(l10n.t("bots.resetChat"), color = pal.text) },
                                     onClick = {
                                         showChatMenu = false
-                                        scope.launch { store.resetBotChat(bot.id, chat.id) }
+                                        pendingResetChat = chat
                                     }
                                 )
                                 if (!isHome) {
@@ -258,10 +272,7 @@ fun BotDetailScreen(
                                         text = { Text(l10n.t("bots.deleteChat"), color = pal.danger) },
                                         onClick = {
                                             showChatMenu = false
-                                            scope.launch {
-                                                store.deleteBotChat(bot.id, chat.id)
-                                                activeChatId = bot.chats.firstOrNull { it.id != chat.id }?.id.orEmpty()
-                                            }
+                                            pendingDeleteChat = chat
                                         }
                                     )
                                 }
@@ -601,6 +612,83 @@ fun BotDetailScreen(
                             goal.journal.lastOrNull()?.progress?.takeIf { it.isNotEmpty() }?.let { prog ->
                                 BotInsetEmpty(prog)
                             }
+                            if (goal.ask.isNotEmpty() || goal.answer.isNotEmpty()) {
+                                val answerDraft = goalAnswerDrafts[goal.id].orEmpty()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (goal.ask.isNotEmpty() && goal.answer.isEmpty()) pal.warningBg else pal.surfaceMuted)
+                                        .border(
+                                            1.dp,
+                                            if (goal.ask.isNotEmpty() && goal.answer.isEmpty()) pal.warningBorder else pal.borderSubtle,
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    if (goal.ask.isNotEmpty()) {
+                                        Text(
+                                            l10n.t("bots.goalAskTitle"),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (goal.answer.isEmpty()) pal.warning else pal.text
+                                        )
+                                        Text(goal.ask, fontSize = 12.sp, color = pal.text)
+                                    }
+                                    if (goal.answer.isNotEmpty()) {
+                                        Text(
+                                            l10n.t("bots.goalAnswerTitle"),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = pal.textMuted
+                                        )
+                                        Text(goal.answer, fontSize = 12.sp, color = pal.textSecondary)
+                                    }
+                                    if (goal.ask.isNotEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CoveTextField(
+                                                value = answerDraft,
+                                                onValueChange = { txt ->
+                                                    goalAnswerDrafts = goalAnswerDrafts + (goal.id to txt)
+                                                },
+                                                placeholder = l10n.t("bots.goalAnswerPlaceholder"),
+                                                modifier = Modifier.weight(1f),
+                                                minHeight = 36.dp
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(36.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(pal.primaryBg.copy(alpha = if (answerDraft.isNotBlank()) 1f else 0.35f))
+                                                    .clickable(enabled = answerDraft.isNotBlank()) {
+                                                        val text = answerDraft.trim()
+                                                        goalAnswerDrafts = goalAnswerDrafts - goal.id
+                                                        scope.launch {
+                                                            store.changeBotGoal(
+                                                                bot.id,
+                                                                BotGoalChange(action = "answer", id = goal.id, text = text),
+                                                                l10n.t("bots.toastGoalAnswered")
+                                                            )
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    l10n.t("bots.goalAnswerSubmit"),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = pal.primaryText
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (goal.skill.isNotEmpty()) {
                                 Column(
                                     modifier = Modifier
@@ -706,7 +794,10 @@ fun BotDetailScreen(
                             ) {
                                 bot.automations.forEachIndexed { idx, auto ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { editingAutomation = auto }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
@@ -718,8 +809,13 @@ fun BotDetailScreen(
                                                 }
                                                 Text(auto.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = pal.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
+                                            val scheduleSummary = when {
+                                                auto.once && auto.runAt.isNotEmpty() -> auto.runAt
+                                                auto.eventSource.isNotEmpty() -> listOf(auto.eventSource, auto.eventFilter).filter { it.isNotEmpty() }.joinToString(" · ")
+                                                else -> auto.schedule.ifEmpty { auto.cronExpr }
+                                            }
                                             Text(
-                                                text = if (auto.lastRun.isEmpty()) auto.schedule else "${auto.schedule} · ${auto.lastRun}",
+                                                text = if (auto.lastRun.isEmpty()) scheduleSummary else "$scheduleSummary · ${auto.lastRun}",
                                                 fontSize = 11.sp,
                                                 fontFamily = FontFamily.Monospace,
                                                 color = pal.textMuted,
@@ -744,12 +840,20 @@ fun BotDetailScreen(
                                             colors = coveSwitchColors()
                                         )
                                         Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = l10n.t("bots.editAutomation"),
+                                            tint = pal.textMuted,
+                                            modifier = Modifier
+                                                .size(17.dp)
+                                                .clickable { editingAutomation = auto }
+                                        )
+                                        Icon(
                                             Icons.Rounded.DeleteOutline,
                                             contentDescription = l10n.t("inbox.delete"),
                                             tint = pal.textMuted,
                                             modifier = Modifier
                                                 .size(18.dp)
-                                                .clickable { scope.launch { store.deleteBotAutomation(bot.id, auto.id) } }
+                                                .clickable { pendingDeleteAutomation = auto }
                                         )
                                     }
                                     if (idx < bot.automations.lastIndex) {
@@ -799,6 +903,33 @@ fun BotDetailScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(pal.background)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BotMascotAvatar(avatarSpec = bot.avatar, size = 38.dp, paused = bot.paused)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(bot.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = pal.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = "${bot.providerEnum.displayName} · ${bot.model.ifBlank { l10n.t("model.default") }}",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    CoveSecondaryButton(
+                        text = l10n.t("bots.editProfile"),
+                        height = 32.dp,
+                        onClick = { showEditProfile = true }
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .background(pal.stage)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -817,7 +948,21 @@ fun BotDetailScreen(
                 ) {
                     when (configSection) {
                         BotConfigSection.CONNECTORS -> {
-                            item { SectionTitleText(l10n.tf("bots.connectorsCount", mapOf("count" to "${bot.connectors.size}"))) }
+                            item {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SectionTitleText(l10n.tf("bots.connectorsCount", mapOf("count" to "${bot.connectors.size}")))
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        "+ ${l10n.t("bots.addConnector")}",
+                                        fontSize = 12.sp,
+                                        color = pal.textSecondary,
+                                        modifier = Modifier.clickable {
+                                            editingConnector = null
+                                            showConfigureConnector = true
+                                        }
+                                    )
+                                }
+                            }
                             if (bot.connectors.isEmpty()) {
                                 item { BotInsetEmpty(l10n.t("bots.noConnectors")) }
                             } else {
@@ -831,12 +976,18 @@ fun BotDetailScreen(
                                             .border(1.dp, pal.border, cardShape)
                                     ) {
                                         bot.connectors.forEachIndexed { idx, conn ->
-                                            val statusMsg = state.connectorStatusMessage(bot.id, conn.kind)
+                                            val statusMsg = state.connectorStatusMessage(bot.id, conn.kind, conn.instanceId)
                                             val isStatusErr = statusMsg?.lowercase()?.let {
                                                 "err" in it || "fail" in it || "disconnect" in it || "denied" in it || "invalid" in it
                                             } == true
                                             Row(
-                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        editingConnector = conn
+                                                        showConfigureConnector = true
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
@@ -856,12 +1007,23 @@ fun BotDetailScreen(
                                                     colors = coveSwitchColors()
                                                 )
                                                 Icon(
+                                                    Icons.Rounded.Edit,
+                                                    contentDescription = l10n.t("bots.editConnector"),
+                                                    tint = pal.textMuted,
+                                                    modifier = Modifier
+                                                        .size(17.dp)
+                                                        .clickable {
+                                                            editingConnector = conn
+                                                            showConfigureConnector = true
+                                                        }
+                                                )
+                                                Icon(
                                                     Icons.Rounded.DeleteOutline,
                                                     contentDescription = l10n.t("inbox.delete"),
                                                     tint = pal.textMuted,
                                                     modifier = Modifier
                                                         .size(18.dp)
-                                                        .clickable { scope.launch { store.removeBotConnector(bot.id, conn.kind) } }
+                                                        .clickable { pendingRemoveConnector = conn }
                                                 )
                                             }
                                             if (idx < bot.connectors.lastIndex) {
@@ -916,7 +1078,7 @@ fun BotDetailScreen(
                                                             text = l10n.t("bots.forget"),
                                                             fontSize = 11.5.sp,
                                                             color = pal.danger,
-                                                            modifier = Modifier.clickable { scope.launch { store.forgetBotMemory(bot.id, entry.id) } }
+                                                            modifier = Modifier.clickable { pendingForgetMemory = entry }
                                                         )
                                                     }
                                                 }
@@ -1197,6 +1359,24 @@ fun BotDetailScreen(
     if (showNewAutomation) {
         NewBotAutomationSheet(store = store, bot = bot, onDismiss = { showNewAutomation = false })
     }
+    editingAutomation?.let { au ->
+        BotAutomationSheet(store = store, bot = bot, existing = au, onDismiss = { editingAutomation = null })
+    }
+    if (showEditProfile) {
+        EditBotProfileSheet(store = store, state = state, bot = bot, onDismiss = { showEditProfile = false })
+    }
+    if (showConfigureConnector) {
+        ConfigureBotConnectorSheet(
+            store = store,
+            state = state,
+            bot = bot,
+            existing = editingConnector,
+            onDismiss = {
+                showConfigureConnector = false
+                editingConnector = null
+            }
+        )
+    }
     if (showAddMemory) {
         AddBotMemorySheet(store = store, bot = bot, onDismiss = { showAddMemory = false })
     }
@@ -1205,6 +1385,100 @@ fun BotDetailScreen(
     }
     if (showAddCaller) {
         AddBotAllowedUserSheet(store = store, bot = bot, onDismiss = { showAddCaller = false })
+    }
+    pendingDeleteAutomation?.let { auto ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAutomation = null },
+            containerColor = pal.surface,
+            title = { Text(l10n.tf("bots.deleteAutoConfirmTitle", mapOf("name" to auto.title)), color = pal.text) },
+            text = { Text(l10n.t("bots.deleteAutoConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = auto.id
+                    pendingDeleteAutomation = null
+                    scope.launch { store.deleteBotAutomation(bot.id, id) }
+                }) { Text(l10n.t("inbox.delete"), color = pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAutomation = null }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
+            }
+        )
+    }
+    pendingRemoveConnector?.let { conn ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveConnector = null },
+            containerColor = pal.surface,
+            title = { Text(l10n.tf("bots.removeConnectorConfirmTitle", mapOf("name" to conn.displayName)), color = pal.text) },
+            text = { Text(l10n.t("bots.removeConnectorConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val kind = conn.kind
+                    val instId = conn.instanceId
+                    pendingRemoveConnector = null
+                    scope.launch { store.removeBotConnector(bot.id, kind, instId) }
+                }) { Text(l10n.t("inbox.delete"), color = pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveConnector = null }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
+            }
+        )
+    }
+    pendingForgetMemory?.let { mem ->
+        AlertDialog(
+            onDismissRequest = { pendingForgetMemory = null },
+            containerColor = pal.surface,
+            title = { Text(l10n.t("bots.forgetMemoryConfirmTitle"), color = pal.text) },
+            text = { Text(l10n.t("bots.forgetMemoryConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = mem.id
+                    pendingForgetMemory = null
+                    scope.launch { store.forgetBotMemory(bot.id, id) }
+                }) { Text(l10n.t("bots.forget"), color = pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingForgetMemory = null }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
+            }
+        )
+    }
+    pendingResetChat?.let { ch ->
+        AlertDialog(
+            onDismissRequest = { pendingResetChat = null },
+            containerColor = pal.surface,
+            title = { Text(l10n.tf("bots.resetChatConfirmTitle", mapOf("name" to ch.title)), color = pal.text) },
+            text = { Text(l10n.t("bots.resetChatConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = ch.id
+                    pendingResetChat = null
+                    scope.launch { store.resetBotChat(bot.id, id) }
+                }) { Text(l10n.t("bots.resetChat"), color = pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingResetChat = null }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
+            }
+        )
+    }
+    pendingDeleteChat?.let { ch ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteChat = null },
+            containerColor = pal.surface,
+            title = { Text(l10n.tf("bots.deleteChatConfirmTitle", mapOf("name" to ch.title)), color = pal.text) },
+            text = { Text(l10n.t("bots.deleteChatConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = ch.id
+                    pendingDeleteChat = null
+                    scope.launch {
+                        store.deleteBotChat(bot.id, id)
+                        activeChatId = bot.chats.firstOrNull { it.id != id }?.id.orEmpty()
+                    }
+                }) { Text(l10n.t("bots.deleteChat"), color = pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteChat = null }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
+            }
+        )
     }
     if (confirmDelete) {
         AlertDialog(

@@ -17,7 +17,6 @@ public struct BotDetailView: View {
     @State private var configSection: BotConfigSection = .connectors
     @State private var memoryFileTab: BotMemoryFileTab = .memory
     @State private var expandedWorklogIDs: Set<String> = []
-    @State private var draftText: String = ""
     @State private var soulDraft: String = ""
     @State private var heartbeatDraft: String = ""
     @State private var lastSyncedSoul: String = ""
@@ -790,7 +789,14 @@ public struct BotDetailView: View {
 
     private func botComposer(bot: BotModel, chatID: String, isStreaming: Bool) -> some View {
         VStack(spacing: 6) {
-            TextField(l10n.tf("bots.composerPlaceholder", ["name": bot.name]), text: $draftText, axis: .vertical)
+            TextField(
+                l10n.tf("bots.composerPlaceholder", ["name": bot.name]),
+                text: Binding(
+                    get: { store.botChatDraft(botID: bot.id, chatID: chatID) },
+                    set: { store.setBotChatDraft($0, botID: bot.id, chatID: chatID) }
+                ),
+                axis: .vertical
+            )
                 .font(.system(size: 14))
                 .foregroundStyle(pal.text)
                 .lineLimit(1...4)
@@ -843,10 +849,11 @@ public struct BotDetailView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !chatID.isEmpty
+                    let currentDraft = store.botChatDraft(botID: bot.id, chatID: chatID)
+                    let canSend = !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !chatID.isEmpty
                     Button {
-                        let text = draftText
-                        draftText = ""
+                        let text = currentDraft
+                        store.setBotChatDraft("", botID: bot.id, chatID: chatID)
                         Task { await store.sendBotChatMessage(botID: bot.id, chatID: chatID, text: text) }
                     } label: {
                         Image(systemName: "arrow.up")

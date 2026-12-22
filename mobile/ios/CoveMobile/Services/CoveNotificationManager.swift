@@ -11,6 +11,7 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
 
     public var onApprovalAction: ((String, ApprovalDecision) -> Void)?
     public var onOpenThread: ((String) -> Void)?
+    internal var onScheduledNotification: ((String, String?) -> Void)?
     public private(set) var apnsDeviceTokenHex: String?
 
     public func configureCategories(approveTitle: String = "Allow", denyTitle: String = "Deny") {
@@ -61,8 +62,10 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
             "thread_id": gate.threadID
         ]
 
+        let identifier = "cove-approval-\(gate.id)"
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(0.2, delay), repeats: false)
-        let request = UNNotificationRequest(identifier: "cove-approval-\(gate.id)", content: content, trigger: trigger)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        onScheduledNotification?(identifier, gate.threadID)
         UNUserNotificationCenter.current().add(request)
     }
 
@@ -88,6 +91,7 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
 
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(0.2, delay), repeats: false)
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        onScheduledNotification?(id, threadID)
         UNUserNotificationCenter.current().add(request)
     }
 

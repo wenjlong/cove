@@ -1032,8 +1032,24 @@ public enum BotDiffBuilder {
             }
         }
 
+        let truncated = oi < oldLines.count || ni < newLines.count
+        if truncated {
+            let remaining = max(oldLines.count - oi, newLines.count - ni)
+            lines.append(
+                DiffLine(
+                    kind: .context,
+                    lineNumber: max(oi, ni) + 1,
+                    text: "… truncated (\(remaining) more line\(remaining == 1 ? "" : "s"))"
+                )
+            )
+        }
+
         let displayName = name.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : name
-        let hunk = "@@ -1,\(oldLines.count) +1,\(newLines.count) @@"
+        let oldStart = oi == 0 ? 0 : 1
+        let newStart = ni == 0 ? 0 : 1
+        let hunk = truncated
+            ? "@@ -\(oldStart),\(oi) +\(newStart),\(ni) @@ (truncated from -\(oldLines.isEmpty ? 0 : 1),\(oldLines.count) +\(newLines.isEmpty ? 0 : 1),\(newLines.count))"
+            : "@@ -\(oldLines.isEmpty ? 0 : 1),\(oldLines.count) +\(newLines.isEmpty ? 0 : 1),\(newLines.count) @@"
         return DiffFile(
             id: path.isEmpty ? displayName : path,
             name: displayName,

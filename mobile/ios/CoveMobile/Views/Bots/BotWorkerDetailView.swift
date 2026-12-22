@@ -12,7 +12,6 @@ public struct BotWorkerDetailView: View {
 
     @State private var activeTab: BotWorkerTab
     @State private var selectedFileID: String = ""
-    @State private var draftText: String = ""
 
     public init(store: CoveStore, botID: String, workerID: String, initialTab: BotWorkerTab = .diff) {
         self.store = store
@@ -276,7 +275,14 @@ public struct BotWorkerDetailView: View {
             }
 
             HStack(spacing: 8) {
-                TextField(l10n.t("bots.workerComposerPlaceholder"), text: $draftText, axis: .vertical)
+                TextField(
+                    l10n.t("bots.workerComposerPlaceholder"),
+                    text: Binding(
+                        get: { store.botWorkerDraft(botID: bot.id, workerID: worker.id) },
+                        set: { store.setBotWorkerDraft($0, botID: bot.id, workerID: worker.id) }
+                    ),
+                    axis: .vertical
+                )
                     .font(.system(size: 14))
                     .foregroundStyle(pal.text)
                     .lineLimit(1...3)
@@ -293,10 +299,11 @@ public struct BotWorkerDetailView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let currentDraft = store.botWorkerDraft(botID: bot.id, workerID: worker.id)
+                    let canSend = !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button {
-                        let text = draftText
-                        draftText = ""
+                        let text = currentDraft
+                        store.setBotWorkerDraft("", botID: bot.id, workerID: worker.id)
                         Task { await store.sendBotWorkerMessage(botID: bot.id, workerID: worker.id, text: text) }
                     } label: {
                         Image(systemName: "arrow.up")

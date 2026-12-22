@@ -133,13 +133,22 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     public static func parsePairingURI(_ raw: String) -> (baseURL: String, code: String)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let comps = URLComponents(string: trimmed),
-              comps.scheme == "cove",
-              comps.host == "pair" else {
+              comps.scheme?.lowercased() == "cove",
+              comps.host?.lowercased() == "pair",
+              comps.path.isEmpty || comps.path == "/" else {
             return nil
         }
         let host = comps.queryItems?.first(where: { $0.name == "host" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let code = comps.queryItems?.first(where: { $0.name == "code" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !host.isEmpty, !code.isEmpty else { return nil }
+        guard !host.isEmpty,
+              !code.isEmpty,
+              let hostURL = URL(string: host),
+              let hostScheme = hostURL.scheme?.lowercased(),
+              hostScheme == "http" || hostScheme == "https",
+              let parsedHost = hostURL.host,
+              !parsedHost.isEmpty else {
+            return nil
+        }
         return (host, code)
     }
 

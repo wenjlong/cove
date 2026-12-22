@@ -44,7 +44,7 @@ func (s *Server) SetAPNSEnabled(enabled bool) {
 func (s *Server) capabilities() []string {
 	caps := []string{"files", "pr", "review_notes", "service_tier"}
 	if s.bots != nil && s.bots.mgr != nil {
-		caps = append(caps, "bots")
+		caps = append(caps, "bots", "bot_attachments")
 	}
 	if s.terminals != nil {
 		caps = append(caps, "terminals")
@@ -513,19 +513,21 @@ func (s *Server) handleSendAttachmentMessage(w http.ResponseWriter, r *http.Requ
 	s.sendMessage(w, r, r.PathValue("id"), in)
 }
 
-func decodeMultipartAttachmentMessage(w http.ResponseWriter, r *http.Request) (core.SendMessageInput, error) {
-	const (
-		maxMultipartBodyBytes = 12 << 20
-		maxMetadataBytes      = 256 << 10
-		maxAttachmentCount    = 10
-		maxAttachmentBytes    = 10 << 20
-	)
+const (
+	maxMultipartBodyBytes = 12 << 20
+	maxMetadataBytes      = 256 << 10
+	maxAttachmentCount    = 10
+	maxAttachmentBytes    = 10 << 20
+)
+
+func readMultipartAttachments(w http.ResponseWriter, r *http.Request) ([]byte, []core.AttachmentUpload, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxMultipartBodyBytes)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return core.SendMessageInput{}, err
+		return nil, nil, err
 	}
-	var in core.SendMessageInput
+	var metadata []byte
+	var uploads []core.AttachmentUpload
 	var totalBytes int
 	for {
 		part, err := mr.NextPart()
@@ -533,37 +535,36 @@ func decodeMultipartAttachmentMessage(w http.ResponseWriter, r *http.Request) (c
 			break
 		}
 		if err != nil {
-			return core.SendMessageInput{}, err
+			return nil, nil, err
 		}
 		switch part.FormName() {
 		case "metadata":
 			raw, readErr := io.ReadAll(io.LimitReader(part, maxMetadataBytes+1))
 			_ = part.Close()
 			if readErr != nil || len(raw) > maxMetadataBytes {
-				return core.SendMessageInput{}, errors.New("metadata too large")
+				return nil, nil, errors.New("metadata too large")
 			}
-			var meta core.SendMessageInput
-			if err := json.Unmarshal(raw, &meta); err != nil {
-				return core.SendMessageInput{}, err
-			}
-			in.Text = meta.Text
-			in.AttachedSummary = meta.AttachedSummary
-			in.QuotedFiles = meta.QuotedFiles
-			in.PermissionMode = meta.PermissionMode
+			metadata = raw
 		case "file":
-			if len(in.Attachments) >= maxAttachmentCount {
+			if len(uploads) >= maxAttachmentCount {
 				_ = part.Close()
-				return core.SendMessageInput{}, errors.New("too many attachments")
+				return nil, nil, errors.New("too many attachments")
 			}
 			remaining := maxAttachmentBytes - totalBytes
 			data, readErr := io.ReadAll(io.LimitReader(part, int64(remaining)+1))
 			name := part.FileName()
 			_ = part.Close()
-			if readErr != nil || len(data) == 0 || len(data) > remaining {
-				return core.SendMessageInput{}, errors.New("attachment size invalid")
+			if readErr != nil {
+				return nil, nil, readErr
+			}
+			if len(data) == 0 {
+				return nil, nil, errors.New("attachment is empty")
+			}
+			if len(data) > remaining {
+				return nil, nil, errAttachmentTooLarge
 			}
 			totalBytes += len(data)
-			in.Attachments = append(in.Attachments, core.AttachmentUpload{
+			uploads = append(uploads, core.AttachmentUpload{
 				Name: name,
 				Data: data,
 			})
@@ -571,6 +572,28 @@ func decodeMultipartAttachmentMessage(w http.ResponseWriter, r *http.Request) (c
 			_ = part.Close()
 		}
 	}
+	return metadata, uploads, nil
+}
+
+var errAttachmentTooLarge = errors.New("attachments exceed 10 MiB limit")
+
+func decodeMultipartAttachmentMessage(w http.ResponseWriter, r *http.Request) (core.SendMessageInput, error) {
+	raw, uploads, err := readMultipartAttachments(w, r)
+	if err != nil {
+		return core.SendMessageInput{}, err
+	}
+	var in core.SendMessageInput
+	if len(raw) > 0 {
+		var meta core.SendMessageInput
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return core.SendMessageInput{}, err
+		}
+		in.Text = meta.Text
+		in.AttachedSummary = meta.AttachedSummary
+		in.QuotedFiles = meta.QuotedFiles
+		in.PermissionMode = meta.PermissionMode
+	}
+	in.Attachments = uploads
 	return in, nil
 }
 

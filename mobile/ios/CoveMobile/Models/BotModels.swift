@@ -19,6 +19,7 @@ public enum BotDetailTab: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum BotConfigSection: String, CaseIterable, Identifiable, Sendable {
+    case profile
     case connectors
     case memory
     case security
@@ -177,6 +178,10 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
     public var prompt: String
     public var schedule: String
     public var cronExpr: String
+    public var once: Bool
+    public var runAt: String
+    public var eventSource: String
+    public var eventFilter: String
     public var precheck: String
     public var silentWhenOK: Bool
     public var enabled: Bool
@@ -189,6 +194,10 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
         prompt: String = "",
         schedule: String,
         cronExpr: String = "",
+        once: Bool = false,
+        runAt: String = "",
+        eventSource: String = "",
+        eventFilter: String = "",
         precheck: String = "",
         silentWhenOK: Bool = false,
         enabled: Bool,
@@ -200,6 +209,10 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
         self.prompt = prompt
         self.schedule = schedule
         self.cronExpr = cronExpr
+        self.once = once
+        self.runAt = runAt
+        self.eventSource = eventSource
+        self.eventFilter = eventFilter
         self.precheck = precheck
         self.silentWhenOK = silentWhenOK
         self.enabled = enabled
@@ -213,6 +226,10 @@ public struct BotAutomationDraft: Sendable {
     public var trigger: String
     public var schedule: String
     public var cronExpr: String
+    public var once: Bool
+    public var runAt: String
+    public var eventSource: String
+    public var eventFilter: String
     public var precheck: String
     public var silentWhenOK: Bool
 
@@ -222,6 +239,10 @@ public struct BotAutomationDraft: Sendable {
         trigger: String = "Schedule",
         schedule: String = "",
         cronExpr: String = "",
+        once: Bool = false,
+        runAt: String = "",
+        eventSource: String = "",
+        eventFilter: String = "",
         precheck: String = "",
         silentWhenOK: Bool = false
     ) {
@@ -230,6 +251,10 @@ public struct BotAutomationDraft: Sendable {
         self.trigger = trigger
         self.schedule = schedule
         self.cronExpr = cronExpr
+        self.once = once
+        self.runAt = runAt
+        self.eventSource = eventSource
+        self.eventFilter = eventFilter
         self.precheck = precheck
         self.silentWhenOK = silentWhenOK
     }
@@ -252,7 +277,10 @@ public struct BotActivityEntry: Identifiable, Hashable, Codable, Sendable {
 }
 
 public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { "\(kind)-\(hookID)-\(target)" }
+    public var id: String {
+        connectorID.isEmpty ? "\(kind)-\(hookID)-\(target)" : connectorID
+    }
+    public var connectorID: String
     public var kind: String
     public var enabled: Bool
     public var target: String
@@ -261,6 +289,14 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
     public var secretRef: String
     public var settings: [String: String]
 
+    public static let knownKinds: [String] = [
+        "github", "feishu", "telegram", "slack", "discord",
+        "linear", "notion", "sentry", "datadog", "posthog",
+        "gitlab", "vercel", "cloudflare", "supabase", "neon",
+        "netlify", "atlassian", "clickup", "google", "intercom",
+        "zendesk", "composio", "context7", "webhook", "mcp"
+    ]
+
     public init(
         kind: String,
         enabled: Bool,
@@ -268,8 +304,10 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
         workspace: String = "",
         hookID: String = "",
         secretRef: String = "",
-        settings: [String: String] = [:]
+        settings: [String: String] = [:],
+        connectorID: String = ""
     ) {
+        self.connectorID = connectorID
         self.kind = kind
         self.enabled = enabled
         self.target = target

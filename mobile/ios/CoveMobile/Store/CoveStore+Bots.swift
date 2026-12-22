@@ -87,7 +87,12 @@ extension CoveStore {
         }
     }
 
-    public func connectorStatusMessage(botID: String, kind: String) -> String? {
+    public func connectorStatusMessage(botID: String, kind: String, connectorID: String = "") -> String? {
+        let trimmedID = connectorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedID.isEmpty {
+            let scoped = botConnectorStatus["\(botID):\(kind):\(trimmedID)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !scoped.isEmpty { return scoped }
+        }
         let msg = botConnectorStatus["\(botID):\(kind)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return msg.isEmpty ? nil : msg
     }
@@ -583,8 +588,9 @@ extension CoveStore {
         }
     }
 
-    public func changeBotGoal(botID: String, change: BotGoalChange, toastTitle: String? = nil) async {
-        guard let activeClient = client else { return }
+    @discardableResult
+    public func changeBotGoal(botID: String, change: BotGoalChange, toastTitle: String? = nil) async -> Bool {
+        guard let activeClient = client else { return false }
         do {
             try await activeClient.changeBotGoal(botID: botID, change: change)
             CoveHaptics.selection()
@@ -592,22 +598,48 @@ extension CoveStore {
                 showToast(title: toastTitle, subtitle: bot(id: botID)?.name ?? "")
             }
             await refreshBotsSnapshot(silent: true)
+            return true
         } catch {
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            return false
         }
     }
 
-    public func addBotAutomation(botID: String, draft: BotAutomationDraft) async {
-        guard let activeClient = client else { return }
+    @discardableResult
+    public func addBotAutomation(botID: String, draft: BotAutomationDraft) async -> Bool {
+        guard let activeClient = client else { return false }
         let cleanTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty else { return }
+        guard !cleanTitle.isEmpty else { return false }
         do {
             _ = try await activeClient.addBotAutomation(botID: botID, draft: draft)
             CoveHaptics.notify(.success)
             showToast(title: l10n.t("bots.toastAutoCreated"), subtitle: cleanTitle)
             await refreshBotsSnapshot(silent: true)
+            return true
         } catch {
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func updateBotAutomation(botID: String, autoID: String, draft: BotAutomationDraft) async -> Bool {
+        guard let activeClient = client else { return false }
+        let cleanTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return false }
+        do {
+            let updated = try await activeClient.updateBotAutomation(botID: botID, autoID: autoID, draft: draft)
+            if let bIdx = bots.firstIndex(where: { $0.id == botID }),
+               let aIdx = bots[bIdx].automations.firstIndex(where: { $0.id == autoID }) {
+                bots[bIdx].automations[aIdx] = updated
+            }
+            CoveHaptics.notify(.success)
+            showToast(title: l10n.t("bots.toastAutoUpdated"), subtitle: cleanTitle)
+            await refreshBotsSnapshot(silent: true)
+            return true
+        } catch {
+            showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            return false
         }
     }
 
@@ -720,6 +752,21 @@ extension CoveStore {
         }
     }
 
+    @discardableResult
+    public func saveBotConnector(botID: String, connector: BotConnector, secret: String) async -> Bool {
+        guard let activeClient = client else { return false }
+        do {
+            try await activeClient.configureBotConnector(botID: botID, connector: connector, secret: secret)
+            CoveHaptics.notify(.success)
+            showToast(title: l10n.t("bots.toastConnectorSaved"), subtitle: connector.displayName)
+            await refreshBotsSnapshot(silent: true)
+            return true
+        } catch {
+            showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            return false
+        }
+    }
+
     public func toggleBotConnector(botID: String, connector: BotConnector) async {
         guard let activeClient = client else { return }
         var updated = connector
@@ -732,10 +779,10 @@ extension CoveStore {
         }
     }
 
-    public func removeBotConnector(botID: String, kind: String) async {
+    public func removeBotConnector(botID: String, kind: String, connectorID: String = "") async {
         guard let activeClient = client else { return }
         do {
-            try await activeClient.removeBotConnector(botID: botID, kind: kind)
+            try await activeClient.removeBotConnector(botID: botID, kind: kind, connectorID: connectorID)
             CoveHaptics.selection()
             showToast(title: l10n.t("bots.toastConnectorRemoved"), subtitle: kind)
             await refreshBotsSnapshot(silent: true)

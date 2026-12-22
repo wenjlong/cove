@@ -81,6 +81,10 @@ public struct BotGroupDetailView: View {
                         Rectangle().fill(pal.borderSubtle).frame(height: 1)
                     }
 
+                    CoveConnectionBanner(state: store.connectionState) {
+                        Task { await store.reconnectNow() }
+                    }
+
                     // Member @mention quick strip
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {

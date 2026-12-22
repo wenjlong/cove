@@ -27,7 +27,17 @@ public struct BotDetailView: View {
     @State private var showAddMemorySheet = false
     @State private var editingMemory: BotMemoryEntry? = nil
     @State private var showAddCallerSheet = false
+    @State private var showEditProfileSheet = false
+    @State private var editingAutomation: BotAutomation? = nil
+    @State private var showAddConnectorSheet = false
+    @State private var editingConnector: BotConnector? = nil
+    @State private var goalAnswerDrafts: [String: String] = [:]
     @State private var confirmDeleteBot = false
+    @State private var pendingDeleteAutomation: BotAutomation? = nil
+    @State private var pendingRemoveConnector: BotConnector? = nil
+    @State private var pendingForgetMemory: BotMemoryEntry? = nil
+    @State private var pendingResetChat: BotChat? = nil
+    @State private var pendingDeleteChat: BotChat? = nil
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, botID: String, initialTab: BotDetailTab = .chat, initialChatID: String? = nil) {
@@ -46,6 +56,10 @@ public struct BotDetailView: View {
             if let bot {
                 VStack(spacing: 0) {
                     headerBar(bot)
+
+                    CoveConnectionBanner(state: store.connectionState) {
+                        Task { await store.reconnectNow() }
+                    }
 
                     switch activeTab {
                     case .chat:
@@ -115,6 +129,30 @@ public struct BotDetailView: View {
                         .presentationDragIndicator(.visible)
                         .presentationCornerRadius(28)
                 }
+                .sheet(isPresented: $showEditProfileSheet) {
+                    EditBotProfileSheet(store: store, bot: bot)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(28)
+                }
+                .sheet(item: $editingAutomation) { auto in
+                    NewBotAutomationSheet(store: store, bot: bot, existing: auto)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(28)
+                }
+                .sheet(isPresented: $showAddConnectorSheet) {
+                    BotConnectorSheet(store: store, bot: bot)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(28)
+                }
+                .sheet(item: $editingConnector) { conn in
+                    BotConnectorSheet(store: store, bot: bot, existing: conn)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(28)
+                }
                 .alert(l10n.tf("bots.deleteConfirmTitle", ["name": bot.name]), isPresented: $confirmDeleteBot) {
                     Button(l10n.t("common.cancel"), role: .cancel) {}
                     Button(l10n.t("bots.deleteBot"), role: .destructive) {
@@ -122,6 +160,112 @@ public struct BotDetailView: View {
                     }
                 } message: {
                     Text(l10n.t("bots.deleteConfirmDesc"))
+                }
+                .alert(
+                    pendingDeleteAutomation.map { l10n.tf("bots.deleteAutoConfirmTitle", ["title": $0.title]) } ?? l10n.t("inbox.delete"),
+                    isPresented: Binding(
+                        get: { pendingDeleteAutomation != nil },
+                        set: { if !$0 { pendingDeleteAutomation = nil } }
+                    )
+                ) {
+                    Button(l10n.t("common.cancel"), role: .cancel) {
+                        pendingDeleteAutomation = nil
+                    }
+                    if let auto = pendingDeleteAutomation {
+                        Button(l10n.t("inbox.delete"), role: .destructive) {
+                            let autoID = auto.id
+                            pendingDeleteAutomation = nil
+                            Task { await store.deleteBotAutomation(botID: bot.id, autoID: autoID) }
+                        }
+                    }
+                } message: {
+                    Text(l10n.t("bots.deleteAutoConfirmDesc"))
+                }
+                .alert(
+                    pendingRemoveConnector.map { l10n.tf("bots.removeConnectorConfirmTitle", ["name": $0.displayName]) } ?? l10n.t("inbox.delete"),
+                    isPresented: Binding(
+                        get: { pendingRemoveConnector != nil },
+                        set: { if !$0 { pendingRemoveConnector = nil } }
+                    )
+                ) {
+                    Button(l10n.t("common.cancel"), role: .cancel) {
+                        pendingRemoveConnector = nil
+                    }
+                    if let conn = pendingRemoveConnector {
+                        Button(l10n.t("inbox.delete"), role: .destructive) {
+                            let kind = conn.kind
+                            let connID = conn.connectorID
+                            pendingRemoveConnector = nil
+                            Task { await store.removeBotConnector(botID: bot.id, kind: kind, connectorID: connID) }
+                        }
+                    }
+                } message: {
+                    Text(l10n.t("bots.removeConnectorConfirmDesc"))
+                }
+                .alert(
+                    l10n.t("bots.forgetMemoryConfirmTitle"),
+                    isPresented: Binding(
+                        get: { pendingForgetMemory != nil },
+                        set: { if !$0 { pendingForgetMemory = nil } }
+                    )
+                ) {
+                    Button(l10n.t("common.cancel"), role: .cancel) {
+                        pendingForgetMemory = nil
+                    }
+                    if let entry = pendingForgetMemory {
+                        Button(l10n.t("bots.forget"), role: .destructive) {
+                            let memID = entry.id
+                            pendingForgetMemory = nil
+                            Task { await store.forgetBotMemory(botID: bot.id, memID: memID) }
+                        }
+                    }
+                } message: {
+                    Text(l10n.t("bots.forgetMemoryConfirmDesc"))
+                }
+                .alert(
+                    l10n.t("bots.resetChatConfirmTitle"),
+                    isPresented: Binding(
+                        get: { pendingResetChat != nil },
+                        set: { if !$0 { pendingResetChat = nil } }
+                    )
+                ) {
+                    Button(l10n.t("common.cancel"), role: .cancel) {
+                        pendingResetChat = nil
+                    }
+                    if let chat = pendingResetChat {
+                        Button(l10n.t("bots.resetChat"), role: .destructive) {
+                            let chatID = chat.id
+                            pendingResetChat = nil
+                            Task { await store.resetBotChat(botID: bot.id, chatID: chatID) }
+                        }
+                    }
+                } message: {
+                    Text(l10n.tf("bots.resetChatConfirmDesc", ["title": pendingResetChat?.title ?? ""]))
+                }
+                .alert(
+                    pendingDeleteChat.map { l10n.tf("bots.deleteChatConfirmTitle", ["title": $0.title]) } ?? l10n.t("bots.deleteChat"),
+                    isPresented: Binding(
+                        get: { pendingDeleteChat != nil },
+                        set: { if !$0 { pendingDeleteChat = nil } }
+                    )
+                ) {
+                    Button(l10n.t("common.cancel"), role: .cancel) {
+                        pendingDeleteChat = nil
+                    }
+                    if let chat = pendingDeleteChat {
+                        Button(l10n.t("bots.deleteChat"), role: .destructive) {
+                            let chatID = chat.id
+                            pendingDeleteChat = nil
+                            Task {
+                                await store.deleteBotChat(botID: bot.id, chatID: chatID)
+                                if activeChatID == chatID {
+                                    activeChatID = bot.chats.first(where: { $0.id != chatID })?.id ?? ""
+                                }
+                            }
+                        }
+                    }
+                } message: {
+                    Text(l10n.t("bots.deleteChatConfirmDesc"))
                 }
                 .navigationDestination(item: $store.activeWorkerRoute) { route in
                     if case let .worker(bID, wID, tab) = route {
@@ -251,18 +395,13 @@ public struct BotDetailView: View {
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button {
-                                    Task { await store.resetBotChat(botID: bot.id, chatID: lane.id) }
+                                    pendingResetChat = lane
                                 } label: {
                                     Label(l10n.t("bots.resetChat"), systemImage: "arrow.counterclockwise")
                                 }
                                 if !isHome {
                                     Button(role: .destructive) {
-                                        Task {
-                                            await store.deleteBotChat(botID: bot.id, chatID: lane.id)
-                                            if activeChatID == lane.id {
-                                                activeChatID = bot.chats.first(where: { $0.id != lane.id })?.id ?? ""
-                                            }
-                                        }
+                                        pendingDeleteChat = lane
                                     } label: {
                                         Label(l10n.t("bots.deleteChat"), systemImage: "trash")
                                     }
@@ -299,16 +438,13 @@ public struct BotDetailView: View {
                     let isHome = active.origin.caseInsensitiveCompare("Home") == .orderedSame && bot.chats.first?.id == active.id
                     Menu {
                         Button {
-                            Task { await store.resetBotChat(botID: bot.id, chatID: active.id) }
+                            pendingResetChat = active
                         } label: {
                             Label(l10n.t("bots.resetChat"), systemImage: "arrow.counterclockwise")
                         }
                         if !isHome {
                             Button(role: .destructive) {
-                                Task {
-                                    await store.deleteBotChat(botID: bot.id, chatID: active.id)
-                                    activeChatID = bot.chats.first(where: { $0.id != active.id })?.id ?? ""
-                                }
+                                pendingDeleteChat = active
                             } label: {
                                 Label(l10n.t("bots.deleteChat"), systemImage: "trash")
                             }
@@ -1016,6 +1152,103 @@ public struct BotDetailView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(pal.surfaceMuted))
                         }
+                        if !goal.ask.isEmpty || !goal.answer.isEmpty {
+                            VStack(alignment: .leading, spacing: 7) {
+                                if !goal.ask.isEmpty {
+                                    HStack(alignment: .top, spacing: 7) {
+                                        Image(systemName: "questionmark.bubble.fill")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(pal.warning)
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(l10n.t("bots.goalAskTitle"))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(pal.warning)
+                                            Text(goal.ask)
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(pal.text)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+
+                                if !goal.answer.isEmpty {
+                                    HStack(alignment: .top, spacing: 7) {
+                                        Image(systemName: "checkmark.bubble")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(pal.success)
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            Text(l10n.t("bots.goalAnswerLabel"))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(pal.success)
+                                            Text(goal.answer)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(pal.textSecondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+
+                                if !goal.ask.isEmpty && goal.answer.isEmpty && !isClosed {
+                                    let currentAnswer = goalAnswerDrafts[goal.id] ?? ""
+                                    let canAnswer = !currentAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    HStack(spacing: 7) {
+                                        TextField(
+                                            l10n.t("bots.goalAnswerPlaceholder"),
+                                            text: Binding(
+                                                get: { goalAnswerDrafts[goal.id] ?? "" },
+                                                set: { goalAnswerDrafts[goal.id] = $0 }
+                                            )
+                                        )
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(pal.text)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 34)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(pal.surface)
+                                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                                        )
+
+                                        Button(l10n.t("bots.goalAnswerSubmit")) {
+                                            let trimmed = currentAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            guard !trimmed.isEmpty else { return }
+                                            Task {
+                                                let ok = await store.changeBotGoal(
+                                                    botID: bot.id,
+                                                    change: BotGoalChange(action: "answer", id: goal.id, text: trimmed),
+                                                    toastTitle: l10n.t("bots.toastGoalAnswered")
+                                                )
+                                                if ok {
+                                                    goalAnswerDrafts.removeValue(forKey: goal.id)
+                                                }
+                                            }
+                                        }
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(pal.primaryText)
+                                        .padding(.horizontal, 11)
+                                        .frame(height: 34)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(pal.primaryBg.opacity(canAnswer ? 1 : 0.4))
+                                        )
+                                        .disabled(!canAnswer)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(goal.answer.isEmpty && !goal.ask.isEmpty ? pal.warningBg : pal.surfaceMuted)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(goal.answer.isEmpty && !goal.ask.isEmpty ? pal.warningBorder : pal.borderSubtle, lineWidth: 1)
+                                    )
+                            )
+                        }
                         if !goal.skill.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(l10n.t("bots.skillProposalTitle"))
@@ -1138,6 +1371,13 @@ public struct BotDetailView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 4)
+                                Button(l10n.t("bots.edit")) {
+                                    editingAutomation = auto
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(pal.textSecondary)
+                                .buttonStyle(.plain)
+
                                 Button(l10n.t("bots.runNow")) {
                                     Task { await store.runBotAutomation(botID: bot.id, autoID: auto.id, title: auto.title) }
                                 }
@@ -1161,9 +1401,18 @@ public struct BotDetailView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                editingAutomation = auto
+                            }
                             .contextMenu {
+                                Button {
+                                    editingAutomation = auto
+                                } label: {
+                                    Label(l10n.t("bots.edit"), systemImage: "pencil")
+                                }
                                 Button(role: .destructive) {
-                                    Task { await store.deleteBotAutomation(botID: bot.id, autoID: auto.id) }
+                                    pendingDeleteAutomation = auto
                                 } label: {
                                     Label(l10n.t("inbox.delete"), systemImage: "trash")
                                 }
@@ -1310,6 +1559,8 @@ public struct BotDetailView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
                     switch configSection {
+                    case .profile:
+                        profileConfig(bot)
                     case .connectors:
                         connectorsConfig(bot)
                     case .memory:
@@ -1326,14 +1577,51 @@ public struct BotDetailView: View {
     }
 
     @ViewBuilder
+    private func profileConfig(_ bot: BotModel) -> some View {
+        sectionHeader(l10n.t("bots.profileCardTitle"))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                BotMascotAvatarView(avatarSpec: bot.avatar, size: 54, paused: bot.paused)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(bot.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                    Text(bot.providerEnum.displayName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(pal.textSecondary)
+                    Text(bot.model.isEmpty ? l10n.t("bots.modelDefault") : bot.model)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(pal.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+            }
+
+            CovePrimaryButton(l10n.t("bots.editProfile"), systemImage: "slider.horizontal.3") {
+                showEditProfileSheet = true
+            }
+        }
+        .padding(14)
+        .background(surfaceCard)
+    }
+
+    @ViewBuilder
     private func connectorsConfig(_ bot: BotModel) -> some View {
-        sectionHeader(l10n.tf("bots.connectorsCount", ["count": "\(bot.connectors.count)"]))
+        HStack {
+            sectionHeader(l10n.tf("bots.connectorsCount", ["count": "\(bot.connectors.count)"]))
+            Spacer()
+            Button("+ \(l10n.t("bots.addConnector"))") {
+                showAddConnectorSheet = true
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(pal.textSecondary)
+        }
         if bot.connectors.isEmpty {
             insetEmpty(l10n.t("bots.noConnectors"))
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(bot.connectors.enumerated()), id: \.element.id) { idx, conn in
-                    let statusText = store.connectorStatusMessage(botID: bot.id, kind: conn.kind)
+                    let statusText = store.connectorStatusMessage(botID: bot.id, kind: conn.kind, connectorID: conn.connectorID)
                     let isStatusErr = statusText.map {
                         let lo = $0.lowercased()
                         return lo.contains("err") || lo.contains("fail") || lo.contains("disconnect") || lo.contains("denied") || lo.contains("invalid")
@@ -1367,9 +1655,18 @@ public struct BotDetailView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        editingConnector = conn
+                    }
                     .contextMenu {
+                        Button {
+                            editingConnector = conn
+                        } label: {
+                            Label(l10n.t("bots.edit"), systemImage: "pencil")
+                        }
                         Button(role: .destructive) {
-                            Task { await store.removeBotConnector(botID: bot.id, kind: conn.kind) }
+                            pendingRemoveConnector = conn
                         } label: {
                             Label(l10n.t("inbox.delete"), systemImage: "trash")
                         }
@@ -1435,7 +1732,7 @@ public struct BotDetailView: View {
                                 .buttonStyle(.plain)
 
                                 Button(l10n.t("bots.forget")) {
-                                    Task { await store.forgetBotMemory(botID: bot.id, memID: entry.id) }
+                                    pendingForgetMemory = entry
                                 }
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(pal.danger)
@@ -1716,6 +2013,7 @@ public struct BotDetailView: View {
 
     private func configSectionLabel(_ sec: BotConfigSection, bot: BotModel) -> String {
         switch sec {
+        case .profile: l10n.t("bots.cfgProfile")
         case .connectors: l10n.tf("bots.cfgConnectors", ["count": "\(bot.connectors.count)"])
         case .memory: l10n.t("bots.cfgMemory")
         case .security: l10n.t("bots.cfgSecurity")

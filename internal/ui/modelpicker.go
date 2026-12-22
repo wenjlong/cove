@@ -942,6 +942,7 @@ func (a *App) setDefaultModelForProvider(prov Provider, modelID, effort string) 
 		}
 	}
 
+	a.updateEngineHostSettings(core.HostSettingsUpdate{DefaultModels: map[string]string{string(prov): modelID}})
 	a.savePreferences()
 	a.markSettings()
 	a.markChat()

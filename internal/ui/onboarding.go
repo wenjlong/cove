@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/i18n"
 
 	s "github.com/egoist/mygo/style"
@@ -49,6 +50,7 @@ func (a *App) completeOnboarding() {
 	for _, m := range a.enabledModels() {
 		a.offerHistory(m.Provider)
 	}
+	a.updateEngineHostSettings(core.HostSettingsUpdate{EnabledAgents: a.enabledAgentIDs()})
 	a.savePreferences()
 	a.markScreen()
 }

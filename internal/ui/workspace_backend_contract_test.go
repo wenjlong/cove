@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -415,18 +416,16 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				sessionID := "session-abc"
 				forkPending := true
 				cacheGen := "thread-gen-"
-				cmds := []agent.SlashCommand{{Name: "compact"}}
 				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
-					ContextWindowID:   &ctxWindow,
-					SessionID:         &sessionID,
-					ForkPending:       &forkPending,
-					CacheGeneration:   &cacheGen,
-					Goal:              goal,
-					AvailableCommands: &cmds,
-					ImportedDir:       &imported,
+					ContextWindowID: &ctxWindow,
+					SessionID:       &sessionID,
+					ForkPending:     &forkPending,
+					Goal:            goal,
+					ImportedDir:     &imported,
 				}); err != nil {
 					t.Fatalf("PatchThread metadata: %v", err)
 				}
+				env.engine.SetThreadCacheGeneration(th.ID, cacheGen)
 
 				reqCh := make(chan agent.RunRequest, 4)
 				env.runner.mu.Lock()
@@ -1391,6 +1390,10 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					BotsDefaultPermission:       "Bypass",
 					BotsAutoScanOrca:            true,
 				}
+				hostBefore, err := env.engine.HostSettings(t.Context())
+				if err != nil {
+					t.Fatalf("HostSettings before presentation: %v", err)
+				}
 				if err := env.engine.UpdatePresentation(pres); err != nil {
 					t.Fatalf("UpdatePresentation: %v", err)
 				}
@@ -1398,8 +1401,22 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Load: %v", err)
 				}
+				hostAfter, err := env.engine.HostSettings(t.Context())
+				if err != nil || !reflect.DeepEqual(hostBefore, hostAfter) {
+					t.Fatalf("UpdatePresentation changed host settings: before=%+v after=%+v err=%v", hostBefore, hostAfter, err)
+				}
 				wantPrefs := config.DefaultPreferences()
 				pres.ApplyTo(&wantPrefs)
+				// Host-owned settings stay on their dedicated mutation path.
+				wantPrefs.WorktreeRoot = hostBefore.WorktreeRoot
+				wantPrefs.RunSetupScript = hostBefore.RunSetupScript
+				wantPrefs.EnabledAgents = append([]string(nil), hostBefore.EnabledAgents...)
+				if hostBefore.DefaultModels != nil {
+					wantPrefs.DefaultModels = make(map[string]string, len(hostBefore.DefaultModels))
+					for k, v := range hostBefore.DefaultModels {
+						wantPrefs.DefaultModels[k] = v
+					}
+				}
 				gotPres := config.PresentationFromPreferences(loaded)
 				wantPres := config.PresentationFromPreferences(wantPrefs)
 				if !reflect.DeepEqual(gotPres, wantPres) {
@@ -1554,6 +1571,146 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				snap, _ = env.backend.ThreadByID(th.ID)
 				if snap.Status != "ready" || !snap.Unread {
 					t.Fatalf("failed transition: status=%q unread=%v", snap.Status, snap.Unread)
+				}
+			})
+		}
+	})
+
+	t.Run("DeniedApprovalKeepsTurnRunningAndDrainsQueuedFollowUp", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				reqCh := make(chan agent.RunRequest, 4)
+				releaseFirst := make(chan struct{})
+				env.runner.mu.Lock()
+				env.runner.onStart = func(runCtx context.Context, req agent.RunRequest, emit func(agent.Event)) {
+					reqCh <- req
+					if req.Prompt == "first" {
+						emit(agent.Event{
+							Kind:             agent.EventApproval,
+							ApprovalID:       "ap-deny-contract",
+							ApprovalHeadline: "Run blocked command",
+							ToolLabel:        "Bash",
+							ToolCommand:      "echo blocked",
+						})
+						select {
+						case <-releaseFirst:
+							emit(agent.Event{Kind: agent.EventDone})
+						case <-runCtx.Done():
+						}
+						return
+					}
+					emit(agent.Event{Kind: agent.EventDone})
+				}
+				env.runner.mu.Unlock()
+
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "claude", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "first"}); err != nil {
+					t.Fatalf("SendMessage first: %v", err)
+				}
+				if req := env.waitRequest(t, reqCh); req.Prompt != "first" {
+					t.Fatalf("first turn prompt = %q", req.Prompt)
+				}
+				env.waitForEvent(t, events, "approval.requested")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil || snap.Status != "waiting" {
+					t.Fatalf("waiting state = %q err=%v", snap.Status, err)
+				}
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "queued follow-up"}); err != nil {
+					t.Fatalf("SendMessage queued: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.queue")
+				if _, err := env.backend.ResolveApproval("ap-deny-contract", "denied"); err != nil {
+					t.Fatalf("ResolveApproval denied: %v", err)
+				}
+				snap, err = env.backend.ThreadByID(th.ID)
+				if err != nil || snap.Status != "running" {
+					t.Fatalf("denied approval status = %q err=%v, want running while turn continues", snap.Status, err)
+				}
+				if pending := env.backend.Snapshot().Approvals; len(pending) != 0 {
+					t.Fatalf("denied approval still pending: %+v", pending)
+				}
+				close(releaseFirst)
+				if req := env.waitRequest(t, reqCh); req.Prompt != "queued follow-up" {
+					t.Fatalf("queued follow-up did not drain: prompt=%q", req.Prompt)
+				}
+				env.waitForEvent(t, events, "thread.finished")
+				snap, err = env.backend.ThreadByID(th.ID)
+				if err != nil || snap.Status != "ready" || len(snap.QueuedMessages) != 0 {
+					t.Fatalf("drained final thread = %+v err=%v", snap, err)
+				}
+			})
+		}
+	})
+
+	t.Run("CICheckResultOwnsUnreadAndPersists", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				env.runner.mu.Lock()
+				env.runner.onStart = func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+					emit(agent.Event{Kind: agent.EventText, Text: "pushed"})
+					emit(agent.Event{Kind: agent.EventDone})
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "push"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.finished")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				msgID := snap.Messages[len(snap.Messages)-1].ID
+				ci := []config.SavedCI{{Head: "0123456789012345678901234567890123456789", Branch: "feat/ci", Started: 1}}
+				if err := env.engine.PatchMessagePresentation(th.ID, msgID, core.MessagePatch{CI: &ci}); err != nil {
+					t.Fatalf("PatchMessagePresentation: %v", err)
+				}
+				unread := false
+				if _, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{Unread: &unread}); err != nil {
+					t.Fatalf("UpdateThread unread=false: %v", err)
+				}
+				raw := "https://github.com/example-owner/mock-project/pull/42"
+				changed, err := env.engine.ApplyCIResult(th.ID, core.CIResult{
+					URL: raw, Head: ci[0].Head, Branch: "feat/ci", Result: string(git.CheckPassed), HasPR: true,
+				})
+				if err != nil || !changed {
+					t.Fatalf("ApplyCIResult = (%v, %v)", changed, err)
+				}
+				snap, err = env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := snap.Messages[len(snap.Messages)-1].CI
+				if !snap.Unread || len(got) != 1 || got[0].Result != string(git.CheckPassed) || got[0].URL != raw {
+					t.Fatalf("CI transition state: unread=%v ci=%+v", snap.Unread, got)
+				}
+				loaded, err := config.Load(env.prefsPath)
+				if err != nil || len(loaded.Threads) != 1 || !loaded.Threads[0].Unread {
+					t.Fatalf("persisted unread missing: %+v, %v", loaded.Threads, err)
+				}
+				saved, err := config.LoadThreadMessages(env.prefsPath, th.ID)
+				if err != nil || len(saved) == 0 || len(saved[len(saved)-1].CI) != 1 || saved[len(saved)-1].CI[0].Result != string(git.CheckPassed) {
+					t.Fatalf("persisted CI result missing: %+v, %v", saved, err)
+				}
+				changed, err = env.engine.ApplyCIResult(th.ID, core.CIResult{
+					URL: raw, Head: ci[0].Head, Branch: "feat/ci", Result: string(git.CheckPassed), HasPR: true,
+				})
+				if err != nil || changed {
+					t.Fatalf("repeated ApplyCIResult = (%v, %v), want no-op", changed, err)
 				}
 			})
 		}

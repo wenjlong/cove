@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -127,6 +128,39 @@ func (a *App) recordCI(raw string, pr git.PullRequest) {
 	a.applyCI(raw, pr.HeadRefOID, pr.CI, &pr)
 }
 
+// syncMissingEngineCISidecars mirrors only CI watches the Engine does not yet
+// know about, avoiding overwriting newer canonical results from another host.
+func (a *App) syncMissingEngineCISidecars(eng *core.Engine, th *Thread) {
+	canonical, err := eng.ThreadByID(th.ID)
+	if err != nil {
+		return
+	}
+	known := make(map[string]map[string]bool, len(canonical.Messages))
+	for _, msg := range canonical.Messages {
+		heads := make(map[string]bool, len(msg.CI))
+		for _, watch := range msg.CI {
+			heads[watch.Head] = true
+		}
+		known[msg.ID] = heads
+	}
+	for _, msg := range th.Messages {
+		if msg == nil || len(msg.CI) == 0 {
+			continue
+		}
+		missing := false
+		heads := known[msg.ID]
+		for _, watch := range msg.CI {
+			if !heads[watch.Head] {
+				missing = true
+				break
+			}
+		}
+		if missing {
+			a.persistEngineMessageSidecars(th, msg)
+		}
+	}
+}
+
 // A nil current PR means this is a late commit-only response. It can finish
 // an existing watch but must never claim a new one or replace a newer result.
 func (a *App) applyCI(raw, head string, result git.CheckState, current *git.PullRequest) {
@@ -138,6 +172,30 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		if current != nil && !a.prMatchesWorkspace(th, raw, *current) {
 			continue
 		}
+		if th == nil {
+			continue
+		}
+		// Engine-owned threads apply CI state and unread transitions inside
+		// the Engine so paired clients observe the same state.
+		if !th.IsDemo && !a.usingBackgroundClient() {
+			eng, err := a.ensureEngineThread(th)
+			if err == nil && eng != nil {
+				a.syncMissingEngineCISidecars(eng, th)
+				in := core.CIResult{URL: raw, Head: head, Result: string(result), HasPR: current != nil}
+				if current != nil {
+					in.Branch = current.HeadRefName
+				}
+				if engineChanged, err := eng.ApplyCIResult(th.ID, in); err == nil && engineChanged {
+					a.renderThreadFromEngine(th.ID)
+					if a.canSyncSignals() {
+						bumpSig(th.turnRev)
+					}
+					changed = true
+				}
+				continue
+			}
+		}
+		// Demo Fixtures and background-run client mode render CI locally.
 		threadChanged := false
 		for _, msg := range th.Messages {
 			for i := range msg.CI {

@@ -235,7 +235,7 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 		a.markChat()
 		return true
 	}
-	_, _ = eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, "steer")
+	_, _ = eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, string(engineQueueSteer))
 	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
 	a.markChat()
@@ -263,7 +263,7 @@ func (a *App) engineContinueQueuedTasks(th *Thread) {
 	if eng == nil || !eng.HasActiveRun(th.ID) {
 		return
 	}
-	if ok, err := eng.UpdateQueue(context.Background(), th.ID, first.ID, "steer"); err != nil || !ok {
+	if ok, err := eng.UpdateQueue(context.Background(), th.ID, first.ID, string(engineQueueSteer)); err != nil || !ok {
 		return
 	}
 	a.renderThreadFromEngine(th.ID)
@@ -287,7 +287,7 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
 		return false
 	}
-	ok, err := eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, "send")
+	ok, err := eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, string(engineQueueSend))
 	if err != nil {
 		// The turn may have finished between queueing and steering; if the
 		// message was already promoted by normal draining it is still handled.
@@ -313,12 +313,21 @@ func (a *App) engineMoveQueuedMessage(t *Thread, messageID string, to int) bool 
 	return true
 }
 
-func (a *App) engineQueueAction(t *Thread, messageID, action string) bool {
+type engineQueueOp string
+
+const (
+	engineQueuePromote engineQueueOp = "promote"
+	engineQueueRemove  engineQueueOp = "remove"
+	engineQueueSend    engineQueueOp = "send"
+	engineQueueSteer   engineQueueOp = "steer"
+)
+
+func (a *App) engineQueueAction(t *Thread, messageID string, action engineQueueOp) bool {
 	eng := a.engineThread(t)
 	if eng == nil {
 		return false
 	}
-	ok, err := eng.UpdateQueue(context.Background(), t.ID, messageID, action)
+	ok, err := eng.UpdateQueue(context.Background(), t.ID, messageID, string(action))
 	if err != nil || !ok {
 		return false
 	}
@@ -351,7 +360,7 @@ func (a *App) engineClearQueue(t *Thread) bool {
 		}
 	}
 	for _, id := range ids {
-		_, _ = eng.UpdateQueue(context.Background(), t.ID, id, "remove")
+		_, _ = eng.UpdateQueue(context.Background(), t.ID, id, string(engineQueueRemove))
 	}
 	a.renderThreadFromEngine(t.ID)
 	a.markChat()

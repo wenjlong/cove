@@ -856,14 +856,14 @@ func (a *App) savePreferences() {
 func (a *App) savePreferencesAfter(onSaved func(error)) {
 	if a.PrefsPath == "" {
 		if onSaved != nil {
-			onSaved(errors.New("Cove preferences path is unavailable"))
+			onSaved(errors.New(i18n.T(a.currentLocaleTag(), "error.preferencesPathUnavailable")))
 		}
 		return
 	}
 	eng := a.ensureEngine()
 	if eng == nil {
 		if onSaved != nil {
-			onSaved(errors.New("Cove engine is unavailable"))
+			onSaved(errors.New(i18n.T(a.currentLocaleTag(), "error.engineUnavailable")))
 		}
 		return
 	}
@@ -897,11 +897,8 @@ func (a *App) configureEnginePersistence(eng *core.Engine) {
 }
 
 func (a *App) workspacePresentation() config.Presentation {
-	var enabled, quotaAgents []string
+	var quotaAgents []string
 	for _, m := range availableModels {
-		if a.EnabledAgents[m.Provider] {
-			enabled = append(enabled, string(m.Provider))
-		}
 		if a.quota.tracked[m.Provider] {
 			quotaAgents = append(quotaAgents, string(m.Provider))
 		}
@@ -946,15 +943,6 @@ func (a *App) workspacePresentation() config.Presentation {
 			sidebar.CollapsedWorktrees[key] = true
 		}
 	}
-	var defaultModels map[string]string
-	for k, v := range a.DefaultModels {
-		if v != "" {
-			if defaultModels == nil {
-				defaultModels = make(map[string]string, len(a.DefaultModels))
-			}
-			defaultModels[string(k)] = v
-		}
-	}
 	var defaultEfforts map[string]string
 	for k, v := range a.DefaultEfforts {
 		if v != "" {
@@ -989,10 +977,8 @@ func (a *App) workspacePresentation() config.Presentation {
 		Onboarded:                   !a.ShowOnboarding,
 		Locale:                      a.LocaleOverride,
 		HistoryChecked:              maps.Clone(a.historyChecked),
-		EnabledAgents:               enabled,
 		QuotaAgents:                 quotaAgents,
 		LastProvider:                string(a.LastProvider),
-		DefaultModels:               defaultModels,
 		DefaultEfforts:              defaultEfforts,
 		DefaultModes:                defaultModes,
 		LastBaseBranches:            lastBaseBranches,
@@ -1006,9 +992,7 @@ func (a *App) workspacePresentation() config.Presentation {
 		FontSize:                    a.EffectiveFontSize(),
 		UIFont:                      strings.TrimSpace(a.UIFont),
 		MonoFont:                    strings.TrimSpace(a.MonoFont),
-		WorktreeRoot:                a.WorktreeRoot,
 		BaseBranch:                  a.DefaultBaseBranch,
-		RunSetupScript:              a.RunSetupScript,
 		TmuxPersist:                 a.TmuxPersist,
 		NotifyApproval:              a.NotifyApproval,
 		NotifyComplete:              a.NotifyComplete,
@@ -2616,7 +2600,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 		return false
 	}
 	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
-		if a.engineQueueAction(t, qm.ID, "send") {
+		if a.engineQueueAction(t, qm.ID, engineQueueSend) {
 			if c != nil {
 				c.Toast(a.t("toast.steeredMessage"))
 			}
@@ -2658,7 +2642,7 @@ func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 func (a *App) promoteQueuedMessage(t *Thread, idx int) {
 	if t != nil && idx > 0 && idx < len(t.Queue) {
 		if a.engineThread(t) != nil && !a.usingBackgroundClient() {
-			a.engineQueueAction(t, t.Queue[idx].ID, "promote")
+			a.engineQueueAction(t, t.Queue[idx].ID, engineQueuePromote)
 			return
 		}
 	}
@@ -2671,7 +2655,7 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	}
 	qm := t.Queue[idx]
 	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
-		if a.engineQueueAction(t, qm.ID, "remove") {
+		if a.engineQueueAction(t, qm.ID, engineQueueRemove) {
 			tab.ComposerInput = qm.Text
 			tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 			tab.Attachments = cloneAttachments(qm.Attachments)
@@ -2692,7 +2676,7 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 		return
 	}
 	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
-		a.engineQueueAction(t, t.Queue[idx].ID, "remove")
+		a.engineQueueAction(t, t.Queue[idx].ID, engineQueueRemove)
 		return
 	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
@@ -2936,6 +2920,59 @@ func (a *App) hasOnlyDemoRepos() bool {
 	return true
 }
 
+// newEngineThreadSpec holds the workspace-specific fields for a new thread
+// whose initial turn runs on *core.Engine.
+type newEngineThreadSpec struct {
+	ID           string
+	RepoID       string
+	Title        string
+	Branch       string
+	BaseBranch   string
+	WorktreePath string
+	Workspace    WorkspaceMode
+	Provider     Provider
+	ModelID      string
+	Effort       string
+	ServiceTier  string
+	ModelLabel   string
+	Mode         agent.PermissionMode
+	RefreshDiffs bool
+}
+
+func (a *App) openEngineNewThread(tab *ChatTab, spec newEngineThreadSpec, msg QueuedMessage) *Thread {
+	th := &Thread{
+		ID:           spec.ID,
+		RepoID:       spec.RepoID,
+		Title:        spec.Title,
+		Branch:       spec.Branch,
+		BaseBranch:   spec.BaseBranch,
+		WorktreePath: spec.WorktreePath,
+		Workspace:    spec.Workspace,
+		Provider:     spec.Provider,
+		ModelID:      spec.ModelID,
+		Effort:       spec.Effort,
+		ServiceTier:  spec.ServiceTier,
+		ModelLabel:   spec.ModelLabel,
+		Mode:         spec.Mode,
+		Status:       StatusRunning,
+		Elapsed:      "0m 00s",
+		IsDemo:       false,
+	}
+	a.Threads = append([]*Thread{th}, a.Threads...)
+	tab.bindThread(th)
+	tab.NewPrompt = ""
+	tab.Attachments = nil
+	tab.clearWorktreeTarget()
+	tab.ForceScrollBottom = true
+	a.ActiveThreadID = th.ID
+	a.ActiveFileIdx = 0
+	a.startEngineNewThreadTurn(tab, th, msg)
+	if spec.RefreshDiffs {
+		a.refreshThreadDiffsAsync(th, nil, false)
+	}
+	return th
+}
+
 func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	prompt := strings.TrimSpace(tab.NewPrompt)
 	atts := cloneAttachments(tab.Attachments)
@@ -2986,7 +3023,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		a.rememberModelSelection(model.Provider, modelID, effort, !isDemo)
 		a.rememberModeSelection(model.Provider, mode, !isDemo)
 		if !isDemo && a.Runner != nil && !a.usingBackgroundClient() {
-			th := &Thread{
+			a.openEngineNewThread(tab, newEngineThreadSpec{
 				ID:          id,
 				Title:       title,
 				Workspace:   WorkspaceQuick,
@@ -2996,19 +3033,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 				ServiceTier: tab.NewServiceTier,
 				ModelLabel:  displayLabel,
 				Mode:        mode,
-				Status:      StatusRunning,
-				Elapsed:     "0m 00s",
-				IsDemo:      false,
-			}
-			a.Threads = append([]*Thread{th}, a.Threads...)
-			tab.bindThread(th)
-			tab.NewPrompt = ""
-			tab.Attachments = nil
-			tab.clearWorktreeTarget()
-			tab.ForceScrollBottom = true
-			a.ActiveThreadID = th.ID
-			a.ActiveFileIdx = 0
-			a.startEngineNewThreadTurn(tab, th, QueuedMessage{Text: prompt, Attachments: atts})
+			}, QueuedMessage{Text: prompt, Attachments: atts})
 			return
 		}
 		reply := &Message{
@@ -3091,7 +3116,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			}
 		}
 		if !repo.IsDemo && a.Runner != nil && !a.usingBackgroundClient() {
-			th := &Thread{
+			a.openEngineNewThread(tab, newEngineThreadSpec{
 				ID:           id,
 				RepoID:       repo.ID,
 				Title:        title,
@@ -3105,22 +3130,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 				ServiceTier:  tab.NewServiceTier,
 				ModelLabel:   displayLabel,
 				Mode:         mode,
-				Status:       StatusRunning,
-				Elapsed:      "0m 00s",
-				IsDemo:       false,
-			}
-			a.Threads = append([]*Thread{th}, a.Threads...)
-			tab.bindThread(th)
-			tab.NewPrompt = ""
-			tab.Attachments = nil
-			tab.clearWorktreeTarget()
-			tab.ForceScrollBottom = true
-			a.ActiveThreadID = th.ID
-			a.ActiveFileIdx = 0
-			a.startEngineNewThreadTurn(tab, th, QueuedMessage{Text: prompt, Attachments: atts})
-			if a.threadHasGitDiffs(th) {
-				a.refreshThreadDiffsAsync(th, nil, false)
-			}
+				RefreshDiffs: true,
+			}, QueuedMessage{Text: prompt, Attachments: atts})
 			return
 		}
 		reply := &Message{
@@ -3206,7 +3217,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			targetBase = base
 		}
 		if !tab.TargetIsDemo && a.Runner != nil && !a.usingBackgroundClient() {
-			th := &Thread{
+			a.openEngineNewThread(tab, newEngineThreadSpec{
 				ID:           id,
 				RepoID:       targetRepoID,
 				Title:        title,
@@ -3220,20 +3231,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 				ServiceTier:  tab.NewServiceTier,
 				ModelLabel:   displayLabel,
 				Mode:         mode,
-				Status:       StatusRunning,
-				Elapsed:      "0m 00s",
-				IsDemo:       false,
-			}
-			a.Threads = append([]*Thread{th}, a.Threads...)
-			tab.bindThread(th)
-			tab.NewPrompt = ""
-			tab.Attachments = nil
-			tab.clearWorktreeTarget()
-			tab.ForceScrollBottom = true
-			a.ActiveThreadID = th.ID
-			a.ActiveFileIdx = 0
-			a.startEngineNewThreadTurn(tab, th, QueuedMessage{Text: prompt, Attachments: atts})
-			a.refreshThreadDiffsAsync(th, nil, false)
+				RefreshDiffs: true,
+			}, QueuedMessage{Text: prompt, Attachments: atts})
 			return
 		}
 		reply := &Message{
@@ -3562,9 +3561,13 @@ func (a *App) rememberModelSelection(prov Provider, modelID, effort string, pers
 		a.DefaultEfforts = map[Provider]string{}
 	}
 	changed := a.LastProvider != prov || a.DefaultModels[prov] != modelID || a.DefaultEfforts[prov] != effort
+	modelChanged := a.DefaultModels[prov] != modelID
 	a.LastProvider = prov
 	a.DefaultModels[prov] = modelID
 	a.DefaultEfforts[prov] = effort
+	if modelChanged && (persist || a.Engine != nil) {
+		a.updateEngineHostSettings(core.HostSettingsUpdate{DefaultModels: map[string]string{string(prov): modelID}})
+	}
 	if persist && changed {
 		a.savePreferences()
 	}

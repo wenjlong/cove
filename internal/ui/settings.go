@@ -7,6 +7,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/extsync"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -1167,6 +1168,7 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 				return
 			}
 			a.EnabledAgents[prov] = next
+			a.updateEngineHostSettings(core.HostSettingsUpdate{EnabledAgents: a.enabledAgentIDs()})
 			if next {
 				a.offerHistory(prov)
 			}
@@ -1779,6 +1781,8 @@ func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
 				ui.Box().Style(s.Width(250)).Children(func() {
 					components.TextField(pal, "set-wt-root", a.sig.worktreeRoot, "~/.worktrees").OnSubmit(func() {
 						a.WorktreeRoot = a.sig.worktreeRoot.Peek()
+						root := a.WorktreeRoot
+						a.updateEngineHostSettings(core.HostSettingsUpdate{WorktreeRoot: &root})
 						a.savePreferences()
 					})
 				})
@@ -1798,6 +1802,8 @@ func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
 			components.SettingRow(pal, setupT, setupD, func() {
 				components.Switch(pal, "sw-setup", a.sig.runSetupScript, setupT, func(next bool) {
 					a.RunSetupScript = next
+					setup := next
+					a.updateEngineHostSettings(core.HostSettingsUpdate{RunSetupScript: &setup})
 					a.savePreferences()
 				})
 			})

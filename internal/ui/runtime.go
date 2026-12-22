@@ -981,8 +981,9 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			th.RunHandle = nil
 			th.Status = StatusReady
 			if !a.startEngineNewThreadTurn(nil, th, queued) {
-				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": "workspace engine is unavailable"})
-				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": "workspace engine is unavailable"})
+				errText := i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable")
+				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": errText})
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": errText})
 			}
 		})
 	}()

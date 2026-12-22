@@ -54,9 +54,10 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 	}
 	goal := &config.SavedGoal{ID: "g-1", Objective: "Ship it", Status: "active"}
 	sessionID, cacheGen := "session-1", "thread-gen-"
-	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sessionID, CacheGeneration: &cacheGen, Goal: goal}); err != nil {
+	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sessionID, Goal: goal}); err != nil {
 		t.Fatal(err)
 	}
+	eng.SetThreadCacheGeneration(th.ID, cacheGen)
 
 	_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
 	defer unsub()
@@ -336,8 +337,17 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 
 	// Claude expands /review only when not advertised, and AutoNote handoff replaces the prompt.
 	claudeReqCh := make(chan agent.RunRequest, 2)
-	runner.onStart = func(_ context.Context, req agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
-		claudeReqCh <- req
+	claudeCommands := make(chan []agent.SlashCommand, 2)
+	runner.onStart = func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.Prompt == "advertise-commands" {
+			if cmds := <-claudeCommands; len(cmds) > 0 {
+				emit(agent.Event{Kind: agent.EventCommands, Commands: cmds})
+			}
+			emit(agent.Event{Kind: agent.EventDone})
+		} else {
+			claudeReqCh <- req
+			emit(agent.Event{Kind: agent.EventDone})
+		}
 		done := make(chan struct{})
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
@@ -346,10 +356,30 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmds := []agent.SlashCommand{{Name: "compact"}}
-	if _, err := eng.PatchThread(claude.ID, ThreadPatch{AvailableCommands: &cmds}); err != nil {
-		t.Fatal(err)
+	_, _, claudeEvents, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
+	defer unsub()
+	waitClaudeFinished := func() {
+		t.Helper()
+		for {
+			select {
+			case ev := <-claudeEvents:
+				if ev.Kind == "thread.finished" {
+					return
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for claude turn to finish")
+			}
+		}
 	}
+	advertise := func(cmds []agent.SlashCommand) {
+		t.Helper()
+		claudeCommands <- cmds
+		if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{Text: "advertise-commands"}); err != nil {
+			t.Fatal(err)
+		}
+		waitClaudeFinished()
+	}
+	advertise([]agent.SlashCommand{{Name: "compact"}})
 	if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{Text: "/review thing"}); err != nil {
 		t.Fatal(err)
 	}
@@ -361,10 +391,8 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for claude request")
 	}
-	cmds = []agent.SlashCommand{{Name: "review"}}
-	if _, err := eng.PatchThread(claude.ID, ThreadPatch{AvailableCommands: &cmds}); err != nil {
-		t.Fatal(err)
-	}
+	waitClaudeFinished()
+	advertise([]agent.SlashCommand{{Name: "review"}})
 	if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{
 		Text:    "/review thing",
 		Handoff: &Handoff{Context: "  hidden context  ", Snapshot: "snap", AutoNote: true},
@@ -378,6 +406,121 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for second claude request")
+	}
+	waitClaudeFinished()
+}
+
+func TestQueuedAutoDrainRunsAfterTurnAndFinishHookBeforeNextTurn(t *testing.T) {
+	releaseFirst := make(chan struct{})
+	started := make(chan string, 4)
+	runner := &fakeRunner{onStart: func(runCtx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.Prompt == "first" {
+			started <- req.Prompt
+			select {
+			case <-releaseFirst:
+				emit(agent.Event{Kind: agent.EventText, Text: "first done"})
+				emit(agent.Event{Kind: agent.EventDone})
+			case <-runCtx.Done():
+			}
+		} else {
+			emit(agent.Event{Kind: agent.EventText, Text: "second done"})
+			emit(agent.Event{Kind: agent.EventDone})
+		}
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+
+	var (
+		mu          sync.Mutex
+		order       []string
+		msgPrompts  = map[string]string{}
+		finishCount = 0
+		allFinished = make(chan struct{}, 1)
+	)
+	record := func(step string) {
+		mu.Lock()
+		order = append(order, step)
+		mu.Unlock()
+	}
+	recordLocked := func(step string) {
+		order = append(order, step)
+	}
+	eng, err := NewEngine(Options{
+		Runner:                runner,
+		DisableHookServer:     true,
+		DisableStartupRefresh: true,
+		BeforeTurn: func(_ context.Context, _ string, req *agent.RunRequest) func() {
+			prompt := req.Prompt
+			record("before:" + prompt)
+			return func() { record("after:" + prompt) }
+		},
+		OnTurnStart: func(_, messageID string, req agent.RunRequest) {
+			record("start:" + req.Prompt)
+			mu.Lock()
+			msgPrompts[messageID] = req.Prompt
+			mu.Unlock()
+		},
+		OnTurnFinish: func(_, messageID string, _ agent.TurnOutcome) {
+			mu.Lock()
+			prompt := msgPrompts[messageID]
+			recordLocked("finish:" + prompt)
+			finishCount++
+			done := finishCount == 2
+			mu.Unlock()
+			if done {
+				select {
+				case allFinished <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	th, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "first"}); err != nil {
+		t.Fatalf("SendMessage first: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first turn")
+	}
+	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "second"}); err != nil {
+		t.Fatalf("SendMessage second: %v", err)
+	}
+	close(releaseFirst)
+	select {
+	case <-allFinished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued turn finish hooks")
+	}
+
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	index := func(step string) int {
+		for i, s := range got {
+			if s == step {
+				return i
+			}
+		}
+		return -1
+	}
+	for _, want := range []string{"after:first", "finish:first", "after:second", "finish:second", "before:second", "start:second"} {
+		if index(want) < 0 {
+			t.Fatalf("missing hook step %q in %v", want, got)
+		}
+	}
+	if index("after:first") > index("before:second") || index("finish:first") > index("before:second") {
+		t.Fatalf("finishing turn hooks must run before the queued turn starts: %v", got)
 	}
 }
 

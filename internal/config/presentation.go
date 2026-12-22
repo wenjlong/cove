@@ -1,11 +1,16 @@
 package config
 
-import "maps"
+import "reflect"
 
 // Presentation holds the desktop-owned preference fields persisted by the
 // Workspace Engine. Repositories and thread metadata/messages are owned by the
 // Engine itself; UI hosts update these presentation fields through the Engine's
 // mutation path so every save is serialized by the single writer.
+//
+// WorktreeRoot, RunSetupScript, EnabledAgents, and DefaultModels are host-owned
+// settings (see HostSettingsUpdate). They remain on Presentation for snapshot
+// compatibility, but ApplyTo intentionally leaves them untouched so async
+// desktop saves cannot clobber remote UpdateHostSettings changes.
 type Presentation struct {
 	Onboarded                   bool
 	Locale                      string
@@ -56,138 +61,114 @@ type Presentation struct {
 	BotsAutoScanOrca            bool
 }
 
-// PresentationFromPreferences captures every non-repo/thread field from p.
-func PresentationFromPreferences(p Preferences) Presentation {
-	return Presentation{
-		Onboarded:                   p.Onboarded,
-		Locale:                      p.Locale,
-		HistoryChecked:              maps.Clone(p.HistoryChecked),
-		EnabledAgents:               append([]string(nil), p.EnabledAgents...),
-		QuotaAgents:                 append([]string(nil), p.QuotaAgents...),
-		LastProvider:                p.LastProvider,
-		DefaultModels:               maps.Clone(p.DefaultModels),
-		DefaultEfforts:              maps.Clone(p.DefaultEfforts),
-		DefaultModes:                maps.Clone(p.DefaultModes),
-		LastBaseBranches:            maps.Clone(p.LastBaseBranches),
-		ChatLayout:                  cloneSavedPane(p.ChatLayout),
-		Sidebar:                     cloneSavedSidebar(p.Sidebar),
-		WorkspaceName:               p.WorkspaceName,
-		ExternalEditor:              p.ExternalEditor,
-		ThemeMode:                   p.ThemeMode,
-		CompactDensity:              p.CompactDensity,
-		DiffLayout:                  p.DiffLayout,
-		FontSize:                    p.FontSize,
-		UIFont:                      p.UIFont,
-		MonoFont:                    p.MonoFont,
-		WorktreeRoot:                p.WorktreeRoot,
-		BaseBranch:                  p.BaseBranch,
-		RunSetupScript:              p.RunSetupScript,
-		TmuxPersist:                 p.TmuxPersist,
-		NotifyApproval:              p.NotifyApproval,
-		NotifyComplete:              p.NotifyComplete,
-		HookPort:                    p.HookPort,
-		HideHookOutput:              p.HideHookOutput,
-		DisableAutoUpdate:           p.DisableAutoUpdate,
-		SkippedVersion:              p.SkippedVersion,
-		BackgroundRuns:              cloneBoolPtr(p.BackgroundRuns),
-		PreventSleep:                p.PreventSleep,
-		MobileSyncEnabled:           cloneBoolPtr(p.MobileSyncEnabled),
-		MobileSyncNetwork:           p.MobileSyncNetwork,
-		CustomSyncURL:               p.CustomSyncURL,
-		RelayEnabled:                p.RelayEnabled,
-		RelayURL:                    p.RelayURL,
-		RelayHostID:                 p.RelayHostID,
-		ExternalSyncOnStartup:       p.ExternalSyncOnStartup,
-		ExternalSyncSkipOrcaFolders: p.ExternalSyncSkipOrcaFolders,
-		ExternalSyncIncludeArchived: p.ExternalSyncIncludeArchived,
-		ExternalSyncOrcaPath:        p.ExternalSyncOrcaPath,
-		ExternalSyncT3CodePath:      p.ExternalSyncT3CodePath,
-		BotsResidentEnabled:         cloneBoolPtr(p.BotsResidentEnabled),
-		BotsMobilePushNeedsYou:      cloneBoolPtr(p.BotsMobilePushNeedsYou),
-		BotsDefaultPermission:       p.BotsDefaultPermission,
-		BotsAutoScanOrca:            p.BotsAutoScanOrca,
-	}
+// hostOwnedPresentationFields are updated through UpdateHostSettings instead of
+// the presentation mutation path.
+var hostOwnedPresentationFields = map[string]struct{}{
+	"WorktreeRoot":   {},
+	"RunSetupScript": {},
+	"EnabledAgents":  {},
+	"DefaultModels":  {},
 }
 
-// ApplyTo copies the presentation fields onto dst without touching Repos/Threads.
-// Maps, slices, pointers, and layout trees are cloned so the Engine never shares
-// mutable UI state.
+// PresentationFromPreferences captures every non-repo/thread field from p.
+func PresentationFromPreferences(p Preferences) Presentation {
+	var out Presentation
+	copySameNamedFields(reflect.ValueOf(&out).Elem(), reflect.ValueOf(p), nil)
+	return out
+}
+
+// ApplyTo copies the presentation-owned fields onto dst without touching
+// Repos/Threads or host-owned settings. Maps, slices, pointers, and layout
+// trees are cloned so the Engine never shares mutable UI state.
 func (p Presentation) ApplyTo(dst *Preferences) {
 	if dst == nil {
 		return
 	}
-	dst.Onboarded = p.Onboarded
-	dst.Locale = p.Locale
-	dst.HistoryChecked = maps.Clone(p.HistoryChecked)
-	dst.EnabledAgents = append([]string(nil), p.EnabledAgents...)
-	dst.QuotaAgents = append([]string(nil), p.QuotaAgents...)
-	dst.LastProvider = p.LastProvider
-	dst.DefaultModels = maps.Clone(p.DefaultModels)
-	dst.DefaultEfforts = maps.Clone(p.DefaultEfforts)
-	dst.DefaultModes = maps.Clone(p.DefaultModes)
-	dst.LastBaseBranches = maps.Clone(p.LastBaseBranches)
-	dst.ChatLayout = cloneSavedPane(p.ChatLayout)
-	dst.Sidebar = cloneSavedSidebar(p.Sidebar)
-	dst.WorkspaceName = p.WorkspaceName
-	dst.ExternalEditor = p.ExternalEditor
-	dst.ThemeMode = p.ThemeMode
-	dst.CompactDensity = p.CompactDensity
-	dst.DiffLayout = p.DiffLayout
-	dst.FontSize = p.FontSize
-	dst.UIFont = p.UIFont
-	dst.MonoFont = p.MonoFont
-	dst.WorktreeRoot = p.WorktreeRoot
-	dst.BaseBranch = p.BaseBranch
-	dst.RunSetupScript = p.RunSetupScript
-	dst.TmuxPersist = p.TmuxPersist
-	dst.NotifyApproval = p.NotifyApproval
-	dst.NotifyComplete = p.NotifyComplete
-	dst.HookPort = p.HookPort
-	dst.HideHookOutput = p.HideHookOutput
-	dst.DisableAutoUpdate = p.DisableAutoUpdate
-	dst.SkippedVersion = p.SkippedVersion
-	dst.BackgroundRuns = cloneBoolPtr(p.BackgroundRuns)
-	dst.PreventSleep = p.PreventSleep
-	dst.MobileSyncEnabled = cloneBoolPtr(p.MobileSyncEnabled)
-	dst.MobileSyncNetwork = p.MobileSyncNetwork
-	dst.CustomSyncURL = p.CustomSyncURL
-	dst.RelayEnabled = p.RelayEnabled
-	dst.RelayURL = p.RelayURL
-	dst.RelayHostID = p.RelayHostID
-	dst.ExternalSyncOnStartup = p.ExternalSyncOnStartup
-	dst.ExternalSyncSkipOrcaFolders = p.ExternalSyncSkipOrcaFolders
-	dst.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
-	dst.ExternalSyncOrcaPath = p.ExternalSyncOrcaPath
-	dst.ExternalSyncT3CodePath = p.ExternalSyncT3CodePath
-	dst.BotsResidentEnabled = cloneBoolPtr(p.BotsResidentEnabled)
-	dst.BotsMobilePushNeedsYou = cloneBoolPtr(p.BotsMobilePushNeedsYou)
-	dst.BotsDefaultPermission = p.BotsDefaultPermission
-	dst.BotsAutoScanOrca = p.BotsAutoScanOrca
+	copySameNamedFields(reflect.ValueOf(dst).Elem(), reflect.ValueOf(p), hostOwnedPresentationFields)
 }
 
-func cloneBoolPtr(v *bool) *bool {
-	if v == nil {
-		return nil
+// copySameNamedFields copies exported fields with matching names and types from
+// src to dst, cloning reference values so callers never share mutable state.
+// Keeping this reflective avoids maintaining three parallel field lists.
+func copySameNamedFields(dst, src reflect.Value, skip map[string]struct{}) {
+	if !dst.IsValid() || !src.IsValid() || dst.Kind() != reflect.Struct || src.Kind() != reflect.Struct {
+		return
 	}
-	cp := *v
-	return &cp
-}
-
-func cloneSavedPane(p *SavedPane) *SavedPane {
-	if p == nil {
-		return nil
+	srcType := src.Type()
+	srcFields := make(map[string]reflect.Value, srcType.NumField())
+	for i := 0; i < srcType.NumField(); i++ {
+		field := srcType.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		srcFields[field.Name] = src.Field(i)
 	}
-	cp := *p
-	cp.Tabs = append([]SavedTab(nil), p.Tabs...)
-	cp.First = cloneSavedPane(p.First)
-	cp.Second = cloneSavedPane(p.Second)
-	return &cp
+	dstType := dst.Type()
+	for i := 0; i < dstType.NumField(); i++ {
+		field := dstType.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		if skip != nil {
+			if _, ok := skip[field.Name]; ok {
+				continue
+			}
+		}
+		srcField, ok := srcFields[field.Name]
+		if !ok || srcField.Type() != field.Type {
+			continue
+		}
+		dstField := dst.Field(i)
+		if !dstField.CanSet() {
+			continue
+		}
+		dstField.Set(clonePresentationValue(srcField))
+	}
 }
 
-func cloneSavedSidebar(s SavedSidebar) SavedSidebar {
-	cp := s
-	cp.CollapsedRepos = maps.Clone(s.CollapsedRepos)
-	cp.WorktreeNames = maps.Clone(s.WorktreeNames)
-	cp.CollapsedWorktrees = maps.Clone(s.CollapsedWorktrees)
-	return cp
+func clonePresentationValue(v reflect.Value) reflect.Value {
+	if !v.IsValid() {
+		return v
+	}
+	switch v.Kind() {
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(clonePresentationValue(iter.Key()), clonePresentationValue(iter.Value()))
+		}
+		return out
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(clonePresentationValue(v.Index(i)))
+		}
+		return out
+	case reflect.Pointer:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.New(v.Type().Elem())
+		out.Elem().Set(clonePresentationValue(v.Elem()))
+		return out
+	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			field := v.Type().Field(i)
+			if !field.IsExported() || !out.Field(i).CanSet() {
+				continue
+			}
+			out.Field(i).Set(clonePresentationValue(v.Field(i)))
+		}
+		return out
+	default:
+		return v
+	}
 }

@@ -492,8 +492,9 @@ func (e *Engine) SetSaveDelegate(fn func(config.WorkspaceUpdate) error) {
 }
 
 // UpdatePresentation is the narrow UI presentation-state mutation path. It
-// applies every UI-owned field and persists the complete workspace under the
-// Engine lock so saves cannot skip fields or race Engine mutations.
+// applies UI-owned fields under the Engine lock without touching host-owned
+// settings (WorktreeRoot, RunSetupScript, EnabledAgents, DefaultModels), so an
+// async desktop save cannot clobber UpdateHostSettings changes.
 func (e *Engine) UpdatePresentation(p config.Presentation) error {
 	e.mu.Lock()
 	p.ApplyTo(&e.prefs)
@@ -1631,12 +1632,26 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	resolved := *target
 
 	if th := e.findThreadLocked(threadID); th != nil {
-		if approvedBool {
+		active := e.activeRuns[threadID] != nil
+		stillWaiting := e.hasPendingApprovalLocked(threadID) ||
+			len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion()
+		switch {
+		case active && stillWaiting:
+			th.Status = "waiting"
+		case active:
 			th.Status = "running"
-			th.Snippet = "已允许执行，Agent 继续运行中…"
-		} else {
+			if approvedBool {
+				th.Snippet = "已允许执行，Agent 继续运行中…"
+			} else {
+				th.Snippet = "命令已拒绝，Agent 继续运行中…"
+			}
+		default:
 			th.Status = "ready"
-			th.Snippet = "命令已拒绝，等待进一步指示"
+			if approvedBool {
+				th.Snippet = "已允许执行，Agent 继续运行中…"
+			} else {
+				th.Snippet = "命令已拒绝，等待进一步指示"
+			}
 		}
 		th.UpdatedAt = time.Now().UTC()
 	}
@@ -2382,7 +2397,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	// A failed or explicitly cancelled turn leaves its follow-ups paused.
 	advance := !e.closed && len(th.queue) > 0 && run.outcome == "" && th.Status == "running" && !e.hasPendingApprovalLocked(threadID)
 	message := &th.Messages[len(th.Messages)-1]
-	if th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
+	if !advance && (th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID)) {
 		th.Status = "ready"
 	}
 	message.IsStreaming = false
@@ -2404,64 +2419,99 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	}
 	message.Questions = slices.DeleteFunc(slices.Clone(message.Questions), func(q Questionnaire) bool { return !q.Async || run.outcome != "" || advance })
 	th.UpdatedAt = time.Now().UTC()
+	var (
+		next         queuedMessage
+		hasNext      bool
+		notification *ThreadNotification
+		saveErr      error
+		thSnap       Thread
+		runCount     int
+		pendCount    int
+		notifier     = e.notifier
+	)
 	if advance {
-		next := th.queue[0]
+		next = th.queue[0]
 		th.queue = slices.Delete(th.queue, 0, 1)
-		if err := e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments, false); err == nil && run.journal != nil {
+		hasNext = true
+	} else {
+		if run.outcome != agent.TurnCancelled {
+			th.Unread = true
+			if notifier != nil {
+				var n ThreadNotification
+				if run.outcome == "" {
+					if parsed, ok := agent.ExtractQuestionPrompt(message.Text); ok &&
+						message.Role == "assistant" && NormalizeProvider(th.Provider) != agent.ProviderCodex {
+						q := Questionnaire{ID: message.ID + "-text", Items: parsed.Questions}
+						n = ThreadNotification{
+							Kind:     ThreadNotificationQuestion,
+							Thread:   cloneThread(th, false),
+							Message:  cloneNotificationMessage(*message),
+							Question: cloneNotificationQuestion(q),
+						}
+					} else if len(message.Questions) > 0 {
+						// Async questions were already announced when raised; a
+						// pending follow-up still suppresses a completion alert.
+					} else {
+						n = ThreadNotification{
+							Kind:    ThreadNotificationCompleted,
+							Thread:  cloneThread(th, false),
+							Message: cloneNotificationMessage(*message),
+						}
+					}
+				} else {
+					kind := ThreadNotificationFailed
+					if run.outcome == agent.TurnInterrupted {
+						kind = ThreadNotificationInterrupted
+					}
+					n = ThreadNotification{
+						Kind:      kind,
+						Thread:    cloneThread(th, false),
+						Message:   cloneNotificationMessage(*message),
+						ErrorText: run.errText,
+						Reason:    run.reason,
+					}
+				}
+				if n.Kind != "" {
+					notification = &n
+				}
+			}
+		}
+		saveErr = e.persistThreadMessagesLocked(th)
+		e.persistLocked()
+		thSnap = cloneThread(th, false)
+		runCount, pendCount = e.countsLocked()
+	}
+	e.mu.Unlock()
+
+	if advance {
+		// Finish the desktop turn hooks for the completed run before starting
+		// the queued follow-up so its inline diff card and finish sidecars are
+		// attached to the right message.
+		if run.afterTurn != nil {
+			run.afterTurn()
+		}
+		e.deltas.flushThread(threadID)
+		if e.onTurnFinish != nil {
+			e.onTurnFinish(threadID, run.messageID, run.outcome)
+		}
+		e.mu.Lock()
+		cur := e.findThreadLocked(threadID)
+		canStart := cur != nil && !e.closed && cur.Status == "running" && !e.hasPendingApprovalLocked(threadID)
+		if !canStart {
+			if cur != nil && hasNext {
+				cur.queue = append([]queuedMessage{next}, cur.queue...)
+				_ = e.persistThreadMessagesLocked(cur)
+				_ = e.persistLocked()
+			}
+			e.mu.Unlock()
+			return
+		}
+		err := e.startTurnLocked(e.closeCtx, cur, next.message, next.input, next.attachments, false)
+		if err == nil && run.journal != nil {
 			e.journal.Acknowledge(run.journal.ID)
 		}
 		return
 	}
-	var notification *ThreadNotification
-	if run.outcome != agent.TurnCancelled {
-		th.Unread = true
-		notifier := e.notifier
-		if notifier != nil {
-			var n ThreadNotification
-			if run.outcome == "" {
-				if parsed, ok := agent.ExtractQuestionPrompt(message.Text); ok &&
-					message.Role == "assistant" && NormalizeProvider(th.Provider) != agent.ProviderCodex {
-					q := Questionnaire{ID: message.ID + "-text", Items: parsed.Questions}
-					n = ThreadNotification{
-						Kind:     ThreadNotificationQuestion,
-						Thread:   cloneThread(th, false),
-						Message:  cloneNotificationMessage(*message),
-						Question: cloneNotificationQuestion(q),
-					}
-				} else if len(message.Questions) > 0 {
-					// Async questions were already announced when raised; a
-					// pending follow-up still suppresses a completion alert.
-				} else {
-					n = ThreadNotification{
-						Kind:    ThreadNotificationCompleted,
-						Thread:  cloneThread(th, false),
-						Message: cloneNotificationMessage(*message),
-					}
-				}
-			} else {
-				kind := ThreadNotificationFailed
-				if run.outcome == agent.TurnInterrupted {
-					kind = ThreadNotificationInterrupted
-				}
-				n = ThreadNotification{
-					Kind:      kind,
-					Thread:    cloneThread(th, false),
-					Message:   cloneNotificationMessage(*message),
-					ErrorText: run.errText,
-					Reason:    run.reason,
-				}
-			}
-			if n.Kind != "" {
-				notification = &n
-			}
-		}
-	}
-	saveErr := e.persistThreadMessagesLocked(th)
-	e.persistLocked()
-	thSnap := cloneThread(th, false)
-	runCount, pendCount := e.countsLocked()
-	notifier := e.notifier
-	e.mu.Unlock()
 
 	if run.journal != nil && saveErr == nil {
 		e.journal.Acknowledge(run.journal.ID)

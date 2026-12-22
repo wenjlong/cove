@@ -30,7 +30,6 @@ type ThreadPatch struct {
 	CurrentTier       *string
 	Goal              *config.SavedGoal
 	ClearGoal         bool
-	Tasks             *[]agent.BackgroundTask
 	HandoffSource     *string
 	HandoffGoal       *string
 	ImportedDir       *string
@@ -42,8 +41,6 @@ type ThreadPatch struct {
 	PRNumber          *string
 	PRURL             *string
 	ReviewNotes       *[]config.SavedReviewNote
-	AvailableCommands *[]agent.SlashCommand
-	CacheGeneration   *string
 	Status            *string
 }
 
@@ -54,7 +51,6 @@ type MessagePatch struct {
 	ChangedFiles   *[]DiffFile
 	CI             *[]config.SavedCI
 	CreatedPR      *config.SavedPRBadge
-	ClearCreatedPR bool
 	Approvals      *[]config.SavedApproval
 	SavedQuestions *[]byte
 }
@@ -268,10 +264,6 @@ func (e *Engine) PatchThread(threadID string, in ThreadPatch) (Thread, error) {
 		th.Goal = cloneSavedGoal(in.Goal)
 		changed = true
 	}
-	if in.Tasks != nil {
-		th.Tasks = slices.Clone(*in.Tasks)
-		changed = true
-	}
 	if in.HandoffSource != nil {
 		th.HandoffSource = *in.HandoffSource
 		changed = true
@@ -315,14 +307,6 @@ func (e *Engine) PatchThread(threadID string, in ThreadPatch) (Thread, error) {
 	if in.ReviewNotes != nil {
 		th.ReviewNotes = slices.Clone(*in.ReviewNotes)
 		th.reviewNotes = slices.Clone(*in.ReviewNotes)
-		changed = true
-	}
-	if in.AvailableCommands != nil {
-		th.AvailableCommands = slices.Clone(*in.AvailableCommands)
-		changed = true
-	}
-	if in.CacheGeneration != nil {
-		th.CacheGeneration = strings.TrimSpace(*in.CacheGeneration)
 		changed = true
 	}
 	if in.Status != nil {
@@ -447,9 +431,7 @@ func (e *Engine) PatchMessagePresentation(threadID, messageID string, in Message
 	if in.CI != nil {
 		target.CI = slices.Clone(*in.CI)
 	}
-	if in.ClearCreatedPR {
-		target.CreatedPR = nil
-	} else if in.CreatedPR != nil {
+	if in.CreatedPR != nil {
 		pr := *in.CreatedPR
 		target.CreatedPR = &pr
 	}

@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/git"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -511,6 +513,185 @@ func TestDesktopQueueAndSteerThroughEngine(t *testing.T) {
 	})
 	turn.finish()
 	frameUntil(t, tester, "steered turn finished", func() bool { return th.Status == StatusReady })
+}
+
+func TestDesktopCIResultOwnedByEngineMarksUnreadAndPersists(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	th, _ := prepareEngineTurnTestThread(app)
+	const raw = "https://github.com/example-owner/mock-project/pull/42"
+	head := strings.Repeat("a", 40)
+	th.Messages = []*Message{
+		{ID: "msg-user-push", IsUser: true, Text: "git push"},
+		{ID: "msg-reply-push", Text: "Pushed", CI: []config.SavedCI{{Head: head, Branch: "feat/ci", URL: raw, Started: 1}}},
+	}
+	if !app.persistEngineThreadTranscript(th) {
+		t.Fatal("failed to register transcript with Engine")
+	}
+	app.Sync()
+	tester.Frame()
+	eng := app.ensureEngine()
+	read := false
+	if _, err := eng.UpdateThread(t.Context(), th.ID, core.UpdateThreadInput{Unread: &read}); err != nil {
+		t.Fatalf("UpdateThread unread=false: %v", err)
+	}
+	app.renderThreadFromEngine(th.ID)
+	tester.Frame()
+	if th.Unread {
+		t.Fatal("thread should start read")
+	}
+
+	app.applyCI(raw, head, git.CheckPassed, nil)
+	frameUntil(t, tester, "Engine-owned CI result", func() bool {
+		return th.Unread && len(th.Messages) >= 2 &&
+			len(th.Messages[1].CI) == 1 && th.Messages[1].CI[0].Result == string(git.CheckPassed)
+	})
+	canonical, err := eng.ThreadByID(th.ID)
+	if err != nil || !canonical.Unread || len(canonical.Messages) < 2 ||
+		canonical.Messages[len(canonical.Messages)-1].CI[0].Result != string(git.CheckPassed) {
+		t.Fatalf("canonical CI state = %+v, %v", canonical, err)
+	}
+	loaded, err := config.Load(app.PrefsPath)
+	if err != nil || len(loaded.Threads) != 1 || !loaded.Threads[0].Unread {
+		t.Fatalf("persisted unread missing: %+v, %v", loaded.Threads, err)
+	}
+	saved, err := config.LoadThreadMessages(app.PrefsPath, th.ID)
+	if err != nil || len(saved) < 2 || len(saved[len(saved)-1].CI) != 1 || saved[len(saved)-1].CI[0].Result != string(git.CheckPassed) {
+		t.Fatalf("persisted CI result missing: %+v, %v", saved, err)
+	}
+}
+
+func TestDesktopQueuedAutoDrainRunsFinishHookAndInlineDiff(t *testing.T) {
+	repoDir := t.TempDir()
+	initSynthGitRepo(t, repoDir, "main")
+
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	runner := newDesktopEngineRunner()
+	app.Runner = runner
+	th, tab := prepareEngineTurnTestThread(app)
+	th.RepoID = "repo-inline"
+	th.BaseBranch = "main"
+	th.WorktreePath = repoDir
+	th.Workspace = WorkspaceMainRepo
+	app.Repos = append(app.Repos, Repo{ID: "repo-inline", Name: "inline", Path: repoDir, BaseBranch: "main"})
+	app.Sync()
+	tester.Frame()
+
+	tab.ComposerInput = "first inline turn"
+	app.Sync()
+	tester.Frame()
+	app.sendMessageInTab(app.focusedPane(), tab)
+	turn := nextDesktopEngineTurn(t, tester, runner)
+
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Sample\n\nFirst turn edit.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tab.ComposerInput = "queued inline follow-up"
+	app.Sync()
+	tester.Frame()
+	app.sendMessageInTab(app.focusedPane(), tab)
+	frameUntil(t, tester, "queued inline follow-up", func() bool {
+		return len(th.Queue) == 1 && th.Queue[0].Text == "queued inline follow-up"
+	})
+
+	turn.finish()
+	next := nextDesktopEngineTurn(t, tester, runner)
+	if next.req.Prompt != "queued inline follow-up" {
+		t.Fatalf("queued follow-up prompt = %q", next.req.Prompt)
+	}
+	finishLog := "✓ "
+	frameUntil(t, tester, "first queued turn finish hook and inline diff", func() bool {
+		if len(th.Messages) < 2 {
+			return false
+		}
+		firstReply := th.Messages[1]
+		hasFinishLog := false
+		for _, line := range th.TerminalLogs {
+			if strings.HasPrefix(line, finishLog) {
+				hasFinishLog = true
+				break
+			}
+		}
+		return hasFinishLog && firstReply.InlineDiff != nil && len(firstReply.InlineDiff.Files) == 1 &&
+			firstReply.InlineDiff.Files[0].Path == "README.md" && !firstReply.ThinkingLive
+	})
+	if th.Messages[1].ThinkingLive {
+		t.Fatal("finishing queued turn remained streaming while the next turn runs")
+	}
+	next.finish()
+	frameUntil(t, tester, "queued follow-up finished", func() bool {
+		return th.Status == StatusReady && len(th.Queue) == 0
+	})
+}
+
+func TestDesktopDeniedApprovalKeepsRunningAndDrainsQueuedTurn(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	runner := newDesktopEngineRunner()
+	app.Runner = runner
+	th, tab := prepareEngineTurnTestThread(app)
+	tester.Frame()
+
+	tab.ComposerInput = "first desktop turn"
+	app.Sync()
+	tester.Frame()
+	app.sendMessageInTab(app.focusedPane(), tab)
+	turn := nextDesktopEngineTurn(t, tester, runner)
+	turn.emitEvent(agent.Event{
+		Kind:             agent.EventApproval,
+		ApprovalID:       "ap-desktop-deny",
+		ApprovalHeadline: "Run blocked command",
+		ToolLabel:        "Bash",
+		ToolCommand:      "echo blocked",
+	})
+	frameUntil(t, tester, "denial approval card", func() bool {
+		return th.Status == StatusWaiting && len(th.Messages) >= 2 && len(th.Messages[len(th.Messages)-1].Approvals) == 1
+	})
+
+	tab.ComposerInput = "queued after denial"
+	app.Sync()
+	tester.Frame()
+	app.sendMessageInTab(app.focusedPane(), tab)
+	frameUntil(t, tester, "queued follow-up", func() bool {
+		return len(th.Queue) == 1 && th.Queue[0].Text == "queued after denial"
+	})
+
+	tester.Frame()
+	if err := tester.Click(app.t("chat.deny")); err != nil {
+		t.Fatalf("click deny: %v", err)
+	}
+	var decision desktopEngineApproval
+	gotDecision := false
+	frameUntil(t, tester, "denied approval resolved through Engine", func() bool {
+		if !gotDecision {
+			select {
+			case decision = <-turn.approvals:
+				gotDecision = true
+			default:
+				return false
+			}
+			if decision.id != "ap-desktop-deny" || decision.decision != agent.ApprovalDeny {
+				t.Fatalf("denied approval decision = %+v", decision)
+			}
+		}
+		return th.Status == StatusRunning && len(th.Queue) == 1
+	})
+	canonical, err := app.ensureEngine().ThreadByID(th.ID)
+	if err != nil || canonical.Status != "running" || len(canonical.QueuedMessages) != 1 {
+		t.Fatalf("canonical state after denial = %+v, %v", canonical, err)
+	}
+
+	turn.finish()
+	next := nextDesktopEngineTurn(t, tester, runner)
+	if next.req.Prompt != "queued after denial" {
+		t.Fatalf("queued follow-up did not drain after denied approval: %q", next.req.Prompt)
+	}
+	next.finish()
+	frameUntil(t, tester, "queued follow-up finished", func() bool {
+		return th.Status == StatusReady && len(th.Queue) == 0
+	})
 }
 
 func TestDesktopAgentStartFailureThroughEngine(t *testing.T) {

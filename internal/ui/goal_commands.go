@@ -192,7 +192,7 @@ func (a *App) discardGoalControls(t *Thread, all bool) {
 			}
 		}
 		for _, id := range removeIDs {
-			a.engineQueueAction(t, id, "remove")
+			a.engineQueueAction(t, id, engineQueueRemove)
 		}
 		return
 	}

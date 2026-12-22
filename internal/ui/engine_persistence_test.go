@@ -9,6 +9,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/i18n"
 
 	"github.com/egoist/mygo"
 )
@@ -74,6 +75,70 @@ func TestDesktopAppSavePresentationThroughEngine(t *testing.T) {
 	}
 	if app.Engine == nil {
 		t.Fatal("desktop save did not route through core.Engine")
+	}
+}
+
+func TestDesktopSavePreferencesErrorsUseCurrentLocale(t *testing.T) {
+	app, _ := newHeadlessApp(false, "fr")
+	defer app.Close()
+	done := make(chan error, 1)
+	app.savePreferencesAfter(func(err error) { done <- err })
+	err := <-done
+	want := i18n.T("fr", "error.preferencesPathUnavailable")
+	if err == nil || err.Error() != want {
+		t.Fatalf("save error = %v, want localized %q", err, want)
+	}
+}
+
+func TestDesktopPresentationSavePreservesRemoteHostSettings(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.ThemeMode = 1
+	app.WorktreeRoot = filepath.Join(t.TempDir(), "desktop-stale-root")
+	app.RunSetupScript = false
+	app.EnabledAgents = map[Provider]bool{ProviderClaude: true}
+	app.DefaultModels = map[Provider]string{ProviderClaude: "claude-stale-model"}
+	eng := app.ensureEngine()
+	tester.Frame()
+
+	newRoot := filepath.Join(t.TempDir(), "remote-root")
+	setup := true
+	if _, err := eng.UpdateHostSettings(t.Context(), core.HostSettingsUpdate{
+		WorktreeRoot:   &newRoot,
+		RunSetupScript: &setup,
+		EnabledAgents:  []string{"codex"},
+		DefaultModels:  map[string]string{"codex": "gpt-5-codex"},
+	}); err != nil {
+		t.Fatalf("UpdateHostSettings: %v", err)
+	}
+
+	// The desktop UI still holds pre-update host values; its async presentation
+	// save must not clobber the remote host-settings update.
+	app.ThemeMode = 2
+	done := make(chan error, 1)
+	app.savePreferencesAfter(func(err error) { done <- err })
+	if err := <-done; err != nil {
+		t.Fatalf("savePreferencesAfter: %v", err)
+	}
+	loaded, err := config.Load(app.PrefsPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.ThemeMode != 2 {
+		t.Fatalf("presentation save skipped ThemeMode: %+v", loaded)
+	}
+	if loaded.WorktreeRoot != newRoot || !loaded.RunSetupScript ||
+		len(loaded.EnabledAgents) != 1 || loaded.EnabledAgents[0] != "codex" ||
+		loaded.DefaultModels["codex"] != "gpt-5-codex" {
+		t.Fatalf("desktop presentation save clobbered host settings: root=%q setup=%v agents=%v models=%v",
+			loaded.WorktreeRoot, loaded.RunSetupScript, loaded.EnabledAgents, loaded.DefaultModels)
+	}
+	got, err := eng.HostSettings(t.Context())
+	if err != nil || got.WorktreeRoot != newRoot || !got.RunSetupScript ||
+		len(got.EnabledAgents) != 1 || got.EnabledAgents[0] != "codex" ||
+		got.DefaultModels["codex"] != "gpt-5-codex" {
+		t.Fatalf("HostSettings = %+v, %v", got, err)
 	}
 }
 

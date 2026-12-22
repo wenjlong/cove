@@ -13,6 +13,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/i18n"
 )
 
 func (a *App) muteEngineEcho(fn func()) {
@@ -323,6 +324,7 @@ func (a *App) seedEngineFromDesktopState(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
+	a.seedEngineHostSettings(eng)
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			eng.UpsertRepo(engineRepoRecord(r))
@@ -363,7 +365,7 @@ func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
 	}
 	eng := a.ensureEngine()
 	if eng == nil {
-		return nil, errors.New("workspace engine is unavailable")
+		return nil, errors.New(i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable"))
 	}
 	a.configureEnginePersistence(eng)
 	if _, err := eng.ThreadByID(t.ID); err == nil {

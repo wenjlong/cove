@@ -3536,6 +3536,32 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		isDemo := a.Runner == nil && a.hasOnlyDemoRepos()
 		a.rememberModelSelection(model.Provider, modelID, effort, !isDemo)
 		a.rememberModeSelection(model.Provider, mode, !isDemo)
+		if !isDemo && a.Runner != nil && !a.usingBackgroundClient() {
+			th := &Thread{
+				ID:          id,
+				Title:       title,
+				Workspace:   WorkspaceQuick,
+				Provider:    model.Provider,
+				ModelID:     modelID,
+				Effort:      effort,
+				ServiceTier: tab.NewServiceTier,
+				ModelLabel:  displayLabel,
+				Mode:        mode,
+				Status:      StatusRunning,
+				Elapsed:     "0m 00s",
+				IsDemo:      false,
+			}
+			a.Threads = append([]*Thread{th}, a.Threads...)
+			tab.bindThread(th)
+			tab.NewPrompt = ""
+			tab.Attachments = nil
+			tab.clearWorktreeTarget()
+			tab.ForceScrollBottom = true
+			a.ActiveThreadID = th.ID
+			a.ActiveFileIdx = 0
+			a.startEngineNewThreadTurn(tab, th, QueuedMessage{Text: prompt, Attachments: atts})
+			return
+		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
 			ThinkingLive: !isDemo && a.Runner != nil,
@@ -3613,6 +3639,39 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			if mainBase == "" {
 				mainBase = base
 			}
+		}
+		if !repo.IsDemo && a.Runner != nil && !a.usingBackgroundClient() {
+			th := &Thread{
+				ID:           id,
+				RepoID:       repo.ID,
+				Title:        title,
+				Branch:       mainBranch,
+				BaseBranch:   mainBase,
+				WorktreePath: repo.Path,
+				Workspace:    WorkspaceMainRepo,
+				Provider:     model.Provider,
+				ModelID:      modelID,
+				Effort:       effort,
+				ServiceTier:  tab.NewServiceTier,
+				ModelLabel:   displayLabel,
+				Mode:         mode,
+				Status:       StatusRunning,
+				Elapsed:      "0m 00s",
+				IsDemo:       false,
+			}
+			a.Threads = append([]*Thread{th}, a.Threads...)
+			tab.bindThread(th)
+			tab.NewPrompt = ""
+			tab.Attachments = nil
+			tab.clearWorktreeTarget()
+			tab.ForceScrollBottom = true
+			a.ActiveThreadID = th.ID
+			a.ActiveFileIdx = 0
+			a.startEngineNewThreadTurn(tab, th, QueuedMessage{Text: prompt, Attachments: atts})
+			if a.threadHasGitDiffs(th) {
+				a.refreshThreadDiffsAsync(th, nil, false)
+			}
+			return
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
@@ -3694,6 +3753,37 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		targetBase := tab.TargetBaseBranch
 		if targetBase == "" {
 			targetBase = base
+		}
+		if !tab.TargetIsDemo && a.Runner != nil && !a.usingBackgroundClient() {
+			th := &Thread{
+				ID:           id,
+				RepoID:       targetRepoID,
+				Title:        title,
+				Branch:       targetBranch,
+				BaseBranch:   targetBase,
+				WorktreePath: tab.TargetWorktreePath,
+				Workspace:    WorkspaceWorktree,
+				Provider:     model.Provider,
+				ModelID:      modelID,
+				Effort:       effort,
+				ServiceTier:  tab.NewServiceTier,
+				ModelLabel:   displayLabel,
+				Mode:         mode,
+				Status:       StatusRunning,
+				Elapsed:      "0m 00s",
+				IsDemo:       false,
+			}
+			a.Threads = append([]*Thread{th}, a.Threads...)
+			tab.bindThread(th)
+			tab.NewPrompt = ""
+			tab.Attachments = nil
+			tab.clearWorktreeTarget()
+			tab.ForceScrollBottom = true
+			a.ActiveThreadID = th.ID
+			a.ActiveFileIdx = 0
+			a.startEngineNewThreadTurn(tab, th, QueuedMessage{Text: prompt, Attachments: atts})
+			a.refreshThreadDiffsAsync(th, nil, false)
+			return
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
@@ -3782,7 +3872,11 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		a.startRealWorktreeAndAgentWithImages(repo, th, reply, agentPrompt, imagePaths)
+		if a.engineTurnEligible(th) {
+			a.startRealWorktreeAndEngineTurn(repo, th, reply, QueuedMessage{Text: prompt, Attachments: atts})
+		} else {
+			a.startRealWorktreeAndAgentWithImages(repo, th, reply, agentPrompt, imagePaths)
+		}
 		return
 	}
 

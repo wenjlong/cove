@@ -609,6 +609,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
 				th.tasks = tasks
+				a.engineContinueQueuedTasks(th)
 				a.markChat()
 			}
 		})
@@ -632,6 +633,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 					msg.completeActivity()
 				}
 				a.invalidateLocalImageChecks()
+				a.engineContinueQueuedTasks(th)
 				a.markChat()
 			}
 		})
@@ -929,6 +931,7 @@ func (a *App) onEngineBackgroundTasks(threadID string, tasks []agent.BackgroundT
 			return
 		}
 		th.tasks = slices.Clone(next)
+		a.engineContinueQueuedTasks(th)
 		a.markChat()
 		a.markSidebar()
 	})

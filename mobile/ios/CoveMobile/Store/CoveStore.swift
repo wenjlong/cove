@@ -30,12 +30,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
     public var id: Int { rawValue }
 
     public var title: String {
-        switch self {
-        case .inbox: "收件箱"
-        case .bots: "Bots"
-        case .projects: "仓库"
-        case .host: "主机"
-        }
+        localizedTitle(.current)
     }
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {
@@ -101,12 +96,15 @@ public final class CoveStore {
     public var isSyncing: Bool = false
     public var isPairingInProgress: Bool = false
     public var pairingErrorMessage: String? = nil
+    public private(set) var requiresRePair: Bool = false
+    private var hasLoadedSnapshotOnce: Bool = false
 
     // Navigation
     public var activeTab: RootTab = .inbox
     public var navigationPath: [String] = []
     public var detailTab: DetailTab = .chat
     public var inboxFilter: InboxFilter = .all
+    public var pendingDeepLink: URL? = nil
 
     // Workspace state (populated strictly from the connected host)
     public var host: HostProfile? = nil
@@ -142,9 +140,27 @@ public final class CoveStore {
     public var showCreateBotSheet: Bool = false
     public var showCreateGroupSheet: Bool = false
 
-    // Composer & Diff state
-    public var composerText: String = ""
-    public var composerChips: [ComposerChip] = []
+    // Composer & Diff state (drafts are isolated per session in memory)
+    private var composerTextByThread: [String: String] = [:]
+    private var composerChipsByThread: [String: [ComposerChip]] = [:]
+    var botChatDrafts: [BotLaneKey: String] = [:]
+    var botGroupDrafts: [String: String] = [:]
+    var botWorkerDrafts: [BotLaneKey: String] = [:]
+    public var composerText: String {
+        get { composerTextByThread[navigationPath.last ?? ""] ?? "" }
+        set { setComposerText(newValue, for: navigationPath.last ?? "") }
+    }
+    public var composerChips: [ComposerChip] {
+        get { composerChipsByThread[navigationPath.last ?? ""] ?? [] }
+        set {
+            let key = navigationPath.last ?? ""
+            if newValue.isEmpty {
+                composerChipsByThread.removeValue(forKey: key)
+            } else {
+                composerChipsByThread[key] = newValue
+            }
+        }
+    }
     private(set) var sendingAttachmentThreadIDs: Set<String> = []
     public var permissionMode: PermissionMode {
         didSet { defaults.set(permissionMode.rawValue, forKey: Self.permissionModeDefaultsKey) }
@@ -163,7 +179,7 @@ public final class CoveStore {
     }
     public var language: AppLanguage {
         didSet {
-            defaults.set(language.rawValue, forKey: Self.languageDefaultsKey)
+            defaults.set(language.rawValue, forKey: CoveL10n.languageDefaultsKey)
             notifications.configureCategories(
                 approveTitle: l10n.t("approval.allow"),
                 denyTitle: l10n.t("approval.deny")
@@ -180,7 +196,6 @@ public final class CoveStore {
         didSet { defaults.set(requireFaceIDForApprovals, forKey: Self.requireFaceIDDefaultsKey) }
     }
 
-    private static let languageDefaultsKey = "cove.mobile.language"
     private static let themeModeDefaultsKey = "cove.mobile.themeMode"
     private static let notifyApprovalsDefaultsKey = "cove.mobile.notifyApprovals"
     private static let liveActivitiesDefaultsKey = "cove.mobile.liveActivities"
@@ -196,13 +211,15 @@ public final class CoveStore {
 
     private var toastDismissTask: Task<Void, Never>?
     private var sseTask: Task<Void, Never>?
-    private var sseSyncTask: Task<Void, Never>?
+    internal var sseSyncTask: Task<Void, Never>?
     private var pendingSSENeedsThread = false
     private var pendingSSENeedsSnapshot = false
     private var pendingSSENeedsDiffs = false
     private var pendingSSEAckThreadIDs: Set<String> = []
+    internal var pendingSSEApprovalRequested = false
+    internal var pendingSSEFinishedThreadIDs: Set<String> = []
     private var lastEventSeq: UInt64 = 0
-    private var notifiedApprovalIDs: Set<String> = []
+    internal var notifiedApprovalIDs: Set<String> = []
 
     public init(
         client: (any CoveBackendClient)? = nil,
@@ -220,7 +237,7 @@ public final class CoveStore {
         self.backgroundTasks = backgroundTasks
         self.taskPermissions = defaults.dictionary(forKey: Self.taskPermissionsKey) as? [String: String] ?? [:]
 
-        if let savedLang = defaults.string(forKey: Self.languageDefaultsKey),
+        if let savedLang = defaults.string(forKey: CoveL10n.languageDefaultsKey),
            let parsed = AppLanguage(rawValue: savedLang) {
             self.language = parsed
         } else {
@@ -268,6 +285,7 @@ public final class CoveStore {
             await refreshSnapshot(silent: true, forceDiffs: false)
             await refreshBotsSnapshot(silent: true)
             await refreshDevices()
+            consumePendingDeepLink()
         }
     }
 
@@ -307,16 +325,17 @@ public final class CoveStore {
                 return merged
             }
             approvals = snap.approvals
+            requiresRePair = false
+            hasLoadedSnapshotOnce = true
 
             syncLiveActivity()
+            consumePendingDeepLink()
             if !silent {
                 CoveHaptics.notify(.success)
                 showToast(title: l10n.t("toast.syncedTitle"), subtitle: "\(updatedHost.name) · \(updatedHost.latencyMs)ms")
             }
         } catch CoveRemoteError.unauthorized {
-            host?.isOnline = false
-            host?.sseConnected = false
-            showToast(title: l10n.t("toast.authExpiredTitle"), subtitle: l10n.t("toast.authExpiredDesc"))
+            handleSSEUnauthorized()
         } catch {
             host?.isOnline = false
             host?.sseConnected = false
@@ -331,9 +350,21 @@ public final class CoveStore {
         liveClient = live
         client = live
         isLiveMode = true
+        requiresRePair = false
         botsSupported = true
         startSSELoop(live)
         startBotsSSELoop(live)
+    }
+
+    internal func handleSSEUnauthorized() {
+        sseTask?.cancel()
+        sseTask = nil
+        botsSSETask?.cancel()
+        botsSSETask = nil
+        requiresRePair = true
+        host?.isOnline = false
+        host?.sseConnected = false
+        showToast(title: l10n.t("toast.authExpiredTitle"), subtitle: l10n.t("toast.authExpiredDesc"))
     }
 
     public var connectionState: HostConnectionState {
@@ -380,9 +411,13 @@ public final class CoveStore {
                         await self.handleSSEFrame(frame)
                     }
                     self.host?.sseConnected = false
+                } catch CoveRemoteError.unauthorized {
+                    self.handleSSEUnauthorized()
+                    return
                 } catch {
                     self.host?.sseConnected = false
                 }
+                if Task.isCancelled { return }
                 try? await Task.sleep(for: .milliseconds(backoffMs))
                 backoffMs = min(backoffMs * 2, 5000)
             }
@@ -427,7 +462,7 @@ public final class CoveStore {
         backgroundTasks.end(id)
     }
 
-    private func handleSSEFrame(_ frame: CoveSSEFrame) async {
+    internal func handleSSEFrame(_ frame: CoveSSEFrame) async {
         // Coalesce rapid streaming frames onto a single non-blocking sync worker
         // so the SSE stream never stalls and every trailing delta or completion
         // event is guaranteed to trigger a follow-up fetch.
@@ -439,10 +474,12 @@ public final class CoveStore {
         if frame.event == "diff.updated" || frame.event == "thread.finished" || frame.event == "resync_required" {
             pendingSSENeedsDiffs = true
         }
-        let finishedThreadID: String? = (frame.event == "thread.finished")
-            ? extractSSEThreadID(from: frame.data)
-            : nil
-        let isApprovalRequested = (frame.event == "approval.requested")
+        if frame.event == "thread.finished", let tid = extractSSEThreadID(from: frame.data) {
+            pendingSSEFinishedThreadIDs.insert(tid)
+        }
+        if frame.event == "approval.requested" {
+            pendingSSEApprovalRequested = true
+        }
         if frame.event == "thread.finished" || frame.event == "approval.requested" || frame.event == "question.updated",
            let eventTID = extractSSEThreadID(from: frame.data),
            navigationPath.last == eventTID,
@@ -462,9 +499,13 @@ public final class CoveStore {
                 let needThread = self.pendingSSENeedsThread
                 let needSnap = self.pendingSSENeedsSnapshot
                 let needDiffs = self.pendingSSENeedsDiffs
+                let approvalRequested = self.pendingSSEApprovalRequested
+                let finishedThreadIDs = self.pendingSSEFinishedThreadIDs
                 self.pendingSSENeedsThread = false
                 self.pendingSSENeedsSnapshot = false
                 self.pendingSSENeedsDiffs = false
+                self.pendingSSEApprovalRequested = false
+                self.pendingSSEFinishedThreadIDs.removeAll()
 
                 if needThread, let openID = self.navigationPath.last {
                     let ack = self.pendingSSEAckThreadIDs.remove(openID) != nil
@@ -478,30 +519,41 @@ public final class CoveStore {
                     await self.refreshSnapshot(silent: true)
                 }
                 if self.notifyApprovals {
-                    if isApprovalRequested {
+                    if approvalRequested {
                         for gate in self.pendingApprovals where !self.notifiedApprovalIDs.contains(gate.id) {
                             self.notifiedApprovalIDs.insert(gate.id)
                             self.notifications.schedulePreviewApprovalNotification(gate: gate, delay: 0.2)
                         }
                     }
-                    if let tid = finishedThreadID,
-                       self.navigationPath.last != tid,
-                       let th = self.thread(id: tid) {
-                        self.notifications.scheduleThreadNotification(
-                            id: "cove-done-\(tid)-\(self.lastEventSeq)",
-                            threadID: tid,
-                            title: self.l10n.tf("notif.finishedTitle", ["title": th.title]),
-                            subtitle: "\(th.repoName) · \(th.branch)",
-                            body: th.snippet.isEmpty ? self.l10n.t("notif.finishedBody") : th.snippet,
-                            delay: 0.2
-                        )
+                    for tid in finishedThreadIDs where self.navigationPath.last != tid {
+                        if let th = self.thread(id: tid) {
+                            self.notifications.scheduleThreadNotification(
+                                id: "cove-done-\(tid)-\(self.lastEventSeq)",
+                                threadID: tid,
+                                title: self.l10n.tf("notif.finishedTitle", ["title": th.title]),
+                                subtitle: "\(th.repoName) · \(th.branch)",
+                                body: th.snippet.isEmpty ? self.l10n.t("notif.finishedBody") : th.snippet,
+                                delay: 0.2
+                            )
+                        }
                     }
                 }
                 // Short coalesce window if another delta arrived while fetching.
-                if self.pendingSSENeedsThread || self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs {
+                let hasMorePending = self.pendingSSENeedsThread
+                    || self.pendingSSENeedsSnapshot
+                    || self.pendingSSENeedsDiffs
+                    || self.pendingSSEApprovalRequested
+                    || !self.pendingSSEFinishedThreadIDs.isEmpty
+                if hasMorePending {
                     try? await Task.sleep(for: .milliseconds(50))
                 }
-            } while !Task.isCancelled && (self.pendingSSENeedsThread || self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs)
+            } while !Task.isCancelled && (
+                self.pendingSSENeedsThread
+                || self.pendingSSENeedsSnapshot
+                || self.pendingSSENeedsDiffs
+                || self.pendingSSEApprovalRequested
+                || !self.pendingSSEFinishedThreadIDs.isEmpty
+            )
         }
     }
 
@@ -679,24 +731,37 @@ public final class CoveStore {
         }
     }
 
+    public func consumePendingDeepLink() {
+        guard let url = pendingDeepLink else { return }
+        pendingDeepLink = nil
+        handleDeepLink(url)
+    }
+
     public func handleDeepLink(_ url: URL) {
-        guard url.scheme == "cove" else { return }
-        if url.host == "pair" {
+        guard url.scheme?.lowercased() == "cove", let host = url.host?.lowercased() else { return }
+        if host == "pair" {
+            pendingDeepLink = nil
             activeTab = .host
             Task {
                 await pairHost(qrPayload: url.absoluteString)
             }
-        } else if url.host == "thread" {
+        } else if host == "thread" {
             let tid = url.lastPathComponent
+            guard !tid.isEmpty, tid != "/" else { return }
             if thread(id: tid) != nil {
+                pendingDeepLink = nil
                 activeTab = .inbox
                 let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 let tabParam = comps?.queryItems?.first(where: { $0.name == "tab" })?.value
                 openThread(id: tid, tab: tabParam == "diff" ? .diff : .chat)
+            } else if !hasLoadedSnapshotOnce {
+                pendingDeepLink = url
             }
-        } else if url.host == "tab" {
+        } else if host == "tab" {
+            pendingDeepLink = nil
             navigationPath = []
-            switch url.lastPathComponent {
+            switch url.lastPathComponent.lowercased() {
+            case "bots": activeTab = .bots
             case "projects": activeTab = .projects
             case "host": activeTab = .host
             default: activeTab = .inbox
@@ -706,6 +771,17 @@ public final class CoveStore {
 
     // MARK: - Approvals (Desktop 3-Action Parity + Biometric Guard)
 
+    internal struct ApprovalRollbackSnapshot {
+        let approvalID: String
+        let previousDecision: ApprovalDecision?
+        let threadID: String
+        let previousStatus: ThreadStatus?
+        let previousSnippet: String?
+        let planMessageID: String?
+        let planStepIndex: Int?
+        let previousPlanStepStatus: PlanStep.Status?
+    }
+
     public func resolveApprovalWithAuth(id: String, decision: ApprovalDecision) async {
         if requireFaceIDForApprovals && decision != .denied {
             let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonApproval"))
@@ -714,26 +790,61 @@ public final class CoveStore {
                 return
             }
         }
-        resolveApproval(id: id, decision: decision)
+        guard let snapshot = applyOptimisticApproval(id: id, decision: decision) else { return }
+        if let activeClient = client {
+            await submitApprovalResolution(activeClient: activeClient, id: id, decision: decision, rollback: snapshot)
+        }
     }
 
     public func resolveApproval(id: String, decision: ApprovalDecision) {
-        guard let idx = approvals.firstIndex(where: { $0.id == id }) else { return }
+        guard let snapshot = applyOptimisticApproval(id: id, decision: decision) else { return }
+        if let activeClient = client {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.submitApprovalResolution(activeClient: activeClient, id: id, decision: decision, rollback: snapshot)
+            }
+        }
+    }
+
+    private func applyOptimisticApproval(id: String, decision: ApprovalDecision) -> ApprovalRollbackSnapshot? {
+        guard let idx = approvals.firstIndex(where: { $0.id == id }) else { return nil }
+        let previousDecision = approvals[idx].decision
+        let threadID = approvals[idx].threadID
+        let allowed = decision != .denied
+
+        var previousStatus: ThreadStatus? = nil
+        var previousSnippet: String? = nil
+        var planMessageID: String? = nil
+        var planStepIndex: Int? = nil
+        var previousPlanStepStatus: PlanStep.Status? = nil
+
+        if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
+            previousStatus = threads[tIdx].status
+            previousSnippet = threads[tIdx].snippet
+            if allowed,
+               let lastMsgIdx = threads[tIdx].messages.indices.last,
+               let stepIdx = threads[tIdx].messages[lastMsgIdx].planSteps.firstIndex(where: { $0.status == .inProgress }) {
+                planMessageID = threads[tIdx].messages[lastMsgIdx].id
+                planStepIndex = stepIdx
+                previousPlanStepStatus = threads[tIdx].messages[lastMsgIdx].planSteps[stepIdx].status
+            }
+        }
+
         withAnimation(CoveMotion.disclosure) {
             approvals[idx].decision = decision
         }
 
-        let threadID = approvals[idx].threadID
-        let allowed = decision != .denied
         if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
             withAnimation(CoveMotion.spring) {
                 threads[tIdx].status = allowed ? .running : .ready
                 threads[tIdx].snippet = allowed
-                    ? "已批准执行，Agent 正在继续运行…"
-                    : "命令已拒绝，等待你的进一步指示"
-                if allowed, let lastMsgIdx = threads[tIdx].messages.indices.last,
-                   let stepIdx = threads[tIdx].messages[lastMsgIdx].planSteps.firstIndex(where: { $0.status == .inProgress }) {
-                    threads[tIdx].messages[lastMsgIdx].planSteps[stepIdx].status = .done
+                    ? l10n.t("thread.approvalApprovedSnippet")
+                    : l10n.t("thread.approvalDeniedSnippet")
+                if let msgID = planMessageID,
+                   let stepIdx = planStepIndex,
+                   let mIdx = threads[tIdx].messages.firstIndex(where: { $0.id == msgID }),
+                   threads[tIdx].messages[mIdx].planSteps.indices.contains(stepIdx) {
+                    threads[tIdx].messages[mIdx].planSteps[stepIdx].status = .done
                 }
             }
         }
@@ -746,10 +857,51 @@ public final class CoveStore {
         showToast(title: title, subtitle: allowed ? l10n.t("toast.approvalResumed") : l10n.t("toast.approvalPaused"))
         syncLiveActivity()
 
-        if let activeClient = client {
-            Task {
-                try? await activeClient.resolveApproval(id: id, decision: decision)
+        return ApprovalRollbackSnapshot(
+            approvalID: id,
+            previousDecision: previousDecision,
+            threadID: threadID,
+            previousStatus: previousStatus,
+            previousSnippet: previousSnippet,
+            planMessageID: planMessageID,
+            planStepIndex: planStepIndex,
+            previousPlanStepStatus: previousPlanStepStatus
+        )
+    }
+
+    internal func submitApprovalResolution(
+        activeClient: any CoveBackendClient,
+        id: String,
+        decision: ApprovalDecision,
+        rollback: ApprovalRollbackSnapshot
+    ) async {
+        do {
+            try await activeClient.resolveApproval(id: id, decision: decision)
+        } catch {
+            if let aIdx = approvals.firstIndex(where: { $0.id == rollback.approvalID }) {
+                withAnimation(CoveMotion.disclosure) {
+                    approvals[aIdx].decision = rollback.previousDecision
+                }
             }
+            if let tIdx = threads.firstIndex(where: { $0.id == rollback.threadID }) {
+                withAnimation(CoveMotion.spring) {
+                    if let previousStatus = rollback.previousStatus {
+                        threads[tIdx].status = previousStatus
+                    }
+                    if let previousSnippet = rollback.previousSnippet {
+                        threads[tIdx].snippet = previousSnippet
+                    }
+                    if let msgID = rollback.planMessageID,
+                       let stepIdx = rollback.planStepIndex,
+                       let prevStepStatus = rollback.previousPlanStepStatus,
+                       let mIdx = threads[tIdx].messages.firstIndex(where: { $0.id == msgID }),
+                       threads[tIdx].messages[mIdx].planSteps.indices.contains(stepIdx) {
+                        threads[tIdx].messages[mIdx].planSteps[stepIdx].status = prevStepStatus
+                    }
+                }
+            }
+            syncLiveActivity()
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
         }
     }
 
@@ -762,7 +914,7 @@ public final class CoveStore {
         if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
             withAnimation(CoveMotion.spring) {
                 threads[tIdx].status = .waiting
-                threads[tIdx].snippet = "等待批准 \(approvals[idx].command.prefix(28))…"
+                threads[tIdx].snippet = l10n.tf("thread.approvalWaitingSnippet", ["command": String(approvals[idx].command.prefix(28))])
             }
         }
         syncLiveActivity()
@@ -770,15 +922,30 @@ public final class CoveStore {
 
     // MARK: - Composer, Chips & Diff Quoting
 
-    public func addChip(label: String, kind: ComposerChip.Kind) {
-        guard !composerChips.contains(where: { $0.label == label && $0.kind == kind }) else { return }
-        withAnimation(CoveMotion.chip) {
-            composerChips.append(ComposerChip(label: label, kind: kind))
+    public func composerText(for threadID: String) -> String {
+        composerTextByThread[threadID] ?? ""
+    }
+
+    public func setComposerText(_ text: String, for threadID: String) {
+        if text.isEmpty {
+            composerTextByThread.removeValue(forKey: threadID)
+        } else {
+            composerTextByThread[threadID] = text
         }
     }
 
-    func composerChips(for threadID: String) -> [ComposerChip] {
-        composerChips.filter { $0.attachmentThreadID == nil || $0.attachmentThreadID == threadID }
+    public func addChip(label: String, kind: ComposerChip.Kind, for threadID: String? = nil) {
+        let key = threadID ?? navigationPath.last ?? ""
+        var list = composerChipsByThread[key] ?? []
+        guard !list.contains(where: { $0.label == label && $0.kind == kind }) else { return }
+        withAnimation(CoveMotion.chip) {
+            list.append(ComposerChip(label: label, kind: kind))
+            composerChipsByThread[key] = list
+        }
+    }
+
+    public func composerChips(for threadID: String) -> [ComposerChip] {
+        composerChipsByThread[threadID] ?? []
     }
 
     func addAttachment(threadID: String, name: String, data: Data, isImage: Bool) {
@@ -789,19 +956,33 @@ public final class CoveStore {
             showToast(title: l10n.t("detail.attach"), subtitle: l10n.t("detail.attachmentLimit"))
             return
         }
-        composerChips.append(ComposerChip(
+        var list = composerChipsByThread[threadID] ?? []
+        list.append(ComposerChip(
             label: name, kind: isImage ? .image : .file, attachmentData: data, attachmentThreadID: threadID
         ))
+        composerChipsByThread[threadID] = list
     }
 
-    public func removeChip(id: String) {
+    public func removeChip(id: String, for threadID: String? = nil) {
         withAnimation(CoveMotion.chip) {
-            composerChips.removeAll { $0.id == id }
+            if let threadID {
+                composerChipsByThread[threadID]?.removeAll { $0.id == id }
+                if composerChipsByThread[threadID]?.isEmpty == true {
+                    composerChipsByThread.removeValue(forKey: threadID)
+                }
+            } else {
+                for key in Array(composerChipsByThread.keys) {
+                    composerChipsByThread[key]?.removeAll { $0.id == id }
+                    if composerChipsByThread[key]?.isEmpty == true {
+                        composerChipsByThread.removeValue(forKey: key)
+                    }
+                }
+            }
         }
     }
 
     public func quoteFileInChat(threadID: String, file: DiffFile) {
-        addChip(label: file.path, kind: .file)
+        addChip(label: file.path, kind: .file, for: threadID)
         withAnimation(CoveMotion.spring) {
             detailTab = .chat
         }
@@ -826,7 +1007,8 @@ public final class CoveStore {
             showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
             return
         }
-        let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftText = composerText(for: threadID)
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachedChips = composerChips(for: threadID)
         let hasUploads = attachedChips.contains { $0.attachmentData != nil }
         guard (!trimmed.isEmpty || hasUploads), let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
@@ -835,7 +1017,6 @@ public final class CoveStore {
         defer { if hasUploads { sendingAttachmentThreadIDs.remove(threadID) } }
 
         let mode = composerPermission(for: threads[tIdx])
-        let draftText = composerText
         let previousStatus = threads[tIdx].status
         let previousSnippet = threads[tIdx].snippet
         let waitsForHost = liveClient != nil && previousStatus != .ready
@@ -848,10 +1029,10 @@ public final class CoveStore {
             if !waitsForHost {
                 threads[tIdx].messages.append(userTurn)
                 threads[tIdx].status = .running
-                threads[tIdx].snippet = "正在思考并应用修改…"
+                threads[tIdx].snippet = l10n.t("thread.thinkingSnippet")
             }
-            composerText = ""
-            composerChips.removeAll { $0.attachmentThreadID == nil || $0.attachmentThreadID == threadID }
+            setComposerText("", for: threadID)
+            composerChipsByThread.removeValue(forKey: threadID)
         }
 
         let assistantID = UUID().uuidString
@@ -886,21 +1067,31 @@ public final class CoveStore {
             let questionPending: Bool
             if case CoveRemoteError.httpError(409, _) = error { questionPending = true }
             else { questionPending = false }
-            let restore = questionPending || hasUploads || waitsForHost
-            if let idx = threads.firstIndex(where: { $0.id == threadID }),
-               threads[idx].messages.contains(where: { $0.id == assistantID }) {
-                threads[idx].messages.removeAll { $0.id == assistantID || (restore && $0.id == userTurn.id) }
-                threads[idx].status = restore ? previousStatus : .ready
-                if restore { threads[idx].snippet = previousSnippet }
-                syncLiveActivity()
+            if !waitsForHost, let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                let hadOptimistic = threads[idx].messages.contains(where: { $0.id == userTurn.id || ($0.id == assistantID && $0.isStreaming && $0.text.isEmpty) })
+                if hadOptimistic {
+                    threads[idx].messages.removeAll {
+                        $0.id == userTurn.id || ($0.id == assistantID && $0.isStreaming && $0.text.isEmpty)
+                    }
+                    threads[idx].status = previousStatus
+                    threads[idx].snippet = previousSnippet
+                    syncLiveActivity()
+                }
             }
-            if restore, client != nil, threads.contains(where: { $0.id == threadID }) {
-                let active = navigationPath.last == threadID
-                if active && composerText.isEmpty { composerText = draftText }
-                let existingIDs = Set(composerChips.map(\.id))
-                composerChips.append(contentsOf: attachedChips.filter {
-                    !existingIDs.contains($0.id) && ($0.attachmentData != nil || active)
-                })
+            if client != nil, threads.contains(where: { $0.id == threadID }) {
+                let currentDraft = composerText(for: threadID)
+                if currentDraft.isEmpty {
+                    setComposerText(draftText, for: threadID)
+                } else if !draftText.isEmpty && !currentDraft.contains(draftText) {
+                    setComposerText("\(draftText)\n\(currentDraft)", for: threadID)
+                }
+                var existing = composerChipsByThread[threadID] ?? []
+                let existingIDs = Set(existing.map(\.id))
+                let restored = attachedChips.filter { !existingIDs.contains($0.id) }
+                if !restored.isEmpty {
+                    existing.insert(contentsOf: restored, at: 0)
+                    composerChipsByThread[threadID] = existing
+                }
             }
             if questionPending { await loadThreadMessagesOnlyIfLive(id: threadID) }
             showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
@@ -975,7 +1166,7 @@ public final class CoveStore {
 
     public func createNewTask(_ draft: NewTaskDraft) async {
         guard let activeClient = client else {
-            showToast(title: "尚未连接宿主机", subtitle: "请先配对电脑端 cove serve")
+            showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
             return
         }
         do {
@@ -1039,7 +1230,9 @@ public final class CoveStore {
                 threads.removeAll { $0.id == threadID }
                 threadPermissionOverrides.removeValue(forKey: threadID)
                 approvals.removeAll { $0.threadID == threadID }
-                composerChips.removeAll { $0.attachmentThreadID == threadID }
+                composerTextByThread.removeValue(forKey: threadID)
+                composerChipsByThread.removeValue(forKey: threadID)
+                selectedDiffFileIDByThread.removeValue(forKey: threadID)
                 if navigationPath.contains(threadID) {
                     navigationPath.removeAll { $0 == threadID }
                 }
@@ -1171,6 +1364,15 @@ public final class CoveStore {
         pendingSSENeedsSnapshot = false
         pendingSSENeedsDiffs = false
         pendingSSEAckThreadIDs.removeAll()
+        pendingSSEApprovalRequested = false
+        pendingSSEFinishedThreadIDs.removeAll()
+        isSyncing = false
+        isBotsSyncing = false
+        isPairingInProgress = false
+        pairingErrorMessage = nil
+        requiresRePair = false
+        hasLoadedSnapshotOnce = false
+        hasLoadedBotsSnapshotOnce = false
         liveClient = nil
         client = nil
         imageCache.clear()
@@ -1187,16 +1389,37 @@ public final class CoveStore {
         bots = []
         botGroups = []
         botGoals = [:]
+        botModes = [:]
+        botConnectorStatus = [:]
         botActiveRuns = []
         botRepos = []
+        knownPendingBotItemIDs = []
         botsSupported = true
+        botsFilter = .all
+        inboxFilter = .all
+        detailTab = .chat
         activeBotRoute = nil
         activeWorkerRoute = nil
         workerDiffsByID = [:]
         loadingWorkerDiffIDs = []
         notifiedApprovalIDs = []
-        composerChips.removeAll { $0.attachmentData != nil }
+        selectedDiffFileIDByThread = [:]
+        composerTextByThread = [:]
+        composerChipsByThread = [:]
+        sendingAttachmentThreadIDs = []
+        botChatDrafts = [:]
+        botGroupDrafts = [:]
+        botWorkerDrafts = [:]
+        pendingDeepLink = nil
         navigationPath = []
+        taskPermissions = [:]
+        defaults.removeObject(forKey: Self.taskPermissionsKey)
+        defaults.removeObject(forKey: "cove.mobile.lastTaskRepoPath")
+        defaults.removeObject(forKey: "cove.mobile.lastTaskAgent")
+        permissionMode = .host
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        toast = nil
         endBackgroundSyncTask()
         liveActivities.endAll()
         showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
@@ -1239,11 +1462,11 @@ public final class CoveStore {
             ?? threads.first
         let headline: String
         if let gate = pendingGate {
-            headline = "\(gate.provider.displayName) 等待批准 \(gate.command)"
+            headline = l10n.tf("liveActivity.waitingApproval", ["provider": gate.provider.displayName, "command": gate.command])
         } else if let t = focusThread {
             headline = "\(t.provider.displayName) · \(t.snippet)"
         } else {
-            headline = "所有 Agent 已空闲"
+            headline = l10n.t("liveActivity.idle")
         }
 
         let runningCount = runningThreadCount + runningBotCount

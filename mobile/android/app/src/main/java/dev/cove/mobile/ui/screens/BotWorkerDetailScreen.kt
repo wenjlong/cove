@@ -54,7 +54,7 @@ fun BotWorkerDetailScreen(
 
     var activeTab by remember(workerId) { mutableStateOf(initialTab) }
     var selectedFileId by remember(workerId) { mutableStateOf("") }
-    var draftText by remember(workerId) { mutableStateOf("") }
+    val draftText = state.botWorkerDraft(botId, workerId)
 
     LaunchedEffect(workerId) {
         if (state.workerDiffsById[workerId] == null) {
@@ -123,7 +123,7 @@ fun BotWorkerDetailScreen(
             val totalDeleted = if (diffFiles.isEmpty()) worker.removed else diffFiles.sumOf { it.deleted }
 
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -294,7 +294,7 @@ fun BotWorkerDetailScreen(
                     }
                     BasicTextField(
                         value = draftText,
-                        onValueChange = { draftText = it },
+                        onValueChange = { store.setBotWorkerDraft(botId, workerId, it) },
                         textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
                         cursorBrush = SolidColor(pal.text),
                         maxLines = 3,
@@ -321,7 +321,7 @@ fun BotWorkerDetailScreen(
                             .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
                             .clickable(enabled = canSend) {
                                 val text = draftText
-                                draftText = ""
+                                store.setBotWorkerDraft(botId, workerId, "")
                                 scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
                             },
                         contentAlignment = Alignment.Center

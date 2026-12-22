@@ -1,6 +1,9 @@
 package dev.cove.mobile.model
 
+import dev.cove.mobile.i18n.CoveL10n
 import java.util.UUID
+
+data class BotLaneKey(val botId: String, val laneId: String)
 
 enum class BotsFilter { ALL, NEEDS_YOU, RUNNING }
 
@@ -530,19 +533,24 @@ object BotAvatarSpec {
 }
 
 object BotDiffBuilder {
+    const val MAX_INPUT_LINES = 300
+    const val MAX_OUTPUT_LINES = 400
+
     fun buildDiffFile(
         name: String,
         path: String,
         changeKind: String,
         oldContent: String,
-        newContent: String
+        newContent: String,
+        l10n: CoveL10n? = null
     ): DiffFile {
         val oldLines = if (oldContent.isEmpty()) emptyList() else oldContent.split("\n")
         val newLines = if (newContent.isEmpty()) emptyList() else newContent.split("\n")
 
         // LCS table bounded for fast mobile diff rendering.
-        val m = minOf(oldLines.size, 300)
-        val n = minOf(newLines.size, 300)
+        val m = minOf(oldLines.size, MAX_INPUT_LINES)
+        val n = minOf(newLines.size, MAX_INPUT_LINES)
+        val inputTruncated = oldLines.size > MAX_INPUT_LINES || newLines.size > MAX_INPUT_LINES
         val dp = Array(m + 1) { IntArray(n + 1) }
         for (i in m - 1 downTo 0) {
             for (j in n - 1 downTo 0) {
@@ -559,7 +567,7 @@ object BotDiffBuilder {
         var deleted = 0
         var i = 0
         var j = 0
-        while ((i < m || j < n) && lines.size < 400) {
+        while ((i < m || j < n) && lines.size < MAX_OUTPUT_LINES) {
             when {
                 i < m && j < n && oldLines[i] == newLines[j] -> {
                     lines += DiffLine(kind = DiffLine.Kind.CONTEXT, lineNumber = j + 1, text = newLines[j])
@@ -579,7 +587,26 @@ object BotDiffBuilder {
             }
         }
 
+        val outputTruncated = i < m || j < n
+        val truncated = inputTruncated || outputTruncated
+        if (truncated) {
+            val shown = lines.size
+            val remaining = maxOf(oldLines.size - i, newLines.size - j)
+            val total = shown + remaining
+            val markerText = l10n?.tf(
+                "bots.diffTruncated",
+                mapOf("shown" to "$shown", "total" to "$total")
+            ) ?: "… diff truncated ($shown of $total lines shown)"
+            lines += DiffLine(
+                id = "truncated-$i-$j",
+                kind = DiffLine.Kind.CONTEXT,
+                lineNumber = maxOf(i, j) + 1,
+                text = markerText
+            )
+        }
+
         val displayName = name.ifBlank { path.substringAfterLast('/') }
+        val hunkHeader = "@@ -1,$i +1,$j @@"
         return DiffFile(
             id = path.ifBlank { displayName },
             name = displayName,
@@ -587,7 +614,7 @@ object BotDiffBuilder {
             changeKind = changeKind.ifBlank { "M" },
             added = added,
             deleted = deleted,
-            hunkHeader = "@@ -1,${oldLines.size} +1,${newLines.size} @@",
+            hunkHeader = hunkHeader,
             lines = lines
         )
     }

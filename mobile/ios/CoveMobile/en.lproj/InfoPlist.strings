@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Scan the QR code from Desktop Cove to pair over LAN or Tailscale.";
+"NSLocalNetworkUsageDescription" = "Connect directly to your Cove host on the same Wi-Fi network.";
+"NSFaceIDUsageDescription" = "Confirm with Face ID before approving high-risk commands.";

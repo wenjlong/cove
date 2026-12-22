@@ -921,18 +921,19 @@ private fun ComposerDock(
             if (chips.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chips, key = { it.id }) { chip ->
-                        CoveRemovableChip(chip) { store.removeChip(chip.id) }
+                        CoveRemovableChip(chip) { store.removeChip(chip.id, thread.id) }
                     }
                 }
             }
 
+            val draftText = state.composerTextFor(thread.id)
             Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                if (state.composerText.isEmpty()) {
+                if (draftText.isEmpty()) {
                     Text(l10n.t("detail.composerPlaceholder"), fontSize = 14.5.sp, color = pal.textMuted)
                 }
                 BasicTextField(
-                    value = state.composerText,
-                    onValueChange = { store.setComposerText(it) },
+                    value = draftText,
+                    onValueChange = { store.setComposerText(thread.id, it) },
                     textStyle = TextStyle(fontSize = 14.5.sp, color = pal.text, lineHeight = 20.sp),
                     cursorBrush = SolidColor(pal.text),
                     maxLines = 4,
@@ -1064,7 +1065,7 @@ private fun ComposerDock(
                 Spacer(Modifier.weight(1f))
 
                 val queueDraft = state.isLiveMode && thread.status != ThreadStatus.READY
-                val hasDraft = state.composerText.isNotBlank() || chips.any { it.attachmentData != null }
+                val hasDraft = state.composerTextFor(thread.id).isNotBlank() || chips.any { it.attachmentData != null }
                 if (sendingAttachment) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = pal.textSecondary)
                 } else if (thread.hasPendingQuestion || (thread.status == ThreadStatus.RUNNING && !hasDraft)) {

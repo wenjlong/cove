@@ -82,8 +82,10 @@ class AndroidNotificationHelper(private val context: Context) : CoveNotifier {
             .setContentIntent(pending)
             .build()
 
-        runCatching {
+        try {
             NotificationManagerCompat.from(context).notify(id, notif)
+        } catch (_: SecurityException) {
+            // Permission may be revoked between hasPermission() and notify().
         }
     }
 }

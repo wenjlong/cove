@@ -53,7 +53,7 @@ fun BotGroupDetailScreen(
     val group = state.botGroup(groupId)
     val listState = rememberLazyListState()
 
-    var draftText by remember(groupId) { mutableStateOf("") }
+    val draftText = state.botGroupDraft(groupId)
     var showMentionPicker by remember(groupId) { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -79,12 +79,13 @@ fun BotGroupDetailScreen(
     }
 
     fun insertMention(botName: String) {
-        draftText = if (draftText.endsWith("@")) {
+        val next = if (draftText.endsWith("@")) {
             "$draftText$botName "
         } else {
             val prefix = if (draftText.isEmpty() || draftText.endsWith(" ")) "" else " "
             "$draftText$prefix@$botName "
         }
+        store.setBotGroupDraft(groupId, next)
         showMentionPicker = false
     }
 
@@ -302,7 +303,7 @@ fun BotGroupDetailScreen(
                     BasicTextField(
                         value = draftText,
                         onValueChange = {
-                            draftText = it
+                            store.setBotGroupDraft(groupId, it)
                             showMentionPicker = it.endsWith("@")
                         },
                         textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
@@ -333,7 +334,7 @@ fun BotGroupDetailScreen(
                             .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
                             .clickable(enabled = canSend) {
                                 val text = draftText
-                                draftText = ""
+                                store.setBotGroupDraft(groupId, "")
                                 showMentionPicker = false
                                 scope.launch { store.sendBotGroupMessage(group.id, text) }
                             },
@@ -349,7 +350,10 @@ fun BotGroupDetailScreen(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text(l10n.tf("bots.deleteGroupConfirmTitle", mapOf("name" to group.name))) },
+            containerColor = pal.surface,
+            titleContentColor = pal.text,
+            textContentColor = pal.textSecondary,
+            title = { Text(l10n.tf("bots.deleteGroupConfirmTitle", mapOf("name" to group.name)), color = pal.text) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -357,7 +361,7 @@ fun BotGroupDetailScreen(
                 }) { Text(l10n.t("inbox.delete"), color = pal.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel")) }
+                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
             }
         )
     }

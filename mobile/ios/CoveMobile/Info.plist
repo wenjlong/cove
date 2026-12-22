@@ -23,9 +23,9 @@
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>扫描桌面端 Cove 的二维码，通过局域网或 Tailscale 配对。</string>
+	<string>Scan the QR code from Desktop Cove to pair over LAN or Tailscale.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于在局域网内直连同一 Wi-Fi 下的 Cove 宿主机。</string>
+	<string>Connect directly to your Cove host on the same Wi-Fi network.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Cove talks to the user's own desktop host over plain HTTP on raw IPs
@@ -37,7 +37,7 @@
 		<true/>
 	</dict>
 	<key>NSFaceIDUsageDescription</key>
-	<string>执行高风险命令审批前使用 Face ID 确认操作。</string>
+	<string>Confirm with Face ID before approving high-risk commands.</string>
 	<!-- Only Apple-provided TLS (URLSession HTTPS) is used, which is exempt from
 	     export documentation; declaring it skips the per-build compliance prompt
 	     in App Store Connect / TestFlight. -->

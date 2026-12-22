@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import CoveMobile
@@ -8,13 +9,16 @@ private struct SyntheticBackendClient: CoveBackendClient {
     var snapshot: WorkspaceSnapshot
     var rejectSend = false
     var failUpload = false
+    var failApproval = false
+    var unauthorizedSnapshot = false
 
     init() {
         self.snapshot = Self.makeSnapshot()
     }
 
     func fetchSnapshot(refreshDiffs: Bool) async throws -> WorkspaceSnapshot {
-        snapshot
+        if unauthorizedSnapshot { throw CoveRemoteError.unauthorized }
+        return snapshot
     }
 
     func listDirectory(path: String) async throws -> HostDirListing {
@@ -41,7 +45,9 @@ private struct SyntheticBackendClient: CoveBackendClient {
 
     func answerQuestion(threadID: String, questionID: String, answers: [AgentQuestionAnswer]?) async throws {}
 
-    func resolveApproval(id: String, decision: ApprovalDecision) async throws {}
+    func resolveApproval(id: String, decision: ApprovalDecision) async throws {
+        if failApproval { throw CoveRemoteError.httpError(500, "Approval rejected") }
+    }
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
         if failUpload { throw CoveRemoteError.httpError(503, "Synthetic failure") }
@@ -312,20 +318,20 @@ struct CoveStoreTests {
         store.quoteFileInChat(threadID: thread.id, file: file)
 
         #expect(store.detailTab == .chat)
-        #expect(store.composerChips.count == 1)
-        #expect(store.composerChips[0].label == file.path)
-        #expect(store.composerChips[0].kind == .file)
+        #expect(store.composerChips(for: thread.id).count == 1)
+        #expect(store.composerChips(for: thread.id)[0].label == file.path)
+        #expect(store.composerChips(for: thread.id)[0].kind == .file)
 
-        store.removeChip(id: store.composerChips[0].id)
-        #expect(store.composerChips.isEmpty)
+        store.removeChip(id: store.composerChips(for: thread.id)[0].id, for: thread.id)
+        #expect(store.composerChips(for: thread.id).isEmpty)
     }
 
     @Test func sendComposerMessageAppendsUserAndAssistantTurnsAndClearsDraft() async {
         let store = await makeLoadedStore()
         let beforeCount = store.thread(id: "t1")!.messages.count
         #expect(store.permissionMode == .host)
-        store.addChip(label: "pkg/sample.go", kind: .file)
-        store.composerText = "Add timeout option"
+        store.addChip(label: "pkg/sample.go", kind: .file, for: "t1")
+        store.setComposerText("Add timeout option", for: "t1")
 
         await store.sendComposerMessage(threadID: "t1")
 
@@ -335,8 +341,8 @@ struct CoveStoreTests {
         #expect(updated.messages[beforeCount].attachedSummary == "@pkg/sample.go")
         #expect(updated.messages[beforeCount + 1].role == .assistant)
         #expect(updated.messages[beforeCount + 1].text == "synthetic reply (host)")
-        #expect(store.composerText.isEmpty)
-        #expect(store.composerChips.isEmpty)
+        #expect(store.composerText(for: "t1").isEmpty)
+        #expect(store.composerChips(for: "t1").isEmpty)
     }
 
     @Test func asyncQuestionAllowsFollowUps() throws {
@@ -356,9 +362,9 @@ struct CoveStoreTests {
         let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
         let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
         await store.refreshSnapshot(silent: true)
-        store.composerText = "Keep this draft"
+        store.setComposerText("Keep this draft", for: "t1")
         await store.sendComposerMessage(threadID: "t1")
-        #expect(store.composerText == "Keep this draft")
+        #expect(store.composerText(for: "t1") == "Keep this draft")
         #expect(store.thread(id: "t1")?.messages.last?.questions == [questionnaire])
     }
 
@@ -439,6 +445,10 @@ struct CoveStoreTests {
         #expect(store.navigationPath.isEmpty)
         #expect(store.activeTab == .host)
 
+        store.handleDeepLink(URL(string: "cove://tab/bots")!)
+        #expect(store.navigationPath.isEmpty)
+        #expect(store.activeTab == .bots)
+
         #expect(AgentProvider.from(apiID: "claude") == .claude)
         #expect(AgentProvider.from(apiID: "codex") == .codex)
         #expect(AgentProvider.from(apiID: "agy") == .antigravity)
@@ -463,7 +473,17 @@ struct CoveStoreTests {
         let parsed = LiveCoveServeClient.parsePairingURI("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34")
         #expect(parsed?.baseURL == "http://192.168.1.25:8420")
         #expect(parsed?.code == "AB12CD34")
+
+        let slashPath = LiveCoveServeClient.parsePairingURI("COVE://PAIR/?host=https%3A%2F%2Fmac.local%3A8420&code=%20XYZ9%20")
+        #expect(slashPath?.baseURL == "https://mac.local:8420")
+        #expect(slashPath?.code == "XYZ9")
+
         #expect(LiveCoveServeClient.parsePairingURI("https://example.com") == nil)
+        #expect(LiveCoveServeClient.parsePairingURI("cove://pair/extra?host=http://192.168.1.25:8420&code=AB12CD34") == nil)
+        #expect(LiveCoveServeClient.parsePairingURI("cove://pair?host=ftp://192.168.1.25:8420&code=AB12CD34") == nil)
+        #expect(LiveCoveServeClient.parsePairingURI("cove://pair?host=http://&code=AB12CD34") == nil)
+        #expect(LiveCoveServeClient.parsePairingURI("cove://pair?host=192.168.1.25:8420&code=AB12CD34") == nil)
+        #expect(LiveCoveServeClient.parsePairingURI("cove://pair?host=http://192.168.1.25:8420&code=%20%20") == nil)
     }
 
     @Test func liveClientDecodesSnapshotWithBranchlessWorkspace() async throws {
@@ -545,13 +565,29 @@ struct CoveStoreTests {
         #expect(store.navigationPath.isEmpty)
     }
 
-    @Test func l10nCatalogsHaveFullParityAcrossAllEightLocales() {
+    @Test func l10nCatalogsHaveFullParityAcrossAllEightLocales() throws {
         let base = CoveL10n.loadCatalog(for: .en)
         #expect(!base.isEmpty)
+
+        let placeholderRegex = try NSRegularExpression(pattern: #"\{[A-Za-z0-9_]+\}"#)
+        func placeholders(in text: String) -> Set<String> {
+            let range = NSRange(text.startIndex..., in: text)
+            let matches = placeholderRegex.matches(in: text, range: range)
+            return Set(matches.compactMap { match in
+                Range(match.range, in: text).map { String(text[$0]) }
+            })
+        }
 
         for lang in AppLanguage.bundledLocales {
             let catalog = CoveL10n.loadCatalog(for: lang)
             #expect(Set(catalog.keys) == Set(base.keys), "key mismatch for \(lang.rawValue)")
+            for (key, baseValue) in base {
+                let localizedValue = try #require(catalog[key], "missing key \(key) in \(lang.rawValue)")
+                #expect(
+                    placeholders(in: localizedValue) == placeholders(in: baseValue),
+                    "placeholder mismatch for \(lang.rawValue).\(key): \(localizedValue) vs \(baseValue)"
+                )
+            }
         }
 
         #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["zh-Hans-CN"]) == .zhHans)
@@ -562,6 +598,75 @@ struct CoveStoreTests {
         #expect(CoveL10n(language: .en).t("tab.inbox") == "Inbox")
         #expect(CoveL10n(language: .zhHans).t("tab.inbox") == "收件箱")
         #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
+    }
+
+    @Test func relativeTimeFormatterUsesLocalizedCatalog() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let iso = ISO8601DateFormatter()
+        let en = CoveL10n(language: .en)
+        let zh = CoveL10n(language: .zhHans)
+        let ja = CoveL10n(language: .ja)
+
+        let secsAgo = iso.string(from: now.addingTimeInterval(-10))
+        let minsAgo = iso.string(from: now.addingTimeInterval(-5 * 60))
+        let hoursAgo = iso.string(from: now.addingTimeInterval(-3 * 3600))
+        let yesterday = iso.string(from: now.addingTimeInterval(-30 * 3600))
+        let daysAgo = iso.string(from: now.addingTimeInterval(-4 * 86_400))
+
+        #expect(RelativeTimeFormatter.format(isoString: secsAgo, l10n: en, now: now) == "just now")
+        #expect(RelativeTimeFormatter.format(isoString: secsAgo, l10n: zh, now: now) == "刚刚")
+        #expect(RelativeTimeFormatter.format(isoString: minsAgo, l10n: en, now: now) == "5m ago")
+        #expect(RelativeTimeFormatter.format(isoString: hoursAgo, l10n: zh, now: now) == "3h 前")
+        #expect(RelativeTimeFormatter.format(isoString: yesterday, l10n: en, now: now) == "Yesterday")
+        #expect(RelativeTimeFormatter.format(isoString: yesterday, l10n: ja, now: now) == ja.t("common.yesterday"))
+        #expect(RelativeTimeFormatter.format(isoString: daysAgo, l10n: en, now: now) == "4d ago")
+        #expect(RelativeTimeFormatter.format(isoString: daysAgo, l10n: zh, now: now) == "4天前")
+        #expect(RelativeTimeFormatter.format(isoString: nil, l10n: en, now: now).isEmpty)
+        #expect(RelativeTimeFormatter.format(isoString: "invalid", l10n: en, now: now).isEmpty)
+    }
+
+    @Test func remoteErrorLocalizesAcrossLocales() {
+        let en = CoveL10n(language: .en)
+        let zh = CoveL10n(language: .zhHans)
+
+        #expect(CoveRemoteError.invalidURL.localizedDescription(using: en) == en.t("errors.invalidURL"))
+        #expect(CoveRemoteError.invalidPairingInput.localizedDescription(using: en) == en.t("errors.invalidPairingInput"))
+        #expect(CoveRemoteError.notConnected.localizedDescription(using: en) == en.t("errors.notConnected"))
+        #expect(CoveRemoteError.unauthorized.localizedDescription(using: zh) == zh.t("errors.unauthorized"))
+        #expect(CoveRemoteError.botsUnsupported.localizedDescription(using: en) == en.t("bots.unsupportedTitle"))
+        #expect(
+            CoveRemoteError.httpError(502, "bad gateway").localizedDescription(using: en)
+                == "Host returned error (502): bad gateway"
+        )
+        #expect(
+            CoveRemoteError.httpError(502, "bad gateway").localizedDescription(using: zh)
+                == "宿主机返回错误 (502)：bad gateway"
+        )
+        #expect(
+            CoveRemoteError.worktreeIgnored(2, "2 ignored paths").localizedDescription(using: en)
+                == "2 ignored paths"
+        )
+    }
+
+    @Test func syntaxHighlighterCachesRegexAndColorsTokens() {
+        let pal = CovePalette(isDark: true)
+        let sample = #"func greet() -> Int { let url = "http://example.test"; return 42 } // note"#
+
+        let first = CoveSyntaxHighlighter.highlight(sample, language: "swift", palette: pal)
+        let second = CoveSyntaxHighlighter.highlight(sample, language: "swift", palette: pal)
+        #expect(first == second)
+
+        func color(of substring: String, in attr: AttributedString) -> Color? {
+            guard let range = attr.range(of: substring) else { return nil }
+            return attr[range].foregroundColor
+        }
+
+        let line = CoveSyntaxHighlighter.highlightLine(sample, language: "swift", palette: pal)
+        #expect(color(of: "func", in: line) == pal.syntaxKeyword)
+        #expect(color(of: "return", in: line) == pal.syntaxKeyword)
+        #expect(color(of: "\"http://example.test\"", in: line) == pal.syntaxString)
+        #expect(color(of: "42", in: line) == pal.syntaxNumber)
+        #expect(color(of: "// note", in: line) == pal.syntaxComment)
     }
 
     @Test func composerUsesThreadModes() throws {
@@ -1156,7 +1261,7 @@ struct CoveLiveActivityAndBackgroundTests {
         store.resolveApproval(id: "appr-1", decision: .denied)
         await store.liveActivities.waitForPendingOperations()
 
-        store.composerText = "Run integration tests"
+        store.setComposerText("Run integration tests", for: "t2")
         await store.sendComposerMessage(threadID: "t2")
         await store.liveActivities.waitForPendingOperations()
 
@@ -1173,5 +1278,191 @@ struct CoveLiveActivityAndBackgroundTests {
 
         #expect(driver.updated.last?.state.headline.contains("Streaming step 3/5...") == true)
         #expect(driver.updated.last?.state.activeThreadID == "t2")
+    }
+
+    @Test func threadDraftsAndChipsAreIsolatedPerThread() async {
+        let store = await makeLoadedStore()
+        store.setComposerText("Draft one", for: "t1")
+        store.addChip(label: "pkg/one.go", kind: .file, for: "t1")
+        store.setComposerText("Draft two", for: "t2")
+        store.addChip(label: "pkg/two.go", kind: .file, for: "t2")
+
+        #expect(store.composerText(for: "t1") == "Draft one")
+        #expect(store.composerText(for: "t2") == "Draft two")
+        #expect(store.composerChips(for: "t1").map(\.label) == ["pkg/one.go"])
+        #expect(store.composerChips(for: "t2").map(\.label) == ["pkg/two.go"])
+
+        await store.deleteThread(threadID: "t1", removeWorktree: false)
+        #expect(store.composerText(for: "t1").isEmpty)
+        #expect(store.composerChips(for: "t1").isEmpty)
+        #expect(store.composerText(for: "t2") == "Draft two")
+        #expect(store.composerChips(for: "t2").map(\.label) == ["pkg/two.go"])
+    }
+
+    @Test func plainTextSendFailureRollsBackOptimisticTurnsAndRestoresDraft() async throws {
+        var backend = SyntheticBackendClient()
+        backend.failUpload = true
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+
+        let original = try #require(store.thread(id: "t3"))
+        store.addChip(label: "pkg/sample.go", kind: .file, for: "t3")
+        let chips = store.composerChips(for: "t3")
+        store.setComposerText("Retry this message", for: "t3")
+
+        await store.sendComposerMessage(threadID: "t3")
+
+        let after = try #require(store.thread(id: "t3"))
+        #expect(after.messages == original.messages)
+        #expect(after.status == original.status)
+        #expect(after.snippet == original.snippet)
+        #expect(store.composerText(for: "t3") == "Retry this message")
+        #expect(store.composerChips(for: "t3") == chips)
+        #expect(store.toast != nil)
+    }
+
+    @Test func resolveApprovalFailureRollsBackDecisionThreadAndPlanStep() async throws {
+        var backend = SyntheticBackendClient()
+        backend.failApproval = true
+        let step = PlanStep(id: "step-1", title: "Push branch", status: .inProgress)
+        let t1Idx = try #require(backend.snapshot.threads.firstIndex(where: { $0.id == "t1" }))
+        backend.snapshot.threads[t1Idx].messages[1].planSteps = [step]
+
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+
+        await store.resolveApprovalWithAuth(id: "appr-1", decision: .approved)
+
+        #expect(store.approvals.first(where: { $0.id == "appr-1" })?.decision == nil)
+        #expect(store.thread(id: "t1")?.status == .waiting)
+        #expect(store.thread(id: "t1")?.snippet == "waiting approval")
+        #expect(store.thread(id: "t1")?.messages[1].planSteps[0].status == .inProgress)
+        #expect(store.toast != nil)
+    }
+
+    @Test func deepLinkDeferredUntilInitialSnapshotHydrates() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+
+        let url = try #require(URL(string: "cove://thread/t1?tab=diff"))
+        store.handleDeepLink(url)
+        #expect(store.navigationPath.isEmpty)
+        #expect(store.pendingDeepLink == url)
+
+        await store.refreshSnapshot(silent: true)
+        #expect(store.pendingDeepLink == nil)
+        #expect(store.activeTab == .inbox)
+        #expect(store.navigationPath == ["t1"])
+        #expect(store.detailTab == .diff)
+
+        // A subsequent cove://tab/* link clears any staged cold-start deep link.
+        let coldStore = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        coldStore.handleDeepLink(url)
+        #expect(coldStore.pendingDeepLink == url)
+        coldStore.handleDeepLink(try #require(URL(string: "cove://tab/bots")))
+        #expect(coldStore.pendingDeepLink == nil)
+        #expect(coldStore.activeTab == .bots)
+    }
+
+    @Test func disconnectHostResetsAllSessionDraftAndPrefState() async throws {
+        let suiteName = "cove.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+
+        store.botModes = ["b1::claude": [BotPermissionOption(id: "ask", label: "Ask")]]
+        store.botConnectorStatus = ["b1:feishu": "ok"]
+        store.knownPendingBotItemIDs = ["item-1"]
+        store.hasLoadedBotsSnapshotOnce = true
+        store.isBotsSyncing = true
+        store.botsFilter = .needsYou
+        store.inboxFilter = .ready
+        store.detailTab = .diff
+        store.selectedDiffFileIDByThread = ["t1": "d1"]
+        store.setComposerText("draft", for: "t1")
+        store.addChip(label: "pkg/a.go", kind: .file, for: "t1")
+        store.setBotChatDraft("bot draft", botID: "b1", chatID: "c1")
+        store.setBotGroupDraft("group draft", groupID: "g1")
+        store.setBotWorkerDraft("worker draft", botID: "b1", workerID: "w1")
+        store.pendingDeepLink = URL(string: "cove://thread/t1")
+        store.isSyncing = true
+        store.isPairingInProgress = true
+        store.pairingErrorMessage = "err"
+        store.permissionMode = .autoEdit
+        store.rememberPermission(.planOnly, for: .claude)
+        store.rememberTaskRepo("/synthetic/sample-repo")
+        store.rememberTaskAgent(.codex)
+        store.showToast(title: "stale", subtitle: "toast")
+
+        store.disconnectHost()
+
+        #expect(store.botModes.isEmpty)
+        #expect(store.botConnectorStatus.isEmpty)
+        #expect(store.knownPendingBotItemIDs.isEmpty)
+        #expect(!store.hasLoadedBotsSnapshotOnce)
+        #expect(!store.isBotsSyncing)
+        #expect(store.botsFilter == .all)
+        #expect(store.inboxFilter == .all)
+        #expect(store.detailTab == .chat)
+        #expect(store.selectedDiffFileIDByThread.isEmpty)
+        #expect(store.composerText(for: "t1").isEmpty)
+        #expect(store.composerChips(for: "t1").isEmpty)
+        #expect(store.botChatDraft(botID: "b1", chatID: "c1").isEmpty)
+        #expect(store.botGroupDraft(groupID: "g1").isEmpty)
+        #expect(store.botWorkerDraft(botID: "b1", workerID: "w1").isEmpty)
+        #expect(store.pendingDeepLink == nil)
+        #expect(!store.isSyncing)
+        #expect(!store.isPairingInProgress)
+        #expect(store.pairingErrorMessage == nil)
+        #expect(!store.requiresRePair)
+        #expect(store.permissionMode == .host)
+        #expect(store.newTaskDraft().repoPath.isEmpty)
+        #expect(store.toast?.title == store.l10n.t("toast.disconnectedTitle"))
+    }
+
+    @Test func sseUnauthorizedTransitionsToRePairOfflineState() async throws {
+        var backend = SyntheticBackendClient()
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+        #expect(store.connectionState == .live)
+        #expect(!store.requiresRePair)
+
+        store.handleSSEUnauthorized()
+        #expect(store.requiresRePair)
+        #expect(store.connectionState == .offline)
+        #expect(store.toast?.title == store.l10n.t("toast.authExpiredTitle"))
+
+        backend.unauthorizedSnapshot = true
+        let store2 = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store2.refreshSnapshot(silent: true)
+        #expect(store2.requiresRePair)
+    }
+
+    @Test func sseFrameCoalescingAccumulatesNotificationsAcrossFrames() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+
+        var scheduledIDs: [String] = []
+        store.notifications.onScheduledNotification = { id, _ in
+            scheduledIDs.append(id)
+        }
+
+        // First frame spawns sseSyncTask; subsequent frames arrive while it is active.
+        await store.handleSSEFrame(CoveSSEFrame(seq: 1, event: "message.delta", data: Data(#"{"thread_id":"t1"}"#.utf8)))
+        await store.handleSSEFrame(CoveSSEFrame(seq: 2, event: "approval.requested", data: Data(#"{"thread_id":"t1"}"#.utf8)))
+        await store.handleSSEFrame(CoveSSEFrame(seq: 3, event: "thread.finished", data: Data(#"{"thread_id":"t2"}"#.utf8)))
+
+        await store.sseSyncTask?.value
+
+        #expect(scheduledIDs.contains("cove-approval-appr-1"))
+        #expect(scheduledIDs.contains(where: { $0.hasPrefix("cove-done-t2-") }))
+        #expect(!store.pendingSSEApprovalRequested)
+        #expect(store.pendingSSEFinishedThreadIDs.isEmpty)
     }
 }

@@ -1,5 +1,6 @@
 package dev.cove.mobile.data
 
+import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -47,10 +48,24 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
 }
 
+internal fun CoveRemoteException.localizedText(l10n: CoveL10n): String = when (this) {
+    is CoveRemoteException.InvalidUrl -> l10n.t("error.invalidUrl")
+    is CoveRemoteException.InvalidPairingInput -> l10n.t("error.invalidPairingInput")
+    is CoveRemoteException.NotConnected -> l10n.t("error.notConnected")
+    is CoveRemoteException.Unauthorized -> l10n.t("error.unauthorized")
+    is CoveRemoteException.WorktreeIgnored -> message.orEmpty()
+    is CoveRemoteException.BotsUnsupported -> l10n.t("error.botsUnsupported")
+    is CoveRemoteException.HttpError -> l10n.tf("error.httpError", mapOf("code" to "$code", "body" to body))
+}
+
+internal fun formatRemoteError(error: Throwable, l10n: CoveL10n): String =
+    if (error is CoveRemoteException) error.localizedText(l10n) else error.message.orEmpty()
+
 class LiveCoveServeClient(
     val credentials: PairedHostCredentials,
     private val httpClient: OkHttpClient = defaultHttpClient(),
-    internal val sseClient: OkHttpClient = defaultSSEClient()
+    internal val sseClient: OkHttpClient = defaultSSEClient(),
+    internal val l10nProvider: (() -> CoveL10n?)? = null
 ) : CoveBackendClient {
 
     internal val baseUrl: HttpUrl = normalizeBaseUrl(credentials.baseURL)
@@ -84,7 +99,7 @@ class LiveCoveServeClient(
         fun normalizeBaseUrl(raw: String): HttpUrl? {
             var trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
-            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
                 trimmed = "http://$trimmed"
             }
             while (trimmed.endsWith("/")) {
@@ -96,22 +111,35 @@ class LiveCoveServeClient(
 
         fun parsePairingUri(raw: String): Pair<String, String>? {
             val trimmed = raw.trim()
-            if (!trimmed.startsWith("cove://pair")) return null
-            val qIdx = trimmed.indexOf('?')
-            if (qIdx < 0 || qIdx + 1 >= trimmed.length) return null
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("cove", ignoreCase = true)) return null
+            if (!uri.host.equals("pair", ignoreCase = true)) return null
+            if (uri.userInfo != null || uri.port != -1) return null
+            val path = uri.rawPath.orEmpty()
+            if (path.isNotEmpty() && path != "/") return null
+            val rawQuery = uri.rawQuery?.takeIf { it.isNotEmpty() } ?: return null
             var host = ""
             var code = ""
-            for (part in trimmed.substring(qIdx + 1).split('&')) {
+            for (part in rawQuery.split('&')) {
                 val eq = part.indexOf('=')
                 if (eq <= 0) continue
-                val k = URLDecoder.decode(part.substring(0, eq), "UTF-8")
-                val v = URLDecoder.decode(part.substring(eq + 1), "UTF-8").trim()
+                val k = runCatching { URLDecoder.decode(part.substring(0, eq), "UTF-8") }.getOrNull() ?: return null
+                val v = runCatching { URLDecoder.decode(part.substring(eq + 1), "UTF-8").trim() }.getOrNull() ?: return null
                 when (k) {
                     "host" -> host = v
                     "code" -> code = v
                 }
             }
-            return if (host.isNotEmpty() && code.isNotEmpty()) host to code else null
+            if (host.isEmpty() || code.isEmpty()) return null
+            if (host.any { it.isWhitespace() }) return null
+            val hasScheme = host.contains("://")
+            if (hasScheme && !host.startsWith("http://", ignoreCase = true) && !host.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            val normalized = normalizeBaseUrl(host) ?: return null
+            if (normalized.scheme != "http" && normalized.scheme != "https") return null
+            return host to code
         }
 
         suspend fun pair(
@@ -178,15 +206,15 @@ class LiveCoveServeClient(
     override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot = withContext(Dispatchers.IO) {
         val startNs = System.nanoTime()
         val query = if (refreshDiffs) mapOf("refresh" to "1") else emptyMap()
-        val body = send("GET", "api/v1/snapshot", query, null)
+        val body = send("GET", listOf("api", "v1", "snapshot"), query, null)
         val latencyMs = maxOf(1, ((System.nanoTime() - startNs) / 1_000_000L).toInt())
         val dto = json.decodeFromString(SnapshotDTO.serializer(), body)
-        dto.toDomain(baseUrl.toString().trimEnd('/'), latencyMs)
+        dto.toDomain(baseUrl.toString().trimEnd('/'), latencyMs, l10nProvider?.invoke())
     }
 
     override suspend fun fetchThread(id: String): AgentThread = withContext(Dispatchers.IO) {
-        val body = send("GET", "api/v1/threads/$id", emptyMap(), null)
-        json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
+        val body = send("GET", listOf("api", "v1", "threads", id), emptyMap(), null)
+        json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
     }
 
     internal suspend fun fetchMessageImage(
@@ -337,19 +365,19 @@ class LiveCoveServeClient(
     }
 
     override suspend fun fetchThreadDiffs(id: String): List<DiffFile> = withContext(Dispatchers.IO) {
-        val body = send("GET", "api/v1/threads/$id/diff", emptyMap(), null)
+        val body = send("GET", listOf("api", "v1", "threads", id, "diff"), emptyMap(), null)
         json.decodeFromString(DiffListDTO.serializer(), body).files.map { it.toDomain() }
     }
 
     override suspend fun listDirectory(path: String): HostDirListing = withContext(Dispatchers.IO) {
         val query = if (path.isNotEmpty()) mapOf("path" to path) else emptyMap()
-        val body = send("GET", "api/v1/fs/list", query, null)
+        val body = send("GET", listOf("api", "v1", "fs", "list"), query, null)
         json.decodeFromString(DirListingDTO.serializer(), body).toDomain()
     }
 
     override suspend fun registerRepo(path: String): HostRepo = withContext(Dispatchers.IO) {
         val payload = buildJsonObject { put("path", path) }
-        val body = send("POST", "api/v1/repos", emptyMap(), payload)
+        val body = send("POST", listOf("api", "v1", "repos"), emptyMap(), payload)
         json.decodeFromString(RepoDTO.serializer(), body).toDomain()
     }
 
@@ -366,14 +394,14 @@ class LiveCoveServeClient(
                     }
                 })
             }
-            send("POST", "api/v1/threads/$threadID/questions/$questionID", emptyMap(), payload)
+            send("POST", listOf("api", "v1", "threads", threadID, "questions", questionID), emptyMap(), payload)
         }
     }
 
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject { put("decision", decision.wireValue) }
-            send("POST", "api/v1/approvals/$id", emptyMap(), payload)
+            send("POST", listOf("api", "v1", "approvals", id), emptyMap(), payload)
         }
     }
 
@@ -393,11 +421,11 @@ class LiveCoveServeClient(
             put("permission_mode", mode.wireValue)
         }
         if (attachments.isEmpty()) {
-            send("POST", "api/v1/threads/$threadID/messages", emptyMap(), metadata)
+            send("POST", listOf("api", "v1", "threads", threadID, "messages"), emptyMap(), metadata)
             return@withContext ""
         }
         try {
-            sendMultipartAttachments("api/v1/threads/$threadID/messages/attachments", metadata, attachments)
+            sendMultipartAttachments(listOf("api", "v1", "threads", threadID, "messages", "attachments"), metadata, attachments)
         } catch (e: CoveRemoteException.HttpError) {
             if (e.code != 400 || !e.body.contains("invalid attachment message", ignoreCase = true)) {
                 throw e
@@ -417,20 +445,22 @@ class LiveCoveServeClient(
                     }
                 })
             }
-            send("POST", "api/v1/threads/$threadID/messages/attachments", emptyMap(), legacy)
+            send("POST", listOf("api", "v1", "threads", threadID, "messages", "attachments"), emptyMap(), legacy)
         }
         ""
     }
 
-    private fun sendMultipartAttachments(path: String, metadata: JsonObject, attachments: List<ComposerChip>): String {
+    private fun sendMultipartAttachments(pathSegments: List<String>, metadata: JsonObject, attachments: List<ComposerChip>): String {
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("metadata", null, metadata.toString().toRequestBody(jsonMedia))
         attachments.forEach { chip ->
             val safeName = chip.label.replace('\\', '_').replace('"', '_').replace("\r", "").replace("\n", "")
             multipart.addFormDataPart("file", safeName, checkNotNull(chip.attachmentData).toRequestBody(octetMedia))
         }
+        val ub = baseUrl.newBuilder()
+        pathSegments.forEach { ub.addPathSegment(it) }
         val req = Request.Builder()
-            .url(baseUrl.newBuilder().addPathSegments(path.trimStart('/')).build())
+            .url(ub.build())
             .header("Authorization", "Bearer ${credentials.token}")
             .post(multipart.build())
             .build()
@@ -443,13 +473,13 @@ class LiveCoveServeClient(
 
     internal suspend fun updateQueue(threadId: String, messageId: String, action: QueueAction) {
         withContext(Dispatchers.IO) {
-            send("POST", "api/v1/threads/$threadId/queue/$messageId/${action.wireValue}", emptyMap(), null)
+            send("POST", listOf("api", "v1", "threads", threadId, "queue", messageId, action.wireValue), emptyMap(), null)
         }
     }
 
     override suspend fun cancelThread(threadID: String) {
         withContext(Dispatchers.IO) {
-            send("POST", "api/v1/threads/$threadID/cancel", emptyMap(), buildJsonObject {})
+            send("POST", listOf("api", "v1", "threads", threadID, "cancel"), emptyMap(), buildJsonObject {})
         }
     }
 
@@ -468,14 +498,14 @@ class LiveCoveServeClient(
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
         }
-        val body = send("POST", "api/v1/threads", emptyMap(), payload)
-        json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
+        val body = send("POST", listOf("api", "v1", "threads"), emptyMap(), payload)
+        json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
     }
 
     suspend fun setThreadUnread(threadId: String, unread: Boolean) {
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject { put("unread", unread) }
-            send("PUT", "api/v1/threads/$threadId/unread", emptyMap(), payload)
+            send("PUT", listOf("api", "v1", "threads", threadId, "unread"), emptyMap(), payload)
         }
     }
 
@@ -490,8 +520,8 @@ class LiveCoveServeClient(
             put("model_label", modelLabel)
             put("effort", effort)
         }
-        val body = send("PATCH", "api/v1/threads/$threadID", emptyMap(), payload)
-        json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
+        val body = send("PATCH", listOf("api", "v1", "threads", threadID), emptyMap(), payload)
+        json.decodeFromString(ThreadDTO.serializer(), body).toDomain(l10nProvider?.invoke())
     }
 
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {
@@ -500,19 +530,19 @@ class LiveCoveServeClient(
                 if (removeWorktree) put("remove_worktree", "1")
                 if (removeWorktree && discardIgnored) put("discard_ignored", "1")
             }
-            send("DELETE", "api/v1/threads/$threadID", query, null)
+            send("DELETE", listOf("api", "v1", "threads", threadID), query, null)
         }
     }
 
     override suspend fun fetchDevices(): List<PairedDeviceInfo> = withContext(Dispatchers.IO) {
-        val body = send("GET", "api/v1/devices", emptyMap(), null)
+        val body = send("GET", listOf("api", "v1", "devices"), emptyMap(), null)
         val dto = json.decodeFromString(DevicesListDTO.serializer(), body)
-        dto.devices.orEmpty().map { it.toDomain(credentials.deviceID) }
+        dto.devices.orEmpty().map { it.toDomain(credentials.deviceID, l10nProvider?.invoke()) }
     }
 
     override suspend fun revokeDevice(id: String) {
         withContext(Dispatchers.IO) {
-            send("DELETE", "api/v1/devices/$id", emptyMap(), null)
+            send("DELETE", listOf("api", "v1", "devices", id), emptyMap(), null)
         }
     }
 
@@ -611,11 +641,12 @@ class LiveCoveServeClient(
 
     internal fun send(
         method: String,
-        path: String,
+        pathSegments: List<String>,
         query: Map<String, String>,
         body: JsonObject?
     ): String {
-        val ub = baseUrl.newBuilder().addPathSegments(path.trimStart('/'))
+        val ub = baseUrl.newBuilder()
+        pathSegments.forEach { ub.addPathSegment(it) }
         query.forEach { (k, v) -> ub.addQueryParameter(k, v) }
         val rb = Request.Builder()
             .url(ub.build())
@@ -640,18 +671,31 @@ class LiveCoveServeClient(
 // MARK: - Relative Time Formatter
 
 internal object RelativeTimeFormatter {
-    fun format(isoString: String?): String {
+    fun format(
+        isoString: String?,
+        l10n: CoveL10n? = null,
+        now: Instant = Instant.now()
+    ): String {
         if (isoString.isNullOrBlank()) return ""
         val instant = runCatching { Instant.parse(isoString) }.getOrNull()
             ?: runCatching { OffsetDateTime.parse(isoString).toInstant() }.getOrNull()
             ?: return ""
-        val elapsedSec = Duration.between(instant, Instant.now()).seconds
+        val elapsedSec = Duration.between(instant, now).seconds
         return when {
-            elapsedSec < 60 -> "刚刚"
-            elapsedSec < 3600 -> "${elapsedSec / 60}m 前"
-            elapsedSec < 86_400 -> "${elapsedSec / 3600}h 前"
-            elapsedSec < 172_800 -> "昨天"
-            elapsedSec < 604_800 -> "${elapsedSec / 86_400}天前"
+            elapsedSec < 60 -> l10n?.t("common.justNow") ?: "just now"
+            elapsedSec < 3600 -> {
+                val n = "${elapsedSec / 60}"
+                l10n?.tf("common.minAgo", mapOf("n" to n)) ?: "${n}m ago"
+            }
+            elapsedSec < 86_400 -> {
+                val n = "${elapsedSec / 3600}"
+                l10n?.tf("common.hourAgo", mapOf("n" to n)) ?: "${n}h ago"
+            }
+            elapsedSec < 172_800 -> l10n?.t("common.yesterday") ?: "Yesterday"
+            elapsedSec < 604_800 -> {
+                val n = "${elapsedSec / 86_400}"
+                l10n?.tf("common.daysAgo", mapOf("n" to n)) ?: "${n}d ago"
+            }
             else -> {
                 val zdt = instant.atZone(ZoneId.systemDefault())
                 "${zdt.monthValue}/${zdt.dayOfMonth}"
@@ -938,9 +982,9 @@ private data class ThreadDTO(
     val diffs: List<DiffFileDTO>? = null,
     val unread: Boolean = false
 ) {
-    fun toDomain(): AgentThread {
+    fun toDomain(l10n: CoveL10n? = null): AgentThread {
         val prov = AgentProvider.fromApiId(provider)
-        val ts = RelativeTimeFormatter.format(updatedAt)
+        val ts = RelativeTimeFormatter.format(updatedAt, l10n)
         return AgentThread(
             id = id,
             title = title.ifEmpty { branch.ifEmpty { prov.displayName } },
@@ -982,7 +1026,7 @@ private data class ApprovalDTO(
     @SerialName("created_at") val createdAt: String = "",
     val decision: String? = null
 ) {
-    fun toDomain() = ApprovalGate(
+    fun toDomain(l10n: CoveL10n? = null) = ApprovalGate(
         id = id,
         threadID = threadId,
         repoName = repoName,
@@ -991,7 +1035,7 @@ private data class ApprovalDTO(
         provider = AgentProvider.fromApiId(provider),
         toolName = toolName.ifEmpty { "PreToolUse" },
         command = command,
-        timestampText = RelativeTimeFormatter.format(createdAt).ifEmpty { "刚刚" },
+        timestampText = RelativeTimeFormatter.format(createdAt, l10n).ifEmpty { l10n?.t("common.justNow") ?: "just now" },
         decision = ApprovalDecision.fromApi(decision)
     )
 }
@@ -1004,7 +1048,7 @@ private data class SnapshotDTO(
     val threads: List<ThreadDTO>? = null,
     val approvals: List<ApprovalDTO>? = null
 ) {
-    fun toDomain(baseUrl: String, latencyMs: Int): WorkspaceSnapshot {
+    fun toDomain(baseUrl: String, latencyMs: Int, l10n: CoveL10n? = null): WorkspaceSnapshot {
         val profile = HostProfile(
             id = host.id,
             name = host.name,
@@ -1019,8 +1063,8 @@ private data class SnapshotDTO(
             host = profile,
             repos = repos.orEmpty().map { it.toDomain() },
             agents = agents.orEmpty().map { it.toDomain() },
-            threads = threads.orEmpty().map { it.toDomain() },
-            approvals = approvals.orEmpty().map { it.toDomain() }
+            threads = threads.orEmpty().map { it.toDomain(l10n) },
+            approvals = approvals.orEmpty().map { it.toDomain(l10n) }
         )
     }
 }
@@ -1035,11 +1079,11 @@ private data class PairedDeviceDTO(
     @SerialName("paired_at") val pairedAt: String = "",
     @SerialName("last_seen_at") val lastSeenAt: String = ""
 ) {
-    fun toDomain(currentDeviceId: String) = PairedDeviceInfo(
+    fun toDomain(currentDeviceId: String, l10n: CoveL10n? = null) = PairedDeviceInfo(
         id = id,
         name = name.ifEmpty { id },
-        pairedAtText = RelativeTimeFormatter.format(pairedAt),
-        lastSeenText = RelativeTimeFormatter.format(lastSeenAt),
+        pairedAtText = RelativeTimeFormatter.format(pairedAt, l10n),
+        lastSeenText = RelativeTimeFormatter.format(lastSeenAt, l10n),
         isCurrentDevice = id == currentDeviceId
     )
 }

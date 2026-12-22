@@ -1,0 +1,4 @@
+"live.pending" = "{count} 待核准";
+"live.running" = "{count} 執行中";
+"live.pendingCompact" = "{count} 核准";
+"live.runningCompact" = "{count} 執行";

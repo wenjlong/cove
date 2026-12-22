@@ -13,7 +13,6 @@ public struct BotGroupDetailView: View {
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
 
-    @State private var draftText: String = ""
     @State private var showMentionPicker: Bool = false
     @State private var confirmDelete: Bool = false
 
@@ -258,11 +257,18 @@ public struct BotGroupDetailView: View {
                         }
 
                         VStack(spacing: 6) {
-                            TextField(l10n.t("bots.groupComposerPlaceholder"), text: $draftText, axis: .vertical)
+                            TextField(
+                                l10n.t("bots.groupComposerPlaceholder"),
+                                text: Binding(
+                                    get: { store.botGroupDraft(groupID: group.id) },
+                                    set: { store.setBotGroupDraft($0, groupID: group.id) }
+                                ),
+                                axis: .vertical
+                            )
                                 .font(.system(size: 14))
                                 .foregroundStyle(pal.text)
                                 .lineLimit(1...4)
-                                .onChange(of: draftText) { _, val in
+                                .onChange(of: store.botGroupDraft(groupID: group.id)) { _, val in
                                     showMentionPicker = val.hasSuffix("@")
                                 }
 
@@ -281,10 +287,11 @@ public struct BotGroupDetailView: View {
 
                                 Spacer()
 
-                                let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                let currentDraft = store.botGroupDraft(groupID: group.id)
+                                let canSend = !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 Button {
-                                    let text = draftText
-                                    draftText = ""
+                                    let text = currentDraft
+                                    store.setBotGroupDraft("", groupID: group.id)
                                     showMentionPicker = false
                                     Task { await store.sendBotGroupMessage(groupID: group.id, text: text) }
                                 } label: {
@@ -329,12 +336,14 @@ public struct BotGroupDetailView: View {
     }
 
     private func insertMention(_ name: String) {
-        if draftText.hasSuffix("@") {
-            draftText += "\(name) "
+        var draft = store.botGroupDraft(groupID: groupID)
+        if draft.hasSuffix("@") {
+            draft += "\(name) "
         } else {
-            let prefix = draftText.isEmpty || draftText.hasSuffix(" ") ? "" : " "
-            draftText += "\(prefix)@\(name) "
+            let prefix = draft.isEmpty || draft.hasSuffix(" ") ? "" : " "
+            draft += "\(prefix)@\(name) "
         }
+        store.setBotGroupDraft(draft, groupID: groupID)
         showMentionPicker = false
     }
 }

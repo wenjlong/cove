@@ -88,7 +88,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Run iOS unit tests on an available iPhone simulator when present.
+# Run iOS unit tests on an available iPhone simulator (required unless SKIP_IOS_TESTS=true).
 if [[ "${SKIP_IOS_TESTS:-false}" != "true" ]]; then
   SIM_ID="$(xcrun simctl list devices available -j 2>/dev/null | python3 -c '
 import json, sys
@@ -113,8 +113,11 @@ for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
         CODE_SIGNING_ALLOWED=NO
     )
   else
-    echo "No available iPhone simulator found; skipping unit tests."
+    echo "Error: No available iPhone simulator found; cannot run CoveMobileTests. Set SKIP_IOS_TESTS=true to bypass explicitly." >&2
+    exit 1
   fi
+else
+  echo "Warning: SKIP_IOS_TESTS=true set; skipping CoveMobileTests." >&2
 fi
 
 ARCHIVE_PATH="${WORK_TMP}/CoveMobile.xcarchive"

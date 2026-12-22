@@ -28,6 +28,11 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
     var sentChatMessages: [(String, String, String)] = []
     var goalChanges: [(String, BotGoalChange)] = []
     var groupMessages: [(String, String)] = []
+    var failFetchBotsSnapshot = false
+    var failResolveBotItem = false
+    var failSendBotChat = false
+    var failSendBotWorker = false
+    var failSendBotGroup = false
 
     init() {
         let item = BotItem(
@@ -117,6 +122,7 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
 
     func fetchBotsSnapshot() async throws -> BotsSnapshot {
         if !botsSupported { throw CoveRemoteError.botsUnsupported }
+        if failFetchBotsSnapshot { throw CoveRemoteError.httpError(503, "Offline") }
         return snapshot
     }
 
@@ -156,7 +162,12 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
     }
 
     func sendBotChatMessage(botID: String, chatID: String, text: String) async throws {
+        if failSendBotChat { throw CoveRemoteError.httpError(500, "Chat send failed") }
         sentChatMessages.append((botID, chatID, text))
+    }
+
+    func sendBotWorkerMessage(botID: String, workerID: String, text: String) async throws {
+        if failSendBotWorker { throw CoveRemoteError.httpError(500, "Worker send failed") }
     }
 
     func dispatchBotWorker(botID: String, chatID: String, repo: String, prompt: String) async throws -> BotWorker {
@@ -172,6 +183,7 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
     }
 
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws {
+        if failResolveBotItem { throw CoveRemoteError.httpError(500, "Resolve failed") }
         resolvedDecisions.append((botID, itemID, decision))
         if let bIdx = snapshot.bots.firstIndex(where: { $0.id == botID }),
            let iIdx = snapshot.bots[bIdx].items.firstIndex(where: { $0.id == itemID }) {
@@ -219,6 +231,7 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
     }
 
     func sendBotGroupMessage(groupID: String, text: String) async throws {
+        if failSendBotGroup { throw CoveRemoteError.httpError(500, "Group send failed") }
         groupMessages.append((groupID, text))
     }
 }
@@ -523,5 +536,166 @@ struct BotsStoreTests {
         #expect(seenPaths.contains("PATCH /api/v1/bots/b1/memory/mem-1"))
         #expect(seenPaths.contains("POST /api/v1/bots/b1/automations"))
         #expect(seenPaths.contains("DELETE /api/v1/bots/b1/automations/a2"))
+    }
+
+    @Test func diffBuilderEmitsTruncationMarkerAndAccurateHunkHeader() {
+        let en = CoveL10n(language: .en)
+        let zh = CoveL10n(language: .zhHans)
+
+        let exact = (1...400).map { "line \($0)" }.joined(separator: "\n")
+        let exactDiff = BotDiffBuilder.buildDiffFile(
+            name: "exact.swift",
+            path: "exact.swift",
+            changeKind: "M",
+            oldContent: exact,
+            newContent: exact,
+            l10n: en
+        )
+        #expect(exactDiff.lines.count == 400)
+        #expect(exactDiff.hunkHeader == "@@ -1,400 +1,400 @@")
+
+        let large = (1...450).map { "line \($0)" }.joined(separator: "\n")
+        let truncatedDiff = BotDiffBuilder.buildDiffFile(
+            name: "large.swift",
+            path: "large.swift",
+            changeKind: "M",
+            oldContent: large,
+            newContent: large,
+            l10n: en
+        )
+        #expect(truncatedDiff.lines.count == 401)
+        #expect(truncatedDiff.lines.last?.text == en.tf("bots.diffTruncated", ["shown": "400", "total": "450"]))
+        #expect(truncatedDiff.hunkHeader == "@@ -1,400 +1,400 @@")
+
+        let truncatedZh = BotDiffBuilder.buildDiffFile(
+            name: "large.swift",
+            path: "large.swift",
+            changeKind: "M",
+            oldContent: large,
+            newContent: large,
+            l10n: zh
+        )
+        #expect(truncatedZh.lines.last?.text == zh.tf("bots.diffTruncated", ["shown": "400", "total": "450"]))
+        #expect(truncatedZh.hunkHeader == "@@ -1,400 +1,400 @@")
+    }
+
+    @MainActor
+    @Test func botLaneKeyPreventsDelimiterCollisions() {
+        let k1 = BotLaneKey(botID: "a::b", laneID: "c")
+        let k2 = BotLaneKey(botID: "a", laneID: "b::c")
+        #expect(k1 != k2)
+
+        let suite = UserDefaults(suiteName: "bots.keys.\(UUID().uuidString)")!
+        let store = CoveStore(client: SyntheticBotsBackend(), defaults: suite)
+        store.setBotChatDraft("first", botID: "a::b", chatID: "c")
+        store.setBotChatDraft("second", botID: "a", chatID: "b::c")
+        #expect(store.botChatDraft(botID: "a::b", chatID: "c") == "first")
+        #expect(store.botChatDraft(botID: "a", chatID: "b::c") == "second")
+    }
+
+    @MainActor
+    @Test func botDraftMergePreservesFailedDraftWhenUserTypedMore() async {
+        let backend = SyntheticBotsBackend()
+        backend.failSendBotChat = true
+        backend.failSendBotGroup = true
+        backend.failSendBotWorker = true
+        let suite = UserDefaults(suiteName: "bots.merge.\(UUID().uuidString)")!
+        let store = CoveStore(client: backend, defaults: suite)
+        await store.refreshBotsSnapshot(silent: true)
+
+        store.setBotChatDraft("newer chat", botID: "bot-1", chatID: "ch-1")
+        await store.sendBotChatMessage(botID: "bot-1", chatID: "ch-1", text: "  failed chat  ")
+        #expect(store.botChatDraft(botID: "bot-1", chatID: "ch-1") == "failed chat\nnewer chat")
+
+        store.setBotGroupDraft("newer group", groupID: "grp-1")
+        await store.sendBotGroupMessage(groupID: "grp-1", text: "  failed group  ")
+        #expect(store.botGroupDraft(groupID: "grp-1") == "failed group\nnewer group")
+
+        store.setBotWorkerDraft("newer worker", botID: "bot-1", workerID: "wk-1")
+        await store.sendBotWorkerMessage(botID: "bot-1", workerID: "wk-1", text: "  failed worker  ")
+        #expect(store.botWorkerDraft(botID: "bot-1", workerID: "wk-1") == "failed worker\nnewer worker")
+    }
+
+    @MainActor
+    @Test func botDraftsAreIsolatedAndSendFailuresRollBack() async {
+        let backend = SyntheticBotsBackend()
+        let suite = UserDefaults(suiteName: "bots.drafts.\(UUID().uuidString)")!
+        let store = CoveStore(client: backend, defaults: suite)
+        await store.refreshBotsSnapshot(silent: true)
+
+        store.setBotChatDraft("lane 1", botID: "bot-1", chatID: "ch-1")
+        store.setBotChatDraft("lane 2", botID: "bot-1", chatID: "ch-2")
+        store.setBotGroupDraft("group draft", groupID: "grp-1")
+        store.setBotWorkerDraft("worker draft", botID: "bot-1", workerID: "wk-1")
+
+        #expect(store.botChatDraft(botID: "bot-1", chatID: "ch-1") == "lane 1")
+        #expect(store.botChatDraft(botID: "bot-1", chatID: "ch-2") == "lane 2")
+        #expect(store.botGroupDraft(groupID: "grp-1") == "group draft")
+        #expect(store.botWorkerDraft(botID: "bot-1", workerID: "wk-1") == "worker draft")
+
+        backend.failSendBotChat = true
+        backend.failSendBotGroup = true
+        backend.failSendBotWorker = true
+        let initialChatCount = store.bot(id: "bot-1")?.chats.first(where: { $0.id == "ch-1" })?.messages.count ?? 0
+        let initialGroupCount = store.botGroup(id: "grp-1")?.messages.count ?? 0
+
+        store.setBotChatDraft("", botID: "bot-1", chatID: "ch-1")
+        await store.sendBotChatMessage(botID: "bot-1", chatID: "ch-1", text: "lost chat")
+        #expect(store.botChatDraft(botID: "bot-1", chatID: "ch-1") == "lost chat")
+        #expect((store.bot(id: "bot-1")?.chats.first(where: { $0.id == "ch-1" })?.messages.count ?? -1) == initialChatCount)
+        #expect(store.toast != nil)
+
+        store.setBotGroupDraft("", groupID: "grp-1")
+        await store.sendBotGroupMessage(groupID: "grp-1", text: "lost group")
+        #expect(store.botGroupDraft(groupID: "grp-1") == "lost group")
+        #expect((store.botGroup(id: "grp-1")?.messages.count ?? -1) == initialGroupCount)
+
+        store.setBotWorkerDraft("", botID: "bot-1", workerID: "wk-1")
+        await store.sendBotWorkerMessage(botID: "bot-1", workerID: "wk-1", text: "lost worker")
+        #expect(store.botWorkerDraft(botID: "bot-1", workerID: "wk-1") == "lost worker")
+    }
+
+    @MainActor
+    @Test func resolveBotItemFailureExplicitlyRollsBackState() async {
+        let backend = SyntheticBotsBackend()
+        let auth = StubBotAuthenticator()
+        let suite = UserDefaults(suiteName: "bots.rollback.\(UUID().uuidString)")!
+        let store = CoveStore(client: backend, authenticator: auth, defaults: suite)
+        await store.refreshBotsSnapshot(silent: true)
+
+        backend.failResolveBotItem = true
+        backend.failFetchBotsSnapshot = true
+
+        await store.resolveBotItem(botID: "bot-1", itemID: "item-1", decision: "Approve")
+        let item = store.bot(id: "bot-1")?.items.first(where: { $0.id == "item-1" })
+        #expect(item?.status == "needs_you")
+        #expect(item?.resolved == "")
+        #expect(store.toast != nil)
+    }
+
+    @MainActor
+    @Test func botBiometricSkipOnlyAllowsExplicitSemanticDenials() async {
+        let backend = SyntheticBotsBackend()
+        let auth = StubBotAuthenticator()
+        auth.shouldApprove = false
+        let suite = UserDefaults(suiteName: "bots.bio.\(UUID().uuidString)")!
+        let store = CoveStore(client: backend, authenticator: auth, defaults: suite)
+        store.requireFaceIDForApprovals = true
+        await store.refreshBotsSnapshot(silent: true)
+
+        // Localized strings, negated phrases, and unknown labels MUST fail safe and require biometrics.
+        for label in ["拒绝", "取消", "暂缓", "Do not deny", "Custom action"] {
+            let before = auth.promptCount
+            await store.resolveBotItem(botID: "bot-1", itemID: "item-1", decision: label)
+            #expect(auth.promptCount == before + 1, "expected biometric prompt for \(label)")
+        }
+
+        // Explicit semantic denial/cancel identifiers skip biometrics.
+        for label in ["Deny", "denied", "reject", "rejected", "cancel", "cancelled", "canceled", "decline", "declined"] {
+            await store.refreshBotsSnapshot(silent: true)
+            let before = auth.promptCount
+            await store.resolveBotItem(botID: "bot-1", itemID: "item-1", decision: label)
+            #expect(auth.promptCount == before, "expected biometric skip for \(label)")
+        }
     }
 }

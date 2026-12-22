@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Escanea el código QR de Cove en tu ordenador para emparejar mediante LAN o Tailscale.";
+"NSLocalNetworkUsageDescription" = "Conecta directamente con tu host de Cove en la misma red Wi-Fi.";
+"NSFaceIDUsageDescription" = "Confirma con Face ID antes de aprobar comandos de alto riesgo.";

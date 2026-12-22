@@ -5,6 +5,7 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import dev.cove.mobile.model.AgentProvider
 import dev.cove.mobile.model.AppLanguage
 import dev.cove.mobile.model.AppThemeMode
@@ -87,6 +88,7 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
     private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
+        private const val TAG = "CoveSecureStore"
         private const val KEY_ALIAS = "cove_mobile_creds_aes_v1"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -121,27 +123,37 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
     override fun loadCredentials(): PairedHostCredentials? {
         val encB64 = prefs.getString(PREF_CREDS_ENC, null) ?: return null
         val ivB64 = prefs.getString(PREF_CREDS_IV, null) ?: return null
-        return runCatching {
+        return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = Base64.decode(ivB64, Base64.NO_WRAP)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
             val plain = cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP))
             val dto = json.decodeFromString(StoredCredsDTO.serializer(), String(plain, Charsets.UTF_8))
             PairedHostCredentials(dto.baseURL, dto.token, dto.deviceID, dto.hostName)
-        }.getOrNull()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to decrypt stored host credentials", e)
+            throw IllegalStateException("Failed to decrypt stored host credentials", e)
+        }
     }
 
     override fun saveCredentials(creds: PairedHostCredentials) {
-        runCatching {
+        try {
             val dto = StoredCredsDTO(creds.baseURL, creds.token, creds.deviceID, creds.hostName)
             val plain = json.encodeToString(StoredCredsDTO.serializer(), dto).toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             val encrypted = cipher.doFinal(plain)
-            prefs.edit()
+            val committed = prefs.edit()
                 .putString(PREF_CREDS_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
                 .putString(PREF_CREDS_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                .apply()
+                .commit()
+            if (!committed) {
+                throw IllegalStateException("Failed to commit encrypted host credentials")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save host credentials", e)
+            if (e is IllegalStateException) throw e
+            throw IllegalStateException("Failed to save host credentials", e)
         }
     }
 

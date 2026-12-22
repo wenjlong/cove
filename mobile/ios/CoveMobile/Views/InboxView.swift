@@ -300,7 +300,7 @@ public struct InboxView: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(pal.surface)
             .listRowSeparatorTint(pal.borderSubtle)
-            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button(role: .destructive) {
                     pendingDeleteThread = thread
                 } label: {

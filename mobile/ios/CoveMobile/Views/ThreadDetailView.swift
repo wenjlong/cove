@@ -930,14 +930,21 @@ public struct ThreadDetailView: View {
                     HStack(spacing: 6) {
                         ForEach(chips) { chip in
                             CoveRemovableChip(chip: chip) {
-                                store.removeChip(id: chip.id)
+                                store.removeChip(id: chip.id, for: thread.id)
                             }
                         }
                     }
                 }
             }
 
-            TextField(l10n.t("detail.composerPlaceholder"), text: $store.composerText, axis: .vertical)
+            TextField(
+                l10n.t("detail.composerPlaceholder"),
+                text: Binding(
+                    get: { store.composerText(for: thread.id) },
+                    set: { store.setComposerText($0, for: thread.id) }
+                ),
+                axis: .vertical
+            )
                 .lineLimit(1...4)
                 .font(.system(size: 14.5))
                 .foregroundStyle(pal.text)
@@ -1003,7 +1010,7 @@ public struct ThreadDetailView: View {
                 Spacer(minLength: 4)
 
                 let queueDraft = store.isLiveMode && thread.status != .ready
-                let hasDraft = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let hasDraft = !store.composerText(for: thread.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || chips.contains { $0.attachmentData != nil }
                 if sendingAttachment {
                     ProgressView().frame(width: 34, height: 34)

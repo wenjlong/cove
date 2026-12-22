@@ -6,11 +6,21 @@ import dev.cove.mobile.model.*
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.ui.components.CoveMarkdownBlock
 import dev.cove.mobile.ui.components.CoveMarkdownParser
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -21,6 +31,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.time.Instant
 import java.util.Locale
 
 private class SyntheticBackend(
@@ -91,6 +102,11 @@ private class SyntheticBackend(
         )
     )
 
+    private fun withQuestion(thread: AgentThread): AgentThread =
+        if (thread.id == "t1" && question != null) {
+            thread.copy(messages = thread.messages + ChatTurn(role = ChatTurn.Role.ASSISTANT, text = "", isStreaming = true, questions = listOf(question)))
+        } else thread
+
     override suspend fun fetchSnapshot(refreshDiffs: Boolean) = WorkspaceSnapshot(
         host = HostProfile("h1", "Synthetic-Mac", "http://192.168.1.25:8420", 14, true, true, "dev", listOf(14.0)),
         repos = listOf(HostRepo("r1", "sample-repo", "/synthetic/sample-repo", "main")),
@@ -106,15 +122,11 @@ private class SyntheticBackend(
                 models = listOf(HostModelOption("claude-opus-4-6", "Claude Opus 4.6", "high", listOf("low", "high", "max")))
             )
         ),
-        threads = threads.map { thread ->
-            if (thread.id == "t1" && question != null) {
-                thread.copy(messages = thread.messages + ChatTurn(role = ChatTurn.Role.ASSISTANT, text = "", isStreaming = true, questions = listOf(question)))
-            } else thread
-        },
+        threads = threads.map(::withQuestion),
         approvals = approvals
     )
 
-    override suspend fun fetchThread(id: String) = threads.first { it.id == id }
+    override suspend fun fetchThread(id: String) = withQuestion(threads.first { it.id == id })
     override suspend fun fetchThreadDiffs(id: String) = listOf(diff)
     override suspend fun listDirectory(path: String) = HostDirListing(
         currentPath = path.ifEmpty { "/synthetic" },
@@ -363,6 +375,7 @@ class CoveMobileUnitTests {
         )
         val store = makeStore(client = SyntheticBackend(question))
         store.refreshSnapshot(silent = true)
+        store.openThread("t1")
         store.setComposerText("Keep this draft")
         store.sendComposerMessage("t1")
         assertEquals("Keep this draft", store.state.value.composerText)
@@ -578,30 +591,88 @@ class CoveMobileUnitTests {
     @Test
     fun lanUrlNormalizationAndPairingUriParsing() {
         assertEquals("http://192.168.1.25:8420/", LiveCoveServeClient.normalizeBaseUrl("192.168.1.25:8420/")?.toString())
+        assertEquals("http://192.168.1.25:8080/", LiveCoveServeClient.normalizeBaseUrl("HTTP://192.168.1.25:8080")?.toString())
+        assertEquals("https://mac.local:8420/", LiveCoveServeClient.normalizeBaseUrl("HTTPS://mac.local:8420/")?.toString())
         val parsed = LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34")
         assertNotNull(parsed)
         assertEquals("http://192.168.1.25:8420", parsed?.first)
         assertEquals("AB12CD34", parsed?.second)
+        val withSlash = LiveCoveServeClient.parsePairingUri("cove://pair/?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34")
+        assertNotNull(withSlash)
         assertNull(LiveCoveServeClient.parsePairingUri("https://example.com"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair-evil?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair/extra?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=ftp%3A%2F%2Fevil.test&code=AB12CD34"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2Fbad+host&code=AB12CD34"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=%ZZ"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=&code=AB12CD34"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code="))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://user@pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair:8080?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34"))
     }
 
     @Test
     fun l10nCatalogsHaveFullParityAcrossAllEightLocales() {
         val dir = localesDir()
         val enRaw = File(dir, "cove-locale-en.json").readText(Charsets.UTF_8)
-        val enKeys = CoveL10n.parseCatalog(enRaw).keys
+        val enCatalog = CoveL10n.parseCatalog(enRaw)
+        val enKeys = enCatalog.keys
         assertTrue(enKeys.size >= 220)
+        val placeholderRegex = Regex("\\{([a-zA-Z0-9_]+)\\}")
 
         for (lang in AppLanguage.bundledLocales) {
             val raw = File(dir, "cove-locale-${lang.tag}.json").readText(Charsets.UTF_8)
-            val keys = CoveL10n.parseCatalog(raw).keys
-            assertEquals("Key mismatch for ${lang.tag}", enKeys, keys)
+            val catalog = CoveL10n.parseCatalog(raw)
+            assertEquals("Key mismatch for ${lang.tag}", enKeys, catalog.keys)
+            for ((key, enValue) in enCatalog) {
+                val enPlaceholders = placeholderRegex.findAll(enValue).map { it.groupValues[1] }.toSet()
+                val localePlaceholders = placeholderRegex.findAll(catalog.getValue(key)).map { it.groupValues[1] }.toSet()
+                assertEquals("Placeholder mismatch for ${lang.tag} key $key", enPlaceholders, localePlaceholders)
+            }
         }
 
         assertEquals(AppLanguage.ZH_HANS, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("zh-CN")))
         assertEquals(AppLanguage.ZH_HANT, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("zh-TW")))
         assertEquals(AppLanguage.JA, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.JAPAN))
         assertEquals(AppLanguage.EN, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("pt-BR")))
+    }
+
+    @Test
+    fun relativeTimeFormatterUsesLocalizedCatalogAndEnglishFallback() {
+        val dir = localesDir()
+        val en = CoveL10n.fromDirectory(dir, AppLanguage.EN)
+        val zh = CoveL10n.fromDirectory(dir, AppLanguage.ZH_HANS)
+        val now = Instant.parse("2026-04-01T12:00:00Z")
+
+        assertEquals("just now", RelativeTimeFormatter.format("2026-04-01T11:59:30Z", null, now))
+        assertEquals("5m ago", RelativeTimeFormatter.format("2026-04-01T11:55:00Z", en, now))
+        assertEquals("2h ago", RelativeTimeFormatter.format("2026-04-01T10:00:00Z", en, now))
+        assertEquals("Yesterday", RelativeTimeFormatter.format("2026-03-31T10:00:00Z", en, now))
+        assertEquals("3d ago", RelativeTimeFormatter.format("2026-03-29T10:00:00Z", en, now))
+
+        assertEquals(zh.t("common.justNow"), RelativeTimeFormatter.format("2026-04-01T11:59:30Z", zh, now))
+        assertEquals(zh.tf("common.minAgo", mapOf("n" to "5")), RelativeTimeFormatter.format("2026-04-01T11:55:00Z", zh, now))
+        assertEquals(zh.tf("common.hourAgo", mapOf("n" to "2")), RelativeTimeFormatter.format("2026-04-01T10:00:00Z", zh, now))
+        assertEquals(zh.t("common.yesterday"), RelativeTimeFormatter.format("2026-03-31T10:00:00Z", zh, now))
+        assertEquals(zh.tf("common.daysAgo", mapOf("n" to "3")), RelativeTimeFormatter.format("2026-03-29T10:00:00Z", zh, now))
+        assertEquals("", RelativeTimeFormatter.format("not-a-timestamp", zh, now))
+    }
+
+    @Test
+    fun coveRemoteExceptionLocalizedMessageUsesCatalog() {
+        val dir = localesDir()
+        val zh = CoveL10n.fromDirectory(dir, AppLanguage.ZH_HANS)
+
+        assertEquals(zh.t("error.invalidUrl"), formatRemoteError(CoveRemoteException.InvalidUrl(), zh))
+        assertEquals(zh.t("error.invalidPairingInput"), formatRemoteError(CoveRemoteException.InvalidPairingInput(), zh))
+        assertEquals(zh.t("error.notConnected"), formatRemoteError(CoveRemoteException.NotConnected(), zh))
+        assertEquals(zh.t("error.unauthorized"), formatRemoteError(CoveRemoteException.Unauthorized(), zh))
+        assertEquals(zh.t("error.botsUnsupported"), formatRemoteError(CoveRemoteException.BotsUnsupported(), zh))
+        assertEquals(
+            zh.tf("error.httpError", mapOf("code" to "502", "body" to "Bad gateway")),
+            formatRemoteError(CoveRemoteException.HttpError(502, "Bad gateway"), zh)
+        )
+        assertEquals("Host rejected", formatRemoteError(CoveRemoteException.WorktreeIgnored(2, "Host rejected"), zh))
     }
 
     @Test
@@ -892,6 +963,474 @@ class CoveMobileUnitTests {
             assertEquals("android-v0.2.0", found!!.tag)
             assertEquals("0.2.0", found.version)
             assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun appUpdaterFailsClosedWithoutValidSha256() = runTest {
+        assertNull(CoveAppUpdater.parseSha256Sums("${"z".repeat(64)}  app.apk\n", "app.apk"))
+        assertEquals("a".repeat(64), CoveAppUpdater.parseSha256Sums("${"A".repeat(64)}  app.apk\n", "app.apk"))
+
+        val server = MockWebServer()
+        server.start()
+        val tmpDir = kotlin.io.path.createTempDirectory("cove-upd-failclosed").toFile()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val updater = CoveAppUpdater(repoSlug = "synthetic/cove", apiBaseUrl = base)
+            val apkUrl = "$base/app.apk"
+
+            fun release(checksumsUrl: String?) = AppReleaseInfo(
+                tag = "android-v0.3.0",
+                version = "0.3.0",
+                assetName = "app.apk",
+                apkDownloadUrl = apkUrl,
+                apkSizeBytes = 10,
+                checksumsUrl = checksumsUrl,
+                releaseNotes = "",
+                htmlUrl = "$base/rel"
+            )
+
+            // 1. Missing checksumsUrl -> refused before any network request
+            var threw = false
+            try { updater.downloadAndVerify(release(null), tmpDir) {} } catch (_: SecurityException) { threw = true }
+            assertTrue("Expected SecurityException for null checksumsUrl", threw)
+            assertEquals(0, server.requestCount)
+
+            // 2. Blank checksumsUrl -> refused
+            threw = false
+            try { updater.downloadAndVerify(release("   "), tmpDir) {} } catch (_: SecurityException) { threw = true }
+            assertTrue("Expected SecurityException for blank checksumsUrl", threw)
+            assertEquals(0, server.requestCount)
+
+            // 3. Non-2xx SHA256SUMS.txt -> refused
+            server.enqueue(MockResponse().setResponseCode(404))
+            threw = false
+            try { updater.downloadAndVerify(release("$base/SHA256SUMS.txt"), tmpDir) {} } catch (_: SecurityException) { threw = true }
+            assertTrue("Expected SecurityException for 404 checksums", threw)
+
+            // 4. Missing asset entry -> refused
+            server.enqueue(MockResponse().setResponseCode(200).setBody("${"a".repeat(64)}  other.apk\n"))
+            threw = false
+            try { updater.downloadAndVerify(release("$base/SHA256SUMS.txt"), tmpDir) {} } catch (_: SecurityException) { threw = true }
+            assertTrue("Expected SecurityException for missing checksum entry", threw)
+
+            // 5. Non-hex 64-char hash -> refused
+            server.enqueue(MockResponse().setResponseCode(200).setBody("${"g".repeat(64)}  app.apk\n"))
+            threw = false
+            try { updater.downloadAndVerify(release("$base/SHA256SUMS.txt"), tmpDir) {} } catch (_: SecurityException) { threw = true }
+            assertTrue("Expected SecurityException for invalid hex hash", threw)
+        } finally {
+            tmpDir.deleteRecursively()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun sseParserHandlesBareCrAndBoundsOversizedLinesAndFrames() {
+        fun feedAll(parser: CoveSSEParser, text: String): List<CoveSSEFrame> {
+            val out = mutableListOf<CoveSSEFrame>()
+            for (b in text.toByteArray(Charsets.UTF_8)) {
+                parser.feed(b.toInt() and 0xFF)?.let { out += it }
+            }
+            return out
+        }
+
+        // Bare \r and \r\r
+        val crFrames = feedAll(CoveSSEParser(), "id: 7\revent: ping\rdata: one\rdata: two\r\r")
+        assertEquals(listOf(CoveSSEFrame(7L, "ping", "one\ntwo")), crFrames)
+
+        // \r\n\r\n and mixed \r\r\n
+        val mixedFrames = feedAll(CoveSSEParser(), "id: 8\r\ndata: crlf\r\n\r\ndata: mixed\r\r\ndata: last\n\n")
+        assertEquals(
+            listOf(
+                CoveSSEFrame(8L, "message", "crlf"),
+                CoveSSEFrame(8L, "message", "mixed"),
+                CoveSSEFrame(8L, "message", "last")
+            ),
+            mixedFrames
+        )
+
+        // Oversized line is discarded and parser recovers cleanly on next frame
+        val lineBounded = feedAll(
+            CoveSSEParser(maxLineBytes = 16, maxFrameBytes = 64),
+            "id: 1\ndata: 0123456789abcdefX\n\ndata: ok\n\n"
+        )
+        assertEquals(listOf(CoveSSEFrame(1L, "message", "ok")), lineBounded)
+
+        // Oversized frame is discarded and parser recovers cleanly on next frame
+        val frameBounded = feedAll(
+            CoveSSEParser(maxLineBytes = 64, maxFrameBytes = 12),
+            "data: 123456\ndata: 7890123\n\ndata: ok\n\n"
+        )
+        assertEquals(listOf(CoveSSEFrame(0L, "message", "ok")), frameBounded)
+    }
+
+    @Test
+    fun liveClientEncodesPathSegmentsSafelyWithoutDoubleEncoding() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(base, "tok", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"x"}"""))
+            client.fetchThread("t 1/a%20b")
+            val req1 = server.takeRequest()
+            assertEquals("/api/v1/threads/t%201%2Fa%2520b", req1.path)
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"files":[]}"""))
+            client.fetchBotWorkerDiff("bot/1", "wk 2")
+            val req2 = server.takeRequest()
+            assertEquals("/api/v1/bots/bot%2F1/workers/wk%202/diff", req2.path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun threadDraftsAndChipsAreIsolatedAndSendFailureRollsBackCleanly() = runTest {
+        val base = SyntheticBackend()
+        val store = makeStore(client = object : CoveBackendClient by base {
+            override suspend fun sendMessage(
+                threadID: String,
+                text: String,
+                chips: List<ComposerChip>,
+                mode: PermissionMode
+            ): String {
+                throw CoveRemoteException.HttpError(500, "Server exploded")
+            }
+        })
+        store.refreshSnapshot(silent = true)
+
+        store.openThread("t1")
+        val t1Diff = checkNotNull(store.state.value.thread("t1")).diffs.first()
+        store.setComposerText("t1", "draft one")
+        store.quoteFileInChat(t1Diff, "t1")
+
+        // Switching to t2 must NOT leak t1's draft or @file chip
+        store.openThread("t2")
+        assertEquals("", store.state.value.composerText)
+        assertTrue(store.state.value.composerChips.isEmpty())
+        store.setComposerText("t2", "draft two")
+
+        // Back on t1, original draft & chip remain intact
+        store.openThread("t1")
+        assertEquals("draft one", store.state.value.composerText)
+        assertEquals(1, store.state.value.composerChips.size)
+
+        // Plain-text non-409 send failure (when !waitsForHost) rolls back draft, chips, messages, status, snippet, and shows toast
+        val before = checkNotNull(store.state.value.thread("t1"))
+        val savedChips = store.state.value.chipsFor("t1")
+        store.sendComposerMessage("t1")
+
+        val after = checkNotNull(store.state.value.thread("t1"))
+        assertEquals("draft one", store.state.value.composerTextFor("t1"))
+        assertEquals(savedChips, store.state.value.chipsFor("t1"))
+        assertEquals(before.messages, after.messages)
+        assertEquals(before.status, after.status)
+        assertEquals(before.snippet, after.snippet)
+        assertNotNull(store.state.value.toast)
+    }
+
+    @Test
+    fun sendFailureMergesNewlyTypedDraftInsteadOfOverwriting() = runTest {
+        val base = SyntheticBackend()
+        val gate = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val dir = localesDir()
+        val store = CoveStore(
+            client = object : CoveBackendClient by base {
+                override suspend fun sendMessage(
+                    threadID: String,
+                    text: String,
+                    chips: List<ComposerChip>,
+                    mode: PermissionMode
+                ): String {
+                    gate.await()
+                    throw CoveRemoteException.HttpError(500, "Failed")
+                }
+            },
+            authenticator = StubBiometric(true),
+            l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
+            scope = scope
+        )
+        store.refreshSnapshot(silent = true)
+        store.openThread("t1")
+        store.setComposerText("t1", "first")
+        val job = store.scope.launch { store.sendComposerMessage("t1") }
+        runCurrent()
+        store.setComposerText("t1", "second")
+        gate.complete(Unit)
+        job.join()
+        assertEquals("first\nsecond", store.state.value.composerTextFor("t1"))
+    }
+
+    @Test
+    fun resolveApprovalFailureRollsBackStateAndShowsToast() = runTest {
+        val base = SyntheticBackend()
+        val store = makeStore(client = object : CoveBackendClient by base {
+            override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {
+                throw CoveRemoteException.HttpError(500, "Approval rejected by host")
+            }
+        })
+        store.refreshSnapshot(silent = true)
+        val beforeGate = store.state.value.approvals.first()
+        val beforeThread = checkNotNull(store.state.value.thread(beforeGate.threadID))
+
+        store.resolveApproval(beforeGate.id, ApprovalDecision.APPROVED)
+
+        val afterGate = store.state.value.approvals.first { it.id == beforeGate.id }
+        val afterThread = checkNotNull(store.state.value.thread(beforeGate.threadID))
+        assertEquals(beforeGate, afterGate)
+        assertEquals(beforeThread.status, afterThread.status)
+        assertEquals(beforeThread.snippet, afterThread.snippet)
+        assertEquals(store.l10n.t("toast.sendFailTitle"), store.state.value.toast?.title)
+    }
+
+    @Test
+    fun deepLinksQueueColdStartThreadAndSwitchToBotsTab() = runTest {
+        val store = makeStore(client = SyntheticBackend())
+        // Cold start before bootstrap has loaded threads
+        store.handleDeepLink("cove://thread/t1?tab=diff#msg-9")
+        assertNull(store.state.value.activeThreadId)
+        assertEquals("cove://thread/t1?tab=diff#msg-9", store.pendingDeepLink)
+
+        // Bootstrap hydrates snapshot and consumes pending deep link
+        store.bootstrap()
+        assertNull(store.pendingDeepLink)
+        assertEquals(RootTab.INBOX, store.state.value.activeTab)
+        assertEquals("t1", store.state.value.activeThreadId)
+        assertEquals(DetailTab.DIFF, store.state.value.detailTab)
+
+        // Bots tab deep link
+        store.handleDeepLink("cove://tab/bots?source=push")
+        assertEquals(RootTab.BOTS, store.state.value.activeTab)
+        assertNull(store.state.value.activeThreadId)
+        assertNull(store.pendingDeepLink)
+
+        // After initial snapshot load, unresolved thread links must NOT remain armed
+        store.handleDeepLink("cove://thread/nonexistent-id")
+        assertNull(store.pendingDeepLink)
+
+        // A cold-start pending thread link is cleared by a subsequent tab link
+        val coldStore = makeStore(client = SyntheticBackend())
+        coldStore.handleDeepLink("cove://thread/t1?tab=diff")
+        assertEquals("cove://thread/t1?tab=diff", coldStore.pendingDeepLink)
+        coldStore.handleDeepLink("cove://tab/bots")
+        assertNull(coldStore.pendingDeepLink)
+        assertEquals(RootTab.BOTS, coldStore.state.value.activeTab)
+
+        // An unresolved cold-start link is consumed and cleared on initial refresh
+        val unresolvedStore = makeStore(client = SyntheticBackend())
+        unresolvedStore.handleDeepLink("cove://thread/missing-thread")
+        assertEquals("cove://thread/missing-thread", unresolvedStore.pendingDeepLink)
+        unresolvedStore.refreshSnapshot(silent = true)
+        assertNull(unresolvedStore.pendingDeepLink)
+        assertNull(unresolvedStore.state.value.activeThreadId)
+    }
+
+    @Test
+    fun mainSseLoopStopsImmediatelyOnUnauthorized() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
+            val base = server.url("/").toString().trimEnd('/')
+            val live = LiveCoveServeClient(
+                PairedHostCredentials(base, "expired", "dev-1", "Synth"),
+                httpClient = OkHttpClient(),
+                sseClient = OkHttpClient()
+            )
+            val dir = localesDir()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val store = CoveStore(
+                client = live,
+                authenticator = StubBiometric(true),
+                l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
+                scope = scope
+            )
+            store._state.update {
+                it.copy(
+                    isLiveMode = true,
+                    host = HostProfile("h1", "Synth", base, 10, true, true, "v1", listOf(10.0))
+                )
+            }
+            store.startSSELoop(live)
+            val expiredState = withTimeout(5000) {
+                store.state.first { it.pairingErrorMessage != null }
+            }
+            assertEquals(false, expiredState.host?.isOnline)
+            assertEquals(false, expiredState.host?.sseConnected)
+            assertTrue(expiredState.authExpired)
+            assertFalse(expiredState.showQRPairingSheet)
+            assertEquals(1, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun sseSyncCoalescesApprovalAndFinishedNotifications() = runTest {
+        val base = SyntheticBackend()
+        val gate = CompletableDeferred<Unit>()
+        var blockNextSnapshot = false
+        val notified = mutableListOf<String?>()
+        val fakeNotifier = object : CoveNotifier {
+            override fun hasPermission() = true
+            override fun notify(id: Int, title: String, body: String, threadId: String?) {
+                notified += threadId
+            }
+        }
+        val dir = localesDir()
+        val store = CoveStore(
+            client = object : CoveBackendClient by base {
+                override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                    if (blockNextSnapshot) gate.await()
+                    return base.fetchSnapshot(refreshDiffs)
+                }
+            },
+            authenticator = StubBiometric(true),
+            notifier = fakeNotifier,
+            l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
+            scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        )
+        store.refreshSnapshot(silent = true)
+
+        // Block first sync loop iteration so subsequent frames coalesce while sseSyncJob is active
+        blockNextSnapshot = true
+        store.handleSSEFrame(CoveSSEFrame(1, "message.updated", """{"thread_id":"t1"}"""))
+        runCurrent()
+        store.handleSSEFrame(CoveSSEFrame(2, "approval.requested", """{"thread_id":"t1"}"""))
+        store.handleSSEFrame(CoveSSEFrame(3, "thread.finished", """{"thread_id":"t2"}"""))
+
+        blockNextSnapshot = false
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue("Expected approval notification for t1, got $notified", "t1" in notified)
+        assertTrue("Expected finished notification for t2, got $notified", "t2" in notified)
+    }
+
+    @Test
+    fun disconnectHostClearsAllTransientStateAndPrefs() = runTest {
+        val prefs = InMemoryPrefsStore()
+        prefs.lastTaskRepoPath = "/tmp/repo"
+        prefs.lastTaskAgent = "codex"
+        prefs.permissionMode = PermissionMode.AUTO_EDIT
+        prefs.saveTaskPermission(AgentProvider.CLAUDE, "ask")
+
+        val store = makeStore(client = SyntheticBackend(), prefs = prefs)
+        store.refreshSnapshot(silent = true)
+        store.openThread("t1", DetailTab.DIFF)
+        store.setInboxFilter(InboxFilter.ACTIVE)
+        store.setComposerText("t1", "draft")
+        store.quoteFileInChat(checkNotNull(store.state.value.thread("t1")).diffs.first(), "t1")
+        store.selectDiffFile("t1", "d1")
+        store.setShowNewTaskSheet(true)
+        store.setShowQRPairingSheet(true)
+        store.knownPendingBotItemIds = setOf("item-1")
+        store.hasLoadedBotsSnapshotOnce = true
+        store.pendingDeepLink = "cove://thread/t1"
+        store._state.update {
+            it.copy(
+                isSyncing = true,
+                isBotsSyncing = true,
+                isPairingInProgress = true,
+                pairingErrorMessage = "err",
+                botModes = mapOf("b::p" to emptyList()),
+                botConnectorStatus = mapOf("b:tg" to "ok"),
+                botsFilter = BotsFilter.NEEDS_YOU,
+                botChatDrafts = mapOf(BotLaneKey("b", "c") to "hi"),
+                botGroupDrafts = mapOf("g" to "yo"),
+                botWorkerDrafts = mapOf(BotLaneKey("b", "w") to "fix"),
+                sendingAttachmentThreadIds = setOf("t1"),
+                showQuickCreateSheet = true,
+                showCreateBotSheet = true,
+                showCreateGroupSheet = true
+            )
+        }
+
+        store.disconnectHost()
+
+        val s = store.state.value
+        assertFalse(s.isLiveMode)
+        assertFalse(s.isSyncing)
+        assertFalse(s.isBotsSyncing)
+        assertFalse(s.isPairingInProgress)
+        assertNull(s.pairingErrorMessage)
+        assertNull(s.host)
+        assertNull(s.activeThreadId)
+        assertEquals(DetailTab.CHAT, s.detailTab)
+        assertEquals(InboxFilter.ALL, s.inboxFilter)
+        assertEquals(BotsFilter.ALL, s.botsFilter)
+        assertEquals(PermissionMode.HOST, s.permissionMode)
+        assertTrue(s.taskPermissions.isEmpty())
+        assertTrue(s.botModes.isEmpty())
+        assertTrue(s.botConnectorStatus.isEmpty())
+        assertTrue(s.sendingAttachmentThreadIds.isEmpty())
+        assertTrue(s.selectedDiffFileIdByThread.isEmpty())
+        assertTrue(s.threadDrafts.isEmpty())
+        assertTrue(s.threadDraftChips.isEmpty())
+        assertTrue(s.botChatDrafts.isEmpty())
+        assertTrue(s.botGroupDrafts.isEmpty())
+        assertTrue(s.botWorkerDrafts.isEmpty())
+        assertFalse(s.showNewTaskSheet)
+        assertFalse(s.showQRPairingSheet)
+        assertFalse(s.showQuickCreateSheet)
+        assertFalse(s.showCreateBotSheet)
+        assertFalse(s.showCreateGroupSheet)
+        assertTrue(store.knownPendingBotItemIds.isEmpty())
+        assertFalse(store.hasLoadedBotsSnapshotOnce)
+        assertNull(store.pendingDeepLink)
+        assertNull(prefs.lastTaskRepoPath)
+        assertNull(prefs.lastTaskAgent)
+        assertEquals(PermissionMode.HOST, prefs.permissionMode)
+        assertEquals("", prefs.taskPermission(AgentProvider.CLAUDE))
+        assertEquals(store.l10n.t("toast.disconnectedTitle"), s.toast?.title)
+    }
+
+    @Test
+    fun bootstrapSurfacesCredentialLoadFailureWithoutCrashing() = runTest {
+        val delegate = InMemoryPrefsStore()
+        val failingPrefs = object : CovePrefsStore by delegate {
+            override fun loadCredentials(): PairedHostCredentials? {
+                throw IllegalStateException("Keystore key invalidated")
+            }
+        }
+        val store = makeStore(client = null, prefs = failingPrefs)
+        store.bootstrap()
+
+        assertFalse(store.state.value.isLiveMode)
+        assertEquals(store.l10n.t("error.storageReadFailed"), store.state.value.toast?.title)
+    }
+
+    @Test
+    fun pairWithLanHostDoesNotSucceedWhenCredentialSaveFails() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"device_id":"d1","device_name":"Pixel","token":"tok-1","host":{"id":"h1","name":"Mac","tailscale_host":"","version":"0.1.0","online":true}}""")
+        )
+        server.start()
+        try {
+            val delegate = InMemoryPrefsStore()
+            val failingPrefs = object : CovePrefsStore by delegate {
+                override fun saveCredentials(creds: PairedHostCredentials) {
+                    throw IllegalStateException("Keystore write failed")
+                }
+            }
+            val store = makeStore(client = null, prefs = failingPrefs)
+            store.pairWithLANHost(server.url("/").toString(), "123456")
+
+            assertFalse(store.state.value.isLiveMode)
+            assertFalse(store.state.value.isPairingInProgress)
+            assertEquals("Keystore write failed", store.state.value.pairingErrorMessage)
         } finally {
             server.shutdown()
         }

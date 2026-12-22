@@ -296,8 +296,39 @@ public struct HostSettingsView: View {
                         )
                 )
 
+                if store.requiresRePair {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(pal.danger)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(l10n.t("toast.authExpiredTitle"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(pal.danger)
+                            Text(l10n.t("toast.authExpiredDesc"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(pal.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(pal.dangerBg)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(pal.danger.opacity(0.28), lineWidth: 1)
+                            )
+                    )
+                }
+
                 HStack(spacing: 8) {
-                    if store.connectionState != .live {
+                    if store.requiresRePair {
+                        CovePrimaryButton(l10n.t("host.scanPair"), systemImage: "qrcode.viewfinder") {
+                            store.showQRPairingSheet = true
+                        }
+                    } else if store.connectionState != .live {
                         CovePrimaryButton(l10n.t("host.reconnectNow")) {
                             Task { await store.reconnectNow() }
                         }

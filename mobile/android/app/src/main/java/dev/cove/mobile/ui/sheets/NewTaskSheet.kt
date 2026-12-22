@@ -89,6 +89,7 @@ fun NewTaskSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)

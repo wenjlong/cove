@@ -30,7 +30,9 @@ struct CoveLiveActivityWidget: Widget {
 
                     Spacer(minLength: 0)
 
-                    Text(hasPending ? "\(context.state.pendingApprovalCount) 待审批" : "\(context.state.runningCount) 运行中")
+                    Text(hasPending
+                         ? localizedCount("live.pending", fallback: "{count} pending", count: context.state.pendingApprovalCount)
+                         : localizedCount("live.running", fallback: "{count} running", count: context.state.runningCount))
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(statusColor)
@@ -94,7 +96,9 @@ struct CoveLiveActivityWidget: Widget {
                             .foregroundStyle(.white.opacity(0.65))
                             .lineLimit(1)
                         Spacer()
-                        Text(hasPending ? "\(context.state.pendingApprovalCount) 待审批" : "\(context.state.runningCount) 运行中")
+                        Text(hasPending
+                         ? localizedCount("live.pending", fallback: "{count} pending", count: context.state.pendingApprovalCount)
+                         : localizedCount("live.running", fallback: "{count} running", count: context.state.runningCount))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(statusColor)
                     }
@@ -104,7 +108,9 @@ struct CoveLiveActivityWidget: Widget {
                     Circle()
                         .fill(statusColor)
                         .frame(width: 7, height: 7)
-                    Text(hasPending ? "\(context.state.pendingApprovalCount) 审批" : "\(context.state.runningCount) 运行")
+                    Text(hasPending
+                         ? localizedCount("live.pendingCompact", fallback: "{count} review", count: context.state.pendingApprovalCount)
+                         : localizedCount("live.runningCompact", fallback: "{count} run", count: context.state.runningCount))
                         .font(.system(size: 11, weight: .semibold))
                 }
             } compactTrailing: {
@@ -118,5 +124,10 @@ struct CoveLiveActivityWidget: Widget {
             }
             .widgetURL(context.state.deepLinkURL)
         }
+    }
+
+    private func localizedCount(_ key: String, fallback: String, count: Int) -> String {
+        let format = Bundle.main.localizedString(forKey: key, value: fallback, table: nil)
+        return format.replacingOccurrences(of: "{count}", with: String(count))
     }
 }

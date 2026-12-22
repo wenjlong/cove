@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "掃描桌面版 Cove 的 QR Code，透過區域網路或 Tailscale 配對。";
+"NSLocalNetworkUsageDescription" = "用於在區域網路內直連同一 Wi-Fi 下的 Cove 主機。";
+"NSFaceIDUsageDescription" = "執行高風險命令核准前使用 Face ID 確認操作。";

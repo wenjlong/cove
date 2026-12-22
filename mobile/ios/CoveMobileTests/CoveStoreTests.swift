@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import CoveMobile
@@ -564,13 +565,29 @@ struct CoveStoreTests {
         #expect(store.navigationPath.isEmpty)
     }
 
-    @Test func l10nCatalogsHaveFullParityAcrossAllEightLocales() {
+    @Test func l10nCatalogsHaveFullParityAcrossAllEightLocales() throws {
         let base = CoveL10n.loadCatalog(for: .en)
         #expect(!base.isEmpty)
+
+        let placeholderRegex = try NSRegularExpression(pattern: #"\{[A-Za-z0-9_]+\}"#)
+        func placeholders(in text: String) -> Set<String> {
+            let range = NSRange(text.startIndex..., in: text)
+            let matches = placeholderRegex.matches(in: text, range: range)
+            return Set(matches.compactMap { match in
+                Range(match.range, in: text).map { String(text[$0]) }
+            })
+        }
 
         for lang in AppLanguage.bundledLocales {
             let catalog = CoveL10n.loadCatalog(for: lang)
             #expect(Set(catalog.keys) == Set(base.keys), "key mismatch for \(lang.rawValue)")
+            for (key, baseValue) in base {
+                let localizedValue = try #require(catalog[key], "missing key \(key) in \(lang.rawValue)")
+                #expect(
+                    placeholders(in: localizedValue) == placeholders(in: baseValue),
+                    "placeholder mismatch for \(lang.rawValue).\(key): \(localizedValue) vs \(baseValue)"
+                )
+            }
         }
 
         #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["zh-Hans-CN"]) == .zhHans)
@@ -581,6 +598,75 @@ struct CoveStoreTests {
         #expect(CoveL10n(language: .en).t("tab.inbox") == "Inbox")
         #expect(CoveL10n(language: .zhHans).t("tab.inbox") == "收件箱")
         #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
+    }
+
+    @Test func relativeTimeFormatterUsesLocalizedCatalog() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let iso = ISO8601DateFormatter()
+        let en = CoveL10n(language: .en)
+        let zh = CoveL10n(language: .zhHans)
+        let ja = CoveL10n(language: .ja)
+
+        let secsAgo = iso.string(from: now.addingTimeInterval(-10))
+        let minsAgo = iso.string(from: now.addingTimeInterval(-5 * 60))
+        let hoursAgo = iso.string(from: now.addingTimeInterval(-3 * 3600))
+        let yesterday = iso.string(from: now.addingTimeInterval(-30 * 3600))
+        let daysAgo = iso.string(from: now.addingTimeInterval(-4 * 86_400))
+
+        #expect(RelativeTimeFormatter.format(isoString: secsAgo, l10n: en, now: now) == "just now")
+        #expect(RelativeTimeFormatter.format(isoString: secsAgo, l10n: zh, now: now) == "刚刚")
+        #expect(RelativeTimeFormatter.format(isoString: minsAgo, l10n: en, now: now) == "5m ago")
+        #expect(RelativeTimeFormatter.format(isoString: hoursAgo, l10n: zh, now: now) == "3h 前")
+        #expect(RelativeTimeFormatter.format(isoString: yesterday, l10n: en, now: now) == "Yesterday")
+        #expect(RelativeTimeFormatter.format(isoString: yesterday, l10n: ja, now: now) == ja.t("common.yesterday"))
+        #expect(RelativeTimeFormatter.format(isoString: daysAgo, l10n: en, now: now) == "4d ago")
+        #expect(RelativeTimeFormatter.format(isoString: daysAgo, l10n: zh, now: now) == "4天前")
+        #expect(RelativeTimeFormatter.format(isoString: nil, l10n: en, now: now).isEmpty)
+        #expect(RelativeTimeFormatter.format(isoString: "invalid", l10n: en, now: now).isEmpty)
+    }
+
+    @Test func remoteErrorLocalizesAcrossLocales() {
+        let en = CoveL10n(language: .en)
+        let zh = CoveL10n(language: .zhHans)
+
+        #expect(CoveRemoteError.invalidURL.localizedDescription(using: en) == en.t("errors.invalidURL"))
+        #expect(CoveRemoteError.invalidPairingInput.localizedDescription(using: en) == en.t("errors.invalidPairingInput"))
+        #expect(CoveRemoteError.notConnected.localizedDescription(using: en) == en.t("errors.notConnected"))
+        #expect(CoveRemoteError.unauthorized.localizedDescription(using: zh) == zh.t("errors.unauthorized"))
+        #expect(CoveRemoteError.botsUnsupported.localizedDescription(using: en) == en.t("bots.unsupportedTitle"))
+        #expect(
+            CoveRemoteError.httpError(502, "bad gateway").localizedDescription(using: en)
+                == "Host returned error (502): bad gateway"
+        )
+        #expect(
+            CoveRemoteError.httpError(502, "bad gateway").localizedDescription(using: zh)
+                == "宿主机返回错误 (502)：bad gateway"
+        )
+        #expect(
+            CoveRemoteError.worktreeIgnored(2, "2 ignored paths").localizedDescription(using: en)
+                == "2 ignored paths"
+        )
+    }
+
+    @Test func syntaxHighlighterCachesRegexAndColorsTokens() {
+        let pal = CovePalette(isDark: true)
+        let sample = #"func greet() -> Int { let url = "http://example.test"; return 42 } // note"#
+
+        let first = CoveSyntaxHighlighter.highlight(sample, language: "swift", palette: pal)
+        let second = CoveSyntaxHighlighter.highlight(sample, language: "swift", palette: pal)
+        #expect(first == second)
+
+        func color(of substring: String, in attr: AttributedString) -> Color? {
+            guard let range = attr.range(of: substring) else { return nil }
+            return attr[range].foregroundColor
+        }
+
+        let line = CoveSyntaxHighlighter.highlightLine(sample, language: "swift", palette: pal)
+        #expect(color(of: "func", in: line) == pal.syntaxKeyword)
+        #expect(color(of: "return", in: line) == pal.syntaxKeyword)
+        #expect(color(of: "\"http://example.test\"", in: line) == pal.syntaxString)
+        #expect(color(of: "42", in: line) == pal.syntaxNumber)
+        #expect(color(of: "// note", in: line) == pal.syntaxComment)
     }
 
     @Test func composerUsesThreadModes() throws {

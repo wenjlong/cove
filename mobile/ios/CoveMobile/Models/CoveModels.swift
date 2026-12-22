@@ -168,11 +168,7 @@ public enum WorkspaceMode: String, CaseIterable, Identifiable, Codable, Sendable
     public var id: String { rawValue }
 
     public var title: String {
-        switch self {
-        case .worktree: "独立 Worktree"
-        case .mainRepo: "主目录 Main"
-        case .quick: "快速对话"
-        }
+        localizedTitle(.current)
     }
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {
@@ -215,11 +211,7 @@ public enum AppThemeMode: String, CaseIterable, Identifiable, Codable, Sendable 
     public var id: String { rawValue }
 
     public var title: String {
-        switch self {
-        case .system: "跟随系统"
-        case .light: "浅色"
-        case .dark: "深色"
-        }
+        localizedTitle(.current)
     }
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {
@@ -239,11 +231,7 @@ public enum PushChannel: String, CaseIterable, Identifiable, Codable, Sendable {
     public var id: String { rawValue }
 
     public var title: String {
-        switch self {
-        case .apnsDirect: "APNs 直连"
-        case .bark: "Bark"
-        case .ntfy: "ntfy"
-        }
+        localizedTitle(.current)
     }
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {

@@ -1,0 +1,4 @@
+"live.pending" = "{count} offen";
+"live.running" = "{count} läuft";
+"live.pendingCompact" = "{count} prüf.";
+"live.runningCompact" = "{count} aktiv";

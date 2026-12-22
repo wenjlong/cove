@@ -37,9 +37,19 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
 
 /// Lightweight bundled catalog translator with zero restart required when switching languages.
 public struct CoveL10n: Equatable, Sendable {
+    private static let languageDefaultsKey = "cove.mobile.language"
+
     public let locale: AppLanguage
     private let table: [String: String]
     private let fallback: [String: String]
+
+    /// Resolves the active `CoveL10n` from `UserDefaults.standard` (matching `CoveStore.language`),
+    /// safe to call from nonisolated contexts such as `LocalizedError` or DTO mappers.
+    public static var current: CoveL10n {
+        let raw = UserDefaults.standard.string(forKey: languageDefaultsKey)
+        let override = raw.flatMap(AppLanguage.init(rawValue:)) ?? .system
+        return CoveL10n(language: override)
+    }
 
     public init(language: AppLanguage, preferredLanguages: [String] = Locale.preferredLanguages) {
         let resolved = Self.resolveLocale(override: language, preferredLanguages: preferredLanguages)
@@ -94,17 +104,41 @@ public struct CoveL10n: Equatable, Sendable {
     }
 
     public static func loadCatalog(for locale: AppLanguage) -> [String: String] {
-        let code = (locale == .system) ? AppLanguage.en.rawValue : locale.rawValue
-        let resourceName = "cove-locale-\(code)"
-        let bundles = [Bundle.main, Bundle(for: BundleFinder.self)]
-        for bundle in bundles {
-            if let url = bundle.url(forResource: resourceName, withExtension: "json"),
-               let data = try? Data(contentsOf: url),
-               let dict = try? JSONDecoder().decode([String: String].self, from: data) {
-                return dict
+        let resolved = (locale == .system) ? AppLanguage.en : locale
+        return CatalogCache.shared.catalog(for: resolved) {
+            let resourceName = "cove-locale-\(resolved.rawValue)"
+            let bundles = [Bundle.main, Bundle(for: BundleFinder.self)]
+            for bundle in bundles {
+                if let url = bundle.url(forResource: resourceName, withExtension: "json"),
+                   let data = try? Data(contentsOf: url),
+                   let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+                    return dict
+                }
             }
+            return [:]
         }
-        return [:]
+    }
+}
+
+private final class CatalogCache: @unchecked Sendable {
+    static let shared = CatalogCache()
+    private let lock = NSLock()
+    private var cache: [AppLanguage: [String: String]] = [:]
+
+    func catalog(for locale: AppLanguage, loader: () -> [String: String]) -> [String: String] {
+        lock.lock()
+        if let existing = cache[locale] {
+            lock.unlock()
+            return existing
+        }
+        lock.unlock()
+        let loaded = loader()
+        if !loaded.isEmpty {
+            lock.lock()
+            cache[locale] = loaded
+            lock.unlock()
+        }
+        return loaded
     }
 }
 

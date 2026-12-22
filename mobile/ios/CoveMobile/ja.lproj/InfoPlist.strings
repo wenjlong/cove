@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "デスクトップ版 Cove の QR コードをスキャンし、LAN または Tailscale 経由でペアリングします。";
+"NSLocalNetworkUsageDescription" = "同じ Wi-Fi 上の Cove ホストへ直接接続するために使用します。";
+"NSFaceIDUsageDescription" = "リスクの高いコマンドを承認する前に Face ID で確認します。";

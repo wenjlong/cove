@@ -554,9 +554,7 @@ func TestSessionSpeed(t *testing.T) {
 	runner := &featureCaptureRunner{}
 	app.Runner = runner
 	app.dispatchPromptToThread(app.activeTab(), th, "sample", nil, nil)
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "speed-selected Engine turn", func() bool { return len(runner.reqs) == 1 && th.Status == StatusReady })
 	tester.Frame()
 	requests := runner.reqs
 	if len(requests) != 1 || requests[0].ServiceTier != "ultrafast" {

@@ -101,9 +101,7 @@ func TestGoalComposer(t *testing.T) {
 	if err := tester.Click("继续"); err != nil {
 		t.Fatal(err)
 	}
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "goal resume turn", func() bool { return len(runner.reqs) == 1 })
 	tester.Frame()
 	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || runner.reqs[0].SessionGoal == nil || tab.ensureComposerSig().Peek() != "Keep draft" {
 		t.Fatalf("resume overwrote draft or misrouted: %v", runner.reqs)
@@ -181,9 +179,7 @@ func TestAdvertisedGoalCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.sendMessageInTab(a.Panes[0], tab)
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "goal send turn", func() bool { return len(runner.reqs) == 1 })
 	tester.Frame()
 	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal Check mock data\nthen verify" {
 		t.Fatalf("wrong request %v", runner.reqs)
@@ -279,9 +275,9 @@ func TestNativeGoalShortcuts(t *testing.T) {
 			if err := tester.Click(tc.action); err != nil {
 				t.Fatal(err)
 			}
-			if th.RunHandle != nil {
-				<-th.RunHandle.Done()
-			}
+			frameUntil(t, tester, "native goal control turn", func() bool {
+				return len(runner.reqs) == 1 && th.Status == StatusReady
+			})
 			tester.Frame()
 			if a.SimplePicker.Open {
 				t.Fatal("goal menu stayed open after dispatch")
@@ -625,9 +621,7 @@ func TestGoalEditorOnlyShowsObjective(t *testing.T) {
 				tester.Key(0, ui.KeyEnter)
 			}
 			tester.Frame()
-			if run := a.activeThread().RunHandle; run != nil {
-				<-run.Done()
-			}
+			frameUntil(t, tester, "goal-first-message turn", func() bool { return len(runner.reqs) == 1 })
 			tester.Frame()
 			if len(runner.reqs) != 1 || runner.reqs[0].Prompt != want {
 				t.Fatalf("got requests %+v, want %q", runner.reqs, want)

@@ -103,7 +103,9 @@ func TestEditLastMessageSession(t *testing.T) {
 	tester.Key(ui.Cmd, ui.KeyA)
 	tester.Type("Revised request")
 	tester.Key(0, ui.KeyEnter)
-	frameUntil(t, tester, "edited turn", func() bool { return th.RunHandle == nil })
+	frameUntil(t, tester, "edited turn", func() bool {
+		return len(runner.reqs) == 1 && th.Status == StatusReady && len(th.Messages) == 4 && th.Messages[3].Text == "Done."
+	})
 	if len(runner.reqs) != 1 || len(th.Messages) != 4 || th.Messages[2].Text != "Revised request" || th.Messages[3].Text != "Done." {
 		t.Fatalf("edit must replace only the final turn, requests=%d messages=%d draft=%q", len(runner.reqs), len(th.Messages), tab.ComposerInput)
 	}
@@ -115,7 +117,7 @@ func TestEditLastMessageSession(t *testing.T) {
 	}
 	tab.ComposerInput = "Follow up"
 	a.sendMessageInTab(a.focusedPane(), tab)
-	<-th.RunHandle.Done()
+	frameUntil(t, tester, "follow-up Engine turn", func() bool { return len(runner.reqs) == 2 && th.Status == StatusReady })
 	tester.Frame()
 	if len(runner.reqs) != 2 || runner.reqs[1].SessionID != "sess-captured-1" || runner.reqs[1].Prompt != "Follow up" {
 		t.Fatal("follow-up did not resume the new session")
@@ -185,7 +187,7 @@ func TestEditLastMessageContext(t *testing.T) {
 			}
 			tab.ComposerInput = tc.text
 			a.sendMessageInTab(pane, tab)
-			<-th.RunHandle.Done()
+			frameUntil(t, tester, "edited Engine turn", func() bool { return len(runner.reqs) == 1 && th.Status == StatusReady })
 			tester.Frame()
 			if len(runner.reqs) != 1 {
 				t.Fatal("expected one edited request")

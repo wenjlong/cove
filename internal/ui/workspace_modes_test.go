@@ -485,9 +485,10 @@ func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
 	if th == nil || !th.isQuickChat() {
 		t.Fatalf("expected quick chat created, got %+v", th)
 	}
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "quick chat Engine turn", func() bool {
+		_, requested := runner.lastRequest()
+		return requested && th.Status == StatusReady && th.RunHandle == nil
+	})
 	tester.Frame()
 
 	app.togglePinThread(th.ID)

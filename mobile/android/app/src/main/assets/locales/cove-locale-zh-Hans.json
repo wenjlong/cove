@@ -1,5 +1,13 @@
 {
   "approval.allow": "允许",
+  "error.forbiddenScope": "此操作需要 {scope} 权限。请从宿主机重新配对并授予 {scope} 访问权限。",
+  "error.insecurePublicHttp": "公网主机必须使用 HTTPS。明文 HTTP 仅允许用于 localhost、私有局域网和 Tailscale 地址。",
+  "security.plainHttpWarning": "当前通过未加密的 HTTP 连接。建议尽量使用 HTTPS，尤其是在输入密钥前。",
+  "host.backgroundKeepAlive": "后台保活提醒",
+  "host.backgroundKeepAliveDesc": "通过常驻通知维持 SSE 连接，无需 Google FCM",
+  "keepAlive.title": "已连接 Cove 宿主",
+  "keepAlive.runningBody": "{running} 个运行中 · {pending} 个待审批",
+  "keepAlive.idleBody": "正在监听 Agent 审批与进度更新",
   "approval.always": "始终允许",
   "approval.badgeAllowed": "✓ 已允许",
   "approval.badgeAlways": "✓ 已始终允许",

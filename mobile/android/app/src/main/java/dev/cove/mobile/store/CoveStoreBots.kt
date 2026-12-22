@@ -126,9 +126,13 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
                 botRepos = snap.repos
             )
         }
+        if (snap.eventSeq > lastBotsEventSeq) {
+            lastBotsEventSeq = snap.eventSeq
+        }
         val currentPending = _state.value.allPendingBotItems
         knownPendingBotItemIds = currentPending.map { it.id }.toSet()
         hasLoadedBotsSnapshotOnce = true
+        syncKeepAlive()
         if (wasLoadedBefore && _state.value.isLiveMode && _state.value.notifyApprovals) {
             currentPending.filter { it.id !in previousPendingIds }.forEach { ref ->
                 notifier.notify(
@@ -160,6 +164,28 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
     }
 }
 
+internal fun botsEventSeqFromFrame(frame: CoveSSEFrame): Long {
+    if (frame.seq > 0L) return frame.seq
+    val match = Regex("\"seq\"\\s*:\\s*(\\d+)").find(frame.data)
+    return match?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+}
+
+internal fun CoveStore.handleBotsSSEFrame(frame: CoveSSEFrame) {
+    if (frame.event != "bots.changed" && frame.event != "bots.ready") return
+    val seq = botsEventSeqFromFrame(frame)
+    if (frame.event == "bots.ready" && seq < lastBotsEventSeq) {
+        // Host restarted and reset its monotonic sequence counter.
+        lastBotsEventSeq = seq
+        scheduleBotsSSESync()
+        return
+    }
+    if (seq > 0L && hasLoadedBotsSnapshotOnce && seq <= lastBotsEventSeq) return
+    if (seq > lastBotsEventSeq) {
+        lastBotsEventSeq = seq
+    }
+    scheduleBotsSSESync()
+}
+
 internal fun CoveStore.startBotsSSELoop(live: LiveCoveServeClient) {
     botsSseJob?.cancel()
     botsSseJob = scope.launch {
@@ -168,9 +194,7 @@ internal fun CoveStore.startBotsSSELoop(live: LiveCoveServeClient) {
             try {
                 live.streamBotsEvents().collect { frame ->
                     backoffMs = 600L
-                    if (frame.event == "bots.changed" || frame.event == "bots.ready") {
-                        scheduleBotsSSESync()
-                    }
+                    handleBotsSSEFrame(frame)
                 }
             } catch (_: CancellationException) {
                 break

@@ -4,6 +4,7 @@ import dev.cove.mobile.data.*
 import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.*
 import dev.cove.mobile.store.CoveStore
+import dev.cove.mobile.store.handleBotsSSEFrame
 import dev.cove.mobile.ui.components.CoveMarkdownBlock
 import dev.cove.mobile.ui.components.CoveMarkdownParser
 import kotlinx.coroutines.CompletableDeferred
@@ -1434,5 +1435,71 @@ class CoveMobileUnitTests {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun transportPolicyAllowsPrivateTailscaleAndBlocksPublicHttp() {
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("localhost"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("127.0.0.1"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("::1"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("10.0.0.5"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("172.16.4.2"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("192.168.1.42"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("100.64.0.1"))
+        assertTrue(CoveTransportPolicy.isPlainHttpAllowed("100.127.255.254"))
+        assertFalse(CoveTransportPolicy.isPlainHttpAllowed("example.com"))
+        assertFalse(CoveTransportPolicy.isPlainHttpAllowed("100.63.0.1"))
+        assertFalse(CoveTransportPolicy.isPlainHttpAllowed("172.32.0.1"))
+        assertFalse(CoveTransportPolicy.isPlainHttpAllowed("8.8.8.8"))
+
+        val rejected = runCatching {
+            LiveCoveServeClient(PairedHostCredentials("http://cove.example.com", "tok", "d1", "Pub"))
+        }.exceptionOrNull()
+        assertTrue(rejected is CoveRemoteException.InsecurePublicHttp)
+
+        val allowedHttps = runCatching {
+            LiveCoveServeClient(PairedHostCredentials("https://cove.example.com", "tok", "d1", "Pub"))
+        }.getOrNull()
+        assertNotNull(allowedHttps)
+
+        val allowedTailscale = runCatching {
+            LiveCoveServeClient(PairedHostCredentials("http://100.101.102.103:8420", "tok", "d1", "TS"))
+        }.getOrNull()
+        assertNotNull(allowedTailscale)
+    }
+
+    @Test
+    fun keepAlivePolicyAndCapabilitiesAndForbiddenScope() = runTest {
+        assertFalse(dev.cove.mobile.service.shouldRunKeepAlive(false, true, 1, 1))
+        assertFalse(dev.cove.mobile.service.shouldRunKeepAlive(true, false, 0, 0))
+        assertTrue(dev.cove.mobile.service.shouldRunKeepAlive(true, true, 0, 0))
+        assertTrue(dev.cove.mobile.service.shouldRunKeepAlive(true, false, 1, 0))
+        assertTrue(dev.cove.mobile.service.shouldRunKeepAlive(true, false, 0, 1))
+
+        val host = HostProfile("h1", "Host", "http://127.0.0.1:8420", 12, true, true, "v1", listOf(12.0), listOf("bots", "push_apns"))
+        assertTrue(host.advertisesBots)
+        assertTrue(host.supportsApns)
+        assertFalse(host.supportsTerminals)
+
+        val en = CoveL10n.fromDirectory(localesDir(), AppLanguage.EN)
+        val msg = formatRemoteError(CoveRemoteException.ForbiddenScope("admin", "missing required scope: admin"), en)
+        assertTrue(msg.contains("admin"))
+    }
+
+    @Test
+    fun botsEventSeqDeduplicatesRedundantRefreshes() = runTest {
+        val store = makeStore()
+        store.hasLoadedBotsSnapshotOnce = true
+        store.lastBotsEventSeq = 5L
+
+        store.handleBotsSSEFrame(CoveSSEFrame(5L, "bots.changed", """{"seq":5}"""))
+        assertFalse(store.pendingBotsSseRefresh)
+
+        store.handleBotsSSEFrame(CoveSSEFrame(0L, "bots.changed", """{"seq":7}"""))
+        assertEquals(7L, store.lastBotsEventSeq)
+
+        // Host restart resets seq on bots.ready so subsequent events are not dropped.
+        store.handleBotsSSEFrame(CoveSSEFrame(1L, "bots.ready", """{"seq":1}"""))
+        assertEquals(1L, store.lastBotsEventSeq)
     }
 }

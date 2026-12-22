@@ -1,5 +1,13 @@
 {
   "approval.allow": "允許",
+  "error.forbiddenScope": "此操作需要 {scope} 權限。請從主機重新配對並授予 {scope} 存取權限。",
+  "error.insecurePublicHttp": "公網主機必須使用 HTTPS。明文 HTTP 僅允許用於 localhost、私有區域網路和 Tailscale 位址。",
+  "security.plainHttpWarning": "目前透過未加密的 HTTP 連線。建議儘量使用 HTTPS，尤其是在輸入密鑰前。",
+  "host.backgroundKeepAlive": "背景保活提醒",
+  "host.backgroundKeepAliveDesc": "透過常駐通知維持 SSE 連線，無需 Google FCM",
+  "keepAlive.title": "已連線 Cove 主機",
+  "keepAlive.runningBody": "{running} 個執行中 · {pending} 個待核准",
+  "keepAlive.idleBody": "正在監聽 Agent 核准與進度更新",
   "approval.always": "一律允許",
   "approval.badgeAllowed": "✓ 已允許",
   "approval.badgeAlways": "✓ 已一律允許",

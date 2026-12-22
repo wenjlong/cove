@@ -1,5 +1,13 @@
 {
   "approval.allow": "Allow",
+  "error.forbiddenScope": "This action requires {scope} permission. Re-pair this device with {scope} access from the host.",
+  "error.insecurePublicHttp": "Public hosts must use HTTPS. Plain HTTP is only allowed for localhost, private LAN, and Tailscale addresses.",
+  "security.plainHttpWarning": "Connected over unencrypted HTTP. Use HTTPS when possible, especially before entering secrets.",
+  "host.backgroundKeepAlive": "Background keep-alive alerts",
+  "host.backgroundKeepAliveDesc": "Keep the SSE connection alive via an ongoing notification (no Google FCM required)",
+  "keepAlive.title": "Cove Host Connected",
+  "keepAlive.runningBody": "{running} running · {pending} awaiting approval",
+  "keepAlive.idleBody": "Listening for Agent approvals and updates",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

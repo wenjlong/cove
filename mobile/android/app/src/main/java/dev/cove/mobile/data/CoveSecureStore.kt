@@ -40,6 +40,7 @@ interface CovePrefsStore {
     var themeMode: AppThemeMode
     var language: AppLanguage
     var notifyApprovals: Boolean
+    var backgroundKeepAlive: Boolean
     var requireBiometrics: Boolean
     var permissionMode: PermissionMode
     var lastTaskRepoPath: String?
@@ -61,6 +62,7 @@ class InMemoryPrefsStore : CovePrefsStore {
     override var themeMode: AppThemeMode = AppThemeMode.SYSTEM
     override var language: AppLanguage = AppLanguage.SYSTEM
     override var notifyApprovals: Boolean = true
+    override var backgroundKeepAlive: Boolean = false
     override var requireBiometrics: Boolean = true
     override var permissionMode: PermissionMode = PermissionMode.HOST
     override var lastTaskRepoPath: String? = null
@@ -99,6 +101,7 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
         private const val PREF_THEME = "theme_mode"
         private const val PREF_LANG = "language"
         private const val PREF_NOTIFY = "notify_approvals"
+        private const val PREF_KEEP_ALIVE = "background_keep_alive"
         private const val PREF_BIOMETRIC = "require_biometrics"
         private const val PREF_PERM_MODE = "permission_mode"
     }
@@ -179,6 +182,10 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
     override var notifyApprovals: Boolean
         get() = prefs.getBoolean(PREF_NOTIFY, true)
         set(value) { prefs.edit().putBoolean(PREF_NOTIFY, value).apply() }
+
+    override var backgroundKeepAlive: Boolean
+        get() = prefs.getBoolean(PREF_KEEP_ALIVE, false)
+        set(value) { prefs.edit().putBoolean(PREF_KEEP_ALIVE, value).apply() }
 
     override var requireBiometrics: Boolean
         get() = prefs.getBoolean(PREF_BIOMETRIC, true)

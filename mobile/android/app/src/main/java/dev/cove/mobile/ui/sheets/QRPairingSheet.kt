@@ -134,6 +134,32 @@ fun QRPairingSheet(
                         )
                     }
                     Text(l10n.t("pair.manualHint"), fontSize = 11.5.sp, color = pal.textMuted, lineHeight = 16.sp)
+                    if (dev.cove.mobile.data.CoveTransportPolicy.isInsecureHttp(hostInput)) {
+                        val parsedHost = LiveCoveServeClient.normalizeBaseUrl(hostInput)?.host.orEmpty()
+                        val allowed = dev.cove.mobile.data.CoveTransportPolicy.isPlainHttpAllowed(parsedHost)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (allowed) pal.warningBg else pal.dangerBg)
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = if (allowed) pal.warning else pal.danger,
+                                modifier = Modifier.size(14.dp).padding(top = 1.dp)
+                            )
+                            Text(
+                                text = if (allowed) l10n.t("security.plainHttpWarning") else l10n.t("error.insecurePublicHttp"),
+                                fontSize = 11.5.sp,
+                                color = if (allowed) pal.warning else pal.danger,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
                 }
             } else {
                 SquareQRScannerSection(

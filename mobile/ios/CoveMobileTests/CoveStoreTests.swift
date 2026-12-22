@@ -1288,8 +1288,10 @@ struct CoveLiveActivityAndBackgroundTests {
         #expect(driver.updated.last?.state.activeThreadID == "t2")
     }
 
-    @Test func threadDraftsAndChipsAreIsolatedPerThread() async {
-        let store = await makeLoadedStore()
+    @Test func threadDraftsAndChipsAreIsolatedPerThread() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
         store.setComposerText("Draft one", for: "t1")
         store.addChip(label: "pkg/one.go", kind: .file, for: "t1")
         store.setComposerText("Draft two", for: "t2")

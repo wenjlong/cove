@@ -109,7 +109,8 @@ func (a *App) stopAgentTask(t *Thread, id string) {
 // A completed reply can still own a live task monitor. A normal follow-up
 // must reach the same provider without waiting for a long-lived command.
 func (t *Thread) monitoringTasks() bool {
-	return len(t.tasks) > 0 && t.runningMessage != nil && t.runningMessage.activityComplete && t.Status == StatusRunning && t.RunHandle != nil
+	return len(t.tasks) > 0 && t.runningMessage != nil && t.runningMessage.activityComplete && t.Status == StatusRunning &&
+		(t.RunHandle != nil || engineTurnActiveAt(t))
 }
 
 func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool {
@@ -127,6 +128,12 @@ func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool
 		}
 		a.steerBackgroundRun(t, msg)
 		return true
+	}
+	if a.engineTurnEligible(t) {
+		if a.engineThreadActive(t) {
+			return a.engineContinueTaskPrompt(t, msg)
+		}
+		return false
 	}
 	return a.trySteerActiveRun(tab, t, t.runningMessage, msg)
 }

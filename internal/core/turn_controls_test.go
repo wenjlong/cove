@@ -93,6 +93,57 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 	close(release)
 }
 
+func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	steered := make(chan string, 2)
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+		close(started)
+		done := make(chan struct{})
+		go func() {
+			<-release
+			close(done)
+		}()
+		return agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
+			if prompt == "reject" {
+				return false
+			}
+			steered <- prompt
+			return true
+		}), nil
+	}}
+	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	th, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if !eng.SteerThread(th.ID, "/goal pause") {
+		t.Fatal("SteerThread rejected a steerable live run")
+	}
+	if got := <-steered; got != "/goal pause" {
+		t.Fatalf("steer prompt = %q", got)
+	}
+	if eng.SteerThread(th.ID, "reject") {
+		t.Fatal("SteerThread reported success for a rejected live request")
+	}
+	if !eng.HasActiveRun(th.ID) {
+		t.Fatal("failed live steer cancelled the active turn")
+	}
+	snap, err := eng.ThreadByID(th.ID)
+	if err != nil || snap.Status != "running" || len(snap.Messages) != 2 {
+		t.Fatalf("live steer mutated transcript: %+v, %v", snap, err)
+	}
+	close(release)
+}
+
 func TestEngineMoveQueuedMessageReorders(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})

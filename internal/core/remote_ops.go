@@ -60,6 +60,87 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 		e.mu.Unlock()
 		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 		return true, nil
+	case "steer":
+		if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
+			e.mu.Unlock()
+			return false, ErrWorktreeBusy
+		}
+		if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
+			e.mu.Unlock()
+			return false, ErrQuestionPending
+		}
+		item := th.queue[idx]
+		active := e.activeRuns[threadID]
+		var handle *agent.RunHandle
+		if active != nil {
+			handle = active.handle
+		}
+		allowSteer := true
+		if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
+			provider := NormalizeProvider(th.Provider)
+			want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+			if want != th.PermissionMode {
+				allowSteer = false
+			}
+		}
+		if !allowSteer || active == nil || handle == nil || !handle.CanSteer() {
+			e.mu.Unlock()
+			return false, nil
+		}
+		prompt := item.message.Text
+		if len(item.input.QuotedFiles) > 0 {
+			prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
+		}
+		prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
+		e.mu.Unlock()
+		if !handle.Steer(prompt, images) {
+			return false, nil
+		}
+		e.mu.Lock()
+		th = e.findThreadLocked(threadID)
+		if th == nil {
+			e.mu.Unlock()
+			return false, ErrThreadNotFound
+		}
+		if e.activeRuns[threadID] != active {
+			e.mu.Unlock()
+			return false, nil
+		}
+		idx = -1
+		for i, q := range th.queue {
+			if q.message.ID == messageID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			e.mu.Unlock()
+			return true, nil
+		}
+		th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
+		now := time.Now().UTC()
+		if n := len(th.Messages); n > 0 && th.Messages[n-1].Role == "assistant" {
+			th.Messages[n-1].IsStreaming = false
+		}
+		assistantID := "msg-" + randomHex(4)
+		th.Messages = append(th.Messages, item.message, Message{
+			ID: assistantID, Role: "assistant", IsStreaming: true,
+		})
+		th.Status = "running"
+		th.Snippet = "工作中…"
+		th.UpdatedAt = now
+		active.messageID = assistantID
+		active.stream = agent.TurnStream{}
+		active.userMsg = item.message
+		active.input = item.input
+		active.attachments = item.attachments
+		_ = e.persistThreadMessagesLocked(th)
+		e.persistLocked()
+		e.mu.Unlock()
+		e.deltas.flushThread(threadID)
+		e.publishEvent("message.created", map[string]any{"thread_id": threadID, "message": item.message})
+		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+		return true, nil
 	case "send":
 		if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
 			e.mu.Unlock()
@@ -227,6 +308,25 @@ func (e *Engine) MoveQueuedMessage(ctx context.Context, threadID, messageID stri
 	e.publishEvent("thread.queue", map[string]string{"thread_id": threadID})
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return true, nil
+}
+
+// SteerThread sends a live in-turn prompt (such as a Codex goal control) to
+// the active run without queueing it or cancelling the turn on failure.
+func (e *Engine) SteerThread(threadID, prompt string) bool {
+	if strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	e.mu.RLock()
+	run := e.activeRuns[threadID]
+	var handle *agent.RunHandle
+	if run != nil {
+		handle = run.handle
+	}
+	e.mu.RUnlock()
+	if handle == nil || !handle.CanSteer() {
+		return false
+	}
+	return handle.Steer(prompt, nil)
 }
 
 // StopTask asks the active run on threadID to stop one background task.

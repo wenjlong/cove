@@ -158,8 +158,40 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 }
 
 func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
-	if t.Provider != ProviderCodex || t.RunHandle == nil {
+	if t.Provider != ProviderCodex {
 		a.sendOrQueuePrompt(tab, t, text, nil, nil)
+		return
+	}
+	if t.RunHandle == nil {
+		if !a.engineTurnEligible(t) || !a.engineThreadActive(t) {
+			a.sendOrQueuePrompt(tab, t, text, nil, nil)
+			return
+		}
+		eng := a.engineThread(t)
+		if eng == nil {
+			a.sendOrQueuePrompt(tab, t, text, nil, nil)
+			return
+		}
+		key := t.goalControlKey(text)
+		if key != "" {
+			if t.pendingGoal != "" {
+				return
+			}
+			t.pendingGoal = key
+			bumpSig(t.goalRev)
+		}
+		go func() {
+			ok := eng.SteerThread(t.ID, text)
+			a.postOnUI(func() {
+				if a.threadByID(t.ID) != t {
+					return
+				}
+				t.finishGoalControl(key)
+				if !ok {
+					a.toast(a.t("goal.failed"))
+				}
+			})
+		}()
 		return
 	}
 	// Goal controls must reach the live server even while a turn is running.

@@ -372,6 +372,7 @@ type Message struct {
 	retryNeedsResult   bool
 	PlanSteps          []PlanStep
 	PlanOpen           bool
+	planSeen           bool // Sidecar: first live plan opens automatically.
 	Questions          *QuestionCardState
 	LiveQuestions      []*QuestionCardState
 	Usage              *MessageUsage

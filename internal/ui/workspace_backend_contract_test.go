@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -92,11 +93,42 @@ func (r *wbContractRunner) release() {
 type wbContractEnv struct {
 	name      string
 	backend   remote.WorkspaceBackend
+	engine    *core.Engine
 	runner    *wbContractRunner
 	repoDir   string
 	nonGitDir string
 	tester    *ui.Tester
 	closeFn   func()
+}
+
+func (e wbContractEnv) waitRequest(t *testing.T, ch <-chan agent.RunRequest) agent.RunRequest {
+	t.Helper()
+	if e.tester != nil {
+		var (
+			got agent.RunRequest
+			ok  bool
+		)
+		frameUntil(t, e.tester, "turn request", func() bool {
+			select {
+			case got = <-ch:
+				ok = true
+				return true
+			default:
+				return false
+			}
+		})
+		if !ok {
+			t.Fatal("did not receive scripted turn request")
+		}
+		return got
+	}
+	select {
+	case req := <-ch:
+		return req
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for scripted turn request")
+		return agent.RunRequest{}
+	}
 }
 
 func (e wbContractEnv) runBlocking(t *testing.T, label string, fn func() error) error {
@@ -176,10 +208,12 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 	}
 	runner := newWBContractRunner()
 	eng, err := core.NewEngine(core.Options{
-		PrefsPath: prefsPath,
-		HostName:  "Contract Engine",
-		Version:   "0.0.1-test",
-		Runner:    runner,
+		PrefsPath:              prefsPath,
+		HostName:               "Contract Engine",
+		Version:                "0.0.1-test",
+		HookPort:               "0",
+		Runner:                 runner,
+		SessionCacheGeneration: "contract-base-",
 	})
 	if err != nil {
 		t.Fatalf("core.NewEngine: %v", err)
@@ -187,6 +221,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 	return wbContractEnv{
 		name:      "core.Engine",
 		backend:   eng,
+		engine:    eng,
 		runner:    runner,
 		repoDir:   initContractGitRepo(t),
 		nonGitDir: t.TempDir(),
@@ -203,6 +238,8 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	app.DisableLiveTerminal()
 	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
+	app.HookPort = "0"
+	app.background.sessionCacheGeneration = "contract-base-"
 	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true}
 	app.DefaultModels = map[Provider]string{ProviderCodex: "gpt-5-codex"}
 	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
@@ -211,11 +248,12 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	}
 	runner := newWBContractRunner()
 	app.Runner = runner
-	eng := app.ensureEngine()
+	eng := app.ensureEngineWithHooks(true)
 	app.syncEngineReposAndPrefs(eng)
 	return wbContractEnv{
 		name:      "desktopAppEngine",
 		backend:   eng,
+		engine:    eng,
 		runner:    runner,
 		repoDir:   initContractGitRepo(t),
 		nonGitDir: t.TempDir(),
@@ -271,6 +309,174 @@ func waitForContractEvent(t *testing.T, ch <-chan core.Event, want string) core.
 }
 
 func TestWorkspaceBackendContract(t *testing.T) {
+	t.Run("TurnRequestDecorationReachesRunner", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				repo, err := env.backend.RegisterRepo(ctx, env.repoDir)
+				if err != nil {
+					t.Fatalf("RegisterRepo: %v", err)
+				}
+				modelID := "claude-opus-4"
+				tier := "priority"
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
+					RepoName:       repo.Name,
+					Provider:       "claude",
+					ModelID:        &modelID,
+					ModelLabel:     "Claude Opus 4",
+					Effort:         "max",
+					ServiceTier:    &tier,
+					WorkspaceMode:  "main",
+					PermissionMode: "plan_only",
+				})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				syncer, ok := env.backend.(interface{ SyncThreadMeta([]core.Thread) })
+				if !ok {
+					t.Fatalf("%s does not expose SyncThreadMeta for desktop metadata setup", env.name)
+				}
+				imported := t.TempDir()
+				goal := &config.SavedGoal{ID: "goal-1", Objective: "Finish the task", Status: "active"}
+				meta := []core.Thread{{
+					ID:                th.ID,
+					RepoID:            repo.ID,
+					RepoName:          repo.Name,
+					Title:             th.Title,
+					Branch:            th.Branch,
+					BaseBranch:        th.BaseBranch,
+					WorktreePath:      th.WorktreePath,
+					Workspace:         "main",
+					Provider:          "claude",
+					Model:             "Claude Opus 4",
+					ModelID:           modelID,
+					Effort:            "max",
+					ServiceTier:       tier,
+					PermissionMode:    agent.ModePlan,
+					ContextWindowID:   "200k",
+					SessionID:         "session-abc",
+					ForkPending:       true,
+					CacheGeneration:   "thread-gen-",
+					Goal:              goal,
+					AvailableCommands: []agent.SlashCommand{{Name: "compact"}},
+					ImportedDir:       &imported,
+					Status:            "ready",
+				}}
+				syncer.SyncThreadMeta(meta)
+
+				reqCh := make(chan agent.RunRequest, 4)
+				env.runner.mu.Lock()
+				env.runner.onStart = func(_ context.Context, req agent.RunRequest, _ func(agent.Event)) {
+					reqCh <- req
+				}
+				env.runner.mu.Unlock()
+
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				handoff := &core.Handoff{
+					Context:  "[Cove · Claude] Handoff context\n",
+					Snapshot: "supplemental snapshot",
+				}
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{
+					Text:    "/review careful",
+					Handoff: handoff,
+				}); err != nil {
+					t.Fatalf("SendMessage turn 1: %v", err)
+				}
+				req1 := env.waitRequest(t, reqCh)
+				env.waitForEvent(t, events, "thread.finished")
+
+				hookURL := ""
+				if hs := env.engine.HookServer(); hs != nil {
+					hookURL = hs.ThreadURL(th.ID)
+				}
+				if hookURL == "" {
+					t.Fatalf("%s: expected a loopback hook URL to decorate the request", env.name)
+				}
+				reviewPrompt := "Review the changes on the current branch. Report actionable findings with file and line references where available. Do not edit files.\n\ncareful"
+				want1 := agent.RunRequest{
+					MonitorTasks:           true,
+					Provider:               agent.ProviderClaude,
+					WorktreePath:           imported,
+					Prompt:                 handoff.Context + reviewPrompt,
+					SessionID:              "session-abc",
+					ForkSession:            true,
+					RequireResume:          true,
+					Model:                  modelID,
+					ServiceTier:            tier,
+					Effort:                 "max",
+					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("plan_only")),
+					HookURL:                hookURL,
+					ThreadID:               th.ID,
+					HandoffSnapshot:        "supplemental snapshot",
+					SessionCacheGeneration: "contract-base-thread-gen-",
+					ContextWindow:          "200k",
+				}
+				if !reflect.DeepEqual(req1, want1) {
+					t.Fatalf("turn 1 RunRequest mismatch:\n got: %#v\nwant: %#v", req1, want1)
+				}
+				afterFork, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatalf("ThreadByID: %v", err)
+				}
+				if afterFork.ForkPending {
+					t.Fatal("expected ForkPending to clear after forked turn started")
+				}
+
+				meta[0].ImportedDir = nil
+				meta[0].ForkPending = false
+				meta[0].WorktreePath = th.WorktreePath
+				syncer.SyncThreadMeta(meta)
+				pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+				noteBytes := []byte("hello attachment\n")
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{
+					Text:        "Inspect attachments",
+					QuotedFiles: []string{"sample.txt"},
+					Attachments: []core.AttachmentUpload{
+						{Name: "pixel.png", Data: pngBytes},
+						{Name: "note.txt", Data: noteBytes},
+					},
+					PermissionMode: "auto_edit",
+				}); err != nil {
+					t.Fatalf("SendMessage turn 2: %v", err)
+				}
+				req2 := env.waitRequest(t, reqCh)
+				env.waitForEvent(t, events, "thread.finished")
+				if len(req2.Images) != 1 || len(req2.Files) != 1 {
+					t.Fatalf("turn 2 Images=%v Files=%v, want one image and one file", req2.Images, req2.Files)
+				}
+				if data, err := os.ReadFile(req2.Images[0]); err != nil || !reflect.DeepEqual(data, pngBytes) {
+					t.Fatalf("image attachment content mismatch: %q err=%v", data, err)
+				}
+				if data, err := os.ReadFile(req2.Files[0]); err != nil || !reflect.DeepEqual(data, noteBytes) {
+					t.Fatalf("file attachment content mismatch: %q err=%v", data, err)
+				}
+				want2 := agent.RunRequest{
+					MonitorTasks:           true,
+					SessionGoal:            (*agent.Goal)(goal),
+					Provider:               agent.ProviderClaude,
+					WorktreePath:           th.WorktreePath,
+					Prompt:                 "Referenced files: sample.txt\n\nInspect attachments\n\n[Attached image: " + req2.Images[0] + "]\n[Attached file: " + req2.Files[0] + "]",
+					Images:                 []string{req2.Images[0]},
+					Files:                  []string{req2.Files[0]},
+					SessionID:              "session-abc",
+					Model:                  modelID,
+					ServiceTier:            tier,
+					Effort:                 "max",
+					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("auto_edit")),
+					HookURL:                hookURL,
+					ThreadID:               th.ID,
+					SessionCacheGeneration: "contract-base-thread-gen-",
+					ContextWindow:          "200k",
+				}
+				if !reflect.DeepEqual(req2, want2) {
+					t.Fatalf("turn 2 RunRequest mismatch:\n got: %#v\nwant: %#v", req2, want2)
+				}
+			})
+		}
+	})
+
 	t.Run("AgentDefaultModelUsesConfiguredID", func(t *testing.T) {
 		for _, env := range newWBContractEnvs(t) {
 			t.Run(env.name, func(t *testing.T) {

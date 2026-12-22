@@ -56,15 +56,19 @@ public struct ActivityKitLiveActivityDriver: CoveLiveActivityDriver {
             content: ActivityContent(state: state, staleDate: nil),
             pushType: useRemotePush ? .token : nil
         )
+        let requestedID = requested.id
         if useRemotePush, let onPushToken {
-            Task {
-                for await tokenData in requested.pushTokenUpdates {
+            Task.detached {
+                guard let activity = Activity<CoveLiveActivityAttributes>.activities.first(where: { $0.id == requestedID }) else {
+                    return
+                }
+                for await tokenData in activity.pushTokenUpdates {
                     let hex = tokenData.map { String(format: "%02x", $0) }.joined()
                     onPushToken(hex)
                 }
             }
         }
-        return requested.id
+        return requestedID
     }
 
     // Performing ActivityKit async mutations inside a nonisolated Sendable driver avoids

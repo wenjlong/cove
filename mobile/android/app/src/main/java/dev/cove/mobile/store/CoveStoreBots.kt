@@ -1,6 +1,7 @@
 package dev.cove.mobile.store
 
 import dev.cove.mobile.data.CoveRemoteException
+import dev.cove.mobile.data.CoveSSEFrame
 import dev.cove.mobile.data.LiveCoveServeClient
 import dev.cove.mobile.data.formatRemoteError
 import dev.cove.mobile.data.streamBotsEvents

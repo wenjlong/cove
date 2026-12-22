@@ -270,6 +270,9 @@ extension CoveStore {
             try await activeClient.deleteBot(id: id)
             withAnimation(CoveMotion.disclosure) {
                 bots.removeAll { $0.id == id }
+                let prefix = "\(id)::"
+                botChatDrafts = botChatDrafts.filter { !$0.key.hasPrefix(prefix) }
+                botWorkerDrafts = botWorkerDrafts.filter { !$0.key.hasPrefix(prefix) }
                 if case .bot(let activeID, _, _) = activeBotRoute, activeID == id {
                     activeBotRoute = nil
                 }
@@ -315,6 +318,63 @@ extension CoveStore {
         }
     }
 
+    // MARK: - In-Memory Bot Composer Drafts
+
+    private static let botApprovalDenialIdentifiers: Set<String> = [
+        "deny", "denied", "reject", "rejected", "cancel", "cancelled", "canceled", "decline", "declined"
+    ]
+
+    static func isBotApprovalDenialDecision(_ decision: String) -> Bool {
+        let normalized = decision.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return botApprovalDenialIdentifiers.contains(normalized)
+    }
+
+    private func botChatDraftKey(botID: String, chatID: String) -> String {
+        "\(botID)::\(chatID)"
+    }
+
+    private func botWorkerDraftKey(botID: String, workerID: String) -> String {
+        "\(botID)::\(workerID)"
+    }
+
+    public func botChatDraft(botID: String, chatID: String) -> String {
+        botChatDrafts[botChatDraftKey(botID: botID, chatID: chatID)] ?? ""
+    }
+
+    public func setBotChatDraft(_ text: String, botID: String, chatID: String) {
+        let key = botChatDraftKey(botID: botID, chatID: chatID)
+        if text.isEmpty {
+            botChatDrafts.removeValue(forKey: key)
+        } else {
+            botChatDrafts[key] = text
+        }
+    }
+
+    public func botGroupDraft(groupID: String) -> String {
+        botGroupDrafts[groupID] ?? ""
+    }
+
+    public func setBotGroupDraft(_ text: String, groupID: String) {
+        if text.isEmpty {
+            botGroupDrafts.removeValue(forKey: groupID)
+        } else {
+            botGroupDrafts[groupID] = text
+        }
+    }
+
+    public func botWorkerDraft(botID: String, workerID: String) -> String {
+        botWorkerDrafts[botWorkerDraftKey(botID: botID, workerID: workerID)] ?? ""
+    }
+
+    public func setBotWorkerDraft(_ text: String, botID: String, workerID: String) {
+        let key = botWorkerDraftKey(botID: botID, workerID: workerID)
+        if text.isEmpty {
+            botWorkerDrafts.removeValue(forKey: key)
+        } else {
+            botWorkerDrafts[key] = text
+        }
+    }
+
     // MARK: - Bot Chats
 
     public func createBotChat(botID: String, title: String = "") async -> BotChat? {
@@ -335,16 +395,27 @@ extension CoveStore {
         guard !trimmed.isEmpty else { return }
 
         // Optimistic user turn so mobile chat feels instantaneous.
+        let optimisticID = UUID().uuidString
+        var appendedOptimistic = false
         if let bIdx = bots.firstIndex(where: { $0.id == botID }),
            let cIdx = bots[bIdx].chats.firstIndex(where: { $0.id == chatID }) {
             bots[bIdx].chats[cIdx].messages.append(
-                BotMessage(kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
+                BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
             )
+            appendedOptimistic = true
         }
         do {
             try await activeClient.sendBotChatMessage(botID: botID, chatID: chatID, text: trimmed)
             await refreshBotsSnapshot(silent: true)
         } catch {
+            if appendedOptimistic,
+               let bIdx = bots.firstIndex(where: { $0.id == botID }),
+               let cIdx = bots[bIdx].chats.firstIndex(where: { $0.id == chatID }) {
+                bots[bIdx].chats[cIdx].messages.removeAll { $0.id == optimisticID }
+            }
+            if botChatDraft(botID: botID, chatID: chatID).isEmpty {
+                setBotChatDraft(text, botID: botID, chatID: chatID)
+            }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)
         }
@@ -379,6 +450,7 @@ extension CoveStore {
             if let bIdx = bots.firstIndex(where: { $0.id == botID }) {
                 bots[bIdx].chats.removeAll { $0.id == chatID }
             }
+            botChatDrafts.removeValue(forKey: botChatDraftKey(botID: botID, chatID: chatID))
             showToast(title: l10n.t("bots.toastChatDeleted"), subtitle: bot(id: botID)?.name ?? "")
             await refreshBotsSnapshot(silent: true)
         } catch {
@@ -424,6 +496,9 @@ extension CoveStore {
             try await activeClient.sendBotWorkerMessage(botID: botID, workerID: workerID, text: trimmed)
             await refreshBotsSnapshot(silent: true)
         } catch {
+            if botWorkerDraft(botID: botID, workerID: workerID).isEmpty {
+                setBotWorkerDraft(text, botID: botID, workerID: workerID)
+            }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
         }
     }
@@ -444,13 +519,14 @@ extension CoveStore {
     public func resolveBotItem(botID: String, itemID: String, decision: String) async {
         guard let activeClient = client else { return }
         let targetItem = bot(id: botID)?.items.first(where: { $0.id == itemID })
-        let lower = decision.lowercased()
-        let isDenial = lower.contains("deny") || lower.contains("reject") || lower.contains("cancel") || lower.contains("拒绝") || lower.contains("取消") || lower.contains("暂缓")
+        let isDenial = Self.isBotApprovalDenialDecision(decision)
         if requireFaceIDForApprovals && targetItem?.kind == "approval" && !isDenial {
             let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonApproval"))
             guard ok else { return }
         }
-        // Optimistic resolution
+        // Snapshot pre-mutation state for explicit rollback on failure.
+        let previousResolved = targetItem?.resolved
+        let previousStatus = targetItem?.status
         if let bIdx = bots.firstIndex(where: { $0.id == botID }),
            let iIdx = bots[bIdx].items.firstIndex(where: { $0.id == itemID }) {
             withAnimation(CoveMotion.spring) {
@@ -465,6 +541,15 @@ extension CoveStore {
             syncLiveActivity()
             await refreshBotsSnapshot(silent: true)
         } catch {
+            if let previousResolved, let previousStatus,
+               let bIdx = bots.firstIndex(where: { $0.id == botID }),
+               let iIdx = bots[bIdx].items.firstIndex(where: { $0.id == itemID }) {
+                withAnimation(CoveMotion.spring) {
+                    bots[bIdx].items[iIdx].resolved = previousResolved
+                    bots[bIdx].items[iIdx].status = previousStatus
+                }
+                syncLiveActivity()
+            }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)
         }
@@ -720,6 +805,7 @@ extension CoveStore {
             try await activeClient.deleteBotGroup(id: id)
             withAnimation(CoveMotion.disclosure) {
                 botGroups.removeAll { $0.id == id }
+                botGroupDrafts.removeValue(forKey: id)
                 if case .group(let activeID) = activeBotRoute, activeID == id {
                     activeBotRoute = nil
                 }
@@ -735,15 +821,25 @@ extension CoveStore {
         guard let activeClient = client else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let optimisticID = UUID().uuidString
+        var appendedOptimistic = false
         if let idx = botGroups.firstIndex(where: { $0.id == groupID }) {
             botGroups[idx].messages.append(
-                BotMessage(kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
+                BotMessage(id: optimisticID, kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
             )
+            appendedOptimistic = true
         }
         do {
             try await activeClient.sendBotGroupMessage(groupID: groupID, text: trimmed)
             await refreshBotsSnapshot(silent: true)
         } catch {
+            if appendedOptimistic,
+               let idx = botGroups.firstIndex(where: { $0.id == groupID }) {
+                botGroups[idx].messages.removeAll { $0.id == optimisticID }
+            }
+            if botGroupDraft(groupID: groupID).isEmpty {
+                setBotGroupDraft(text, groupID: groupID)
+            }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)
         }

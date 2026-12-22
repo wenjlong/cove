@@ -180,6 +180,22 @@ func (t *Thread) goalActionPending(key string) bool {
 }
 
 func (a *App) discardGoalControls(t *Thread, all bool) {
+	if t == nil {
+		return
+	}
+	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+		var removeIDs []string
+		for _, m := range slices.Clone(t.Queue) {
+			key := t.goalControlKey(m.Text)
+			if key != "" && (all || key == "goal.pause" || key == "goal.resume") {
+				removeIDs = append(removeIDs, m.ID)
+			}
+		}
+		for _, id := range removeIDs {
+			a.engineQueueAction(t, id, "remove")
+		}
+		return
+	}
 	before := len(t.Queue)
 	t.Queue = slices.DeleteFunc(t.Queue, func(m QueuedMessage) bool {
 		key := t.goalControlKey(m.Text)

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/i18n"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo/ui"
@@ -161,6 +163,19 @@ type wbBotApproval interface {
 	ResolveBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 }
 
+type wbQueueBackend interface {
+	UpdateQueue(ctx context.Context, threadID, messageID, action string) (bool, error)
+}
+
+func (e wbContractEnv) updateQueue(t *testing.T, ctx context.Context, threadID, messageID, action string) (bool, error) {
+	t.Helper()
+	q, ok := e.backend.(wbQueueBackend)
+	if !ok {
+		t.Fatalf("%s does not implement UpdateQueue", e.name)
+	}
+	return q.UpdateQueue(ctx, threadID, messageID, action)
+}
+
 func initContractGitRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -199,7 +214,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	prefs := config.DefaultPreferences()
-	prefs.Locale = "en"
+	prefs.Locale = "fr"
 	prefs.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
 	prefs.DefaultModels = map[string]string{"codex": "gpt-5-codex"}
 	prefs.EnabledAgents = []string{"claude", "codex"}
@@ -236,6 +251,7 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	t.Helper()
 	app, tt := newHeadlessApp(false, "en")
 	app.DisableLiveTerminal()
+	app.LocaleOverride = "fr"
 	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
 	app.HookPort = "0"
@@ -840,6 +856,230 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				}
 				if info.WorktreePath == "" || info.Dirty {
 					t.Fatalf("InspectWorktreeRemoval = %+v, want clean worktree path", info)
+				}
+			})
+		}
+	})
+
+	t.Run("QueueDrainPromoteRemoveAndSend", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				releases := map[string]chan struct{}{
+					"first":  make(chan struct{}),
+					"third":  make(chan struct{}),
+					"fourth": make(chan struct{}),
+				}
+				turns := make(chan string, 8)
+				env.runner.mu.Lock()
+				env.runner.onStart = func(runCtx context.Context, req agent.RunRequest, emit func(agent.Event)) {
+					turns <- req.Prompt
+					ch := releases[req.Prompt]
+					if ch == nil {
+						emit(agent.Event{Kind: agent.EventDone})
+						return
+					}
+					select {
+					case <-ch:
+						emit(agent.Event{Kind: agent.EventText, Text: "done " + req.Prompt})
+						emit(agent.Event{Kind: agent.EventDone})
+					case <-runCtx.Done():
+					}
+				}
+				env.runner.mu.Unlock()
+				nextTurn := func(want string) {
+					t.Helper()
+					select {
+					case got := <-turns:
+						if got != want {
+							t.Fatalf("next turn prompt = %q, want %q", got, want)
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatalf("timed out waiting for turn %q", want)
+					}
+				}
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "first"}); err != nil {
+					t.Fatalf("SendMessage first: %v", err)
+				}
+				nextTurn("first")
+				second, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "second"})
+				if err != nil {
+					t.Fatalf("SendMessage second: %v", err)
+				}
+				third, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "third"})
+				if err != nil {
+					t.Fatalf("SendMessage third: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.queue")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(snap.QueuedMessages) != 2 || snap.QueuedMessages[0].ID != second.ID || snap.QueuedMessages[1].ID != third.ID {
+					t.Fatalf("queued messages = %+v", snap.QueuedMessages)
+				}
+				if ok, err := env.updateQueue(t, ctx, th.ID, third.ID, "promote"); err != nil || !ok {
+					t.Fatalf("promote = (%v, %v)", ok, err)
+				}
+				if ok, err := env.updateQueue(t, ctx, th.ID, second.ID, "remove"); err != nil || !ok {
+					t.Fatalf("remove = (%v, %v)", ok, err)
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 1 || snap.QueuedMessages[0].ID != third.ID {
+					t.Fatalf("queue after promote/remove = %+v", snap.QueuedMessages)
+				}
+				close(releases["first"])
+				nextTurn("third")
+				fourth, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "fourth"})
+				if err != nil {
+					t.Fatalf("SendMessage fourth: %v", err)
+				}
+				if ok, err := env.updateQueue(t, ctx, th.ID, fourth.ID, "send"); err != nil || !ok {
+					t.Fatalf("send fourth = (%v, %v)", ok, err)
+				}
+				nextTurn("fourth")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 0 || snap.Status != "running" {
+					t.Fatalf("after queued send: status=%q queue=%+v", snap.Status, snap.QueuedMessages)
+				}
+				close(releases["fourth"])
+				env.waitForEvent(t, events, "thread.finished")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "ready" || len(snap.Messages) < 6 || snap.Messages[len(snap.Messages)-1].Text != "done fourth" {
+					t.Fatalf("final thread = %+v", snap)
+				}
+			})
+		}
+	})
+
+	t.Run("TextQuestionAnswersWithLocalizedOther", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				reqCh := make(chan agent.RunRequest, 2)
+				env.runner.mu.Lock()
+				env.runner.onStart = func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) {
+					if req.Prompt == "ask" {
+						emit(agent.Event{Kind: agent.EventText, Text: "Which color?\n- [1] Red\n- [2] Blue"})
+						emit(agent.Event{Kind: agent.EventDone})
+						return
+					}
+					reqCh <- req
+					emit(agent.Event{Kind: agent.EventDone})
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "claude", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "ask"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.finished")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg := snap.Messages[len(snap.Messages)-1]
+				if len(msg.Questions) != 1 {
+					t.Fatalf("text question missing: %+v", msg)
+				}
+				qid := msg.Questions[0].ID
+				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, core.AnswerQuestionInput{
+					Answers: []agent.QuestionAnswer{{Other: "custom"}},
+				}); err != nil {
+					t.Fatalf("AnswerQuestion: %v", err)
+				}
+				var req agent.RunRequest
+				select {
+				case req = <-reqCh:
+				case <-time.After(3 * time.Second):
+					t.Fatal("timed out waiting for question reply turn")
+				}
+				wantPrompt := i18n.T("fr", "chat.questionOther") + ": custom"
+				if req.Prompt != wantPrompt {
+					t.Fatalf("question reply prompt = %q, want %q", req.Prompt, wantPrompt)
+				}
+				env.waitForEvent(t, events, "thread.finished")
+				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, core.AnswerQuestionInput{
+					Answers: []agent.QuestionAnswer{{Other: "again"}},
+				}); !errors.Is(err, core.ErrQuestionClosed) {
+					t.Fatalf("duplicate question answer returned %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("AsyncQuestionQueuesAndRejectsDuplicate", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				release := make(chan struct{})
+				env.runner.mu.Lock()
+				env.runner.onStart = func(runCtx context.Context, req agent.RunRequest, emit func(agent.Event)) {
+					if req.Prompt != "ask" {
+						emit(agent.Event{Kind: agent.EventDone})
+						return
+					}
+					emit(agent.Event{
+						Kind:            agent.EventQuestions,
+						AsyncQuestionID: "mock-async",
+						Questions:       []agent.QuestionItem{{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}}},
+					})
+					select {
+					case <-release:
+						emit(agent.Event{Kind: agent.EventDone})
+					case <-runCtx.Done():
+					}
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "ask"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, events, "question.updated")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg := snap.Messages[len(snap.Messages)-1]
+				if len(msg.Questions) != 1 || !msg.Questions[0].Async {
+					t.Fatalf("async question missing: %+v", msg.Questions)
+				}
+				qid := msg.Questions[0].ID
+				in := core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}
+				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, in); err != nil {
+					t.Fatalf("AnswerQuestion: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.queue")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 1 || snap.QueuedMessages[0].Text != "> Which color?\n\nBlue" {
+					t.Fatalf("queued async reply = %+v", snap.QueuedMessages)
+				}
+				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, in); !errors.Is(err, core.ErrQuestionClosed) {
+					t.Fatalf("duplicate async answer returned %v", err)
+				}
+				close(release)
+				env.waitForEvent(t, events, "thread.finished")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if len(snap.QueuedMessages) != 0 || snap.Status != "ready" {
+					t.Fatalf("async reply did not drain: status=%q queue=%+v", snap.Status, snap.QueuedMessages)
 				}
 			})
 		}

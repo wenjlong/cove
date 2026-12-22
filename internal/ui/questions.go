@@ -38,6 +38,8 @@ type QuestionCardState struct {
 	ID                string
 	Responder         agent.QuestionResponder
 	QuestionID        string
+	engineQuestionID  string
+	engineCanCancel   bool
 	backgroundPending bool
 	toolID            string
 	offset, toolIndex int
@@ -53,6 +55,7 @@ type QuestionCardState struct {
 	Collapsed         bool
 	ReplyAsMessage    bool
 	Skipped           bool
+	notified          bool
 
 	// rev notifies reactive regions inside this card (header progress, option
 	// highlights, and footer controls) without remounting focused Other inputs.
@@ -351,6 +354,25 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 	if qCard == nil || t == nil || qCard.Submitted || qCard.Skipped || !qCard.canSubmit() {
 		return
 	}
+	if qCard.engineQuestionID != "" {
+		if a.isRemovingWorktree(t) {
+			return
+		}
+		a.focusPane(pane)
+		if !qCard.ReplyAsMessage || strings.HasSuffix(qCard.engineQuestionID, "-text") {
+			a.replyToQuestion(pane, t, qCard, qCard.questionAnswers())
+			return
+		}
+		answers := qCard.questionAnswers()
+		if handled, resolved := a.engineAnswerQuestion(t, qCard, answers, false); handled {
+			if !resolved {
+				return
+			}
+			a.applyQuestionDecision(t, qCard, answers, false)
+			a.Sync()
+			return
+		}
+	}
 	if !qCard.ReplyAsMessage && (qCard.ID != "" || qCard.QuestionID != "") {
 		a.replyToQuestion(pane, t, qCard, qCard.questionAnswers())
 		return
@@ -367,6 +389,18 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 }
 
 func (a *App) skipAsyncQuestion(t *Thread, card *QuestionCardState) {
+	if card == nil {
+		return
+	}
+	if card.engineQuestionID != "" {
+		card.Skipped = true
+		clear(card.Answers)
+		if handled, resolved := a.engineAnswerQuestion(t, card, nil, true); handled && resolved {
+			card.setAnswers(nil, true)
+		}
+		a.markChat()
+		return
+	}
 	card.Skipped = true
 	clear(card.Answers)
 	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": t.ID})
@@ -431,6 +465,18 @@ func (a *App) replyToQuestion(pane *ChatPane, thread *Thread, card *QuestionCard
 }
 
 func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) bool {
+	if card.engineQuestionID != "" {
+		if cancel {
+			answers = nil
+		}
+		if handled, resolved := a.engineAnswerQuestion(thread, card, answers, cancel); handled {
+			if !resolved {
+				return false
+			}
+			a.applyQuestionDecision(thread, card, answers, cancel)
+			return true
+		}
+	}
 	if thread.background != nil && card.QuestionID != "" {
 		if card.Responder != nil {
 			if cancel {
@@ -516,11 +562,22 @@ func (a *App) renderQuestionCard(
 	// reverse-RPC questionnaire awaiting the user's answer—stays interactive so
 	// historical question cards remain calm, read-only transcript entries.
 	liveInteractive := qCard.QuestionID != "" && t != nil && t.RunHandle != nil && t.Status == StatusWaiting && m.ThinkingLive
-	interactive := isLast && !qCard.Submitted && t != nil && (liveInteractive || (qCard.QuestionID == "" && !m.ThinkingLive && t.Status != StatusRunning))
+	if qCard.engineQuestionID != "" && t != nil && !qCard.ReplyAsMessage {
+		if strings.HasSuffix(qCard.engineQuestionID, "-text") {
+			liveInteractive = !m.ThinkingLive && t.Status != StatusRunning
+		} else {
+			liveInteractive = m.ThinkingLive && t.Status == StatusWaiting
+		}
+	}
+	interactive := isLast && !qCard.Submitted && t != nil && (liveInteractive || (qCard.engineQuestionID == "" && qCard.QuestionID == "" && !m.ThinkingLive && t.Status != StatusRunning))
 	cardID := m.ID
 	if qCard.ID != "" {
 		cardID += "-" + qCard.ID
 		interactive = isLast && m.ThinkingLive && qCard.Responder != nil && qCard.Responder.Pending()
+	}
+	if qCard.engineQuestionID != "" && !qCard.ReplyAsMessage {
+		cardID += "-" + qCard.engineQuestionID
+		interactive = isLast && !qCard.Submitted && !qCard.Skipped && liveInteractive
 	}
 	if qCard.ReplyAsMessage {
 		interactive = isLast && !qCard.Submitted && !qCard.Skipped
@@ -531,7 +588,7 @@ func (a *App) renderQuestionCard(
 	actions := questionActions{focus: func() { a.focusPane(pane) }, submit: func() { a.submitQuestionCard(pane, tab, t, qCard) }}
 	if qCard.ReplyAsMessage {
 		actions.cancel = func() { a.skipAsyncQuestion(t, qCard); a.Sync() }
-	} else if qCard.Responder != nil {
+	} else if qCard.Responder != nil || (qCard.engineQuestionID != "" && qCard.engineCanCancel) {
 		actions.cancel = func() { a.replyToQuestion(pane, t, qCard, nil) }
 	}
 	a.questionForm(pal, pane.ID, cardID, tab, qCard, interactive, actions)
@@ -1039,7 +1096,7 @@ func (t *Thread) pendingQuestionCards(m *Message) []*QuestionCardState {
 			if last && !c.Submitted && !c.Skipped {
 				cards = append(cards, c)
 			}
-		} else if c.blocking(m) && (c.backgroundPending || m.ThinkingLive && (c.Responder != nil || t.RunHandle != nil)) {
+		} else if c.blocking(m) && (c.backgroundPending || m.ThinkingLive && (c.Responder != nil || t.RunHandle != nil || c.engineQuestionID != "")) {
 			cards = append(cards, c)
 		}
 	}

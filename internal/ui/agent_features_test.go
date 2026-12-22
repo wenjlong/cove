@@ -195,9 +195,9 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	app.dispatchPromptToThread(app.Panes[0].Tabs[0], th, "Check this file", nil, []Attachment{
 		{ID: "att-1", Name: "README.md", Path: "/tmp/synthetic-readme.md", IsImage: false},
 	})
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "first Engine feature turn", func() bool {
+		return len(runner.reqs) == 1 && th.Status == StatusReady && len(th.Messages) >= 2
+	})
 	tester.Frame()
 
 	if len(runner.reqs) != 1 || len(runner.reqs[0].Files) != 1 || runner.reqs[0].Files[0] != "/tmp/synthetic-readme.md" {
@@ -266,9 +266,9 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	}
 	tab.ComposerInput += "sample arguments"
 	app.sendMessageInTab(app.Panes[0], tab)
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "slash command Engine turn", func() bool {
+		return len(runner.reqs) == 2 && th.Status == StatusReady && len(th.Messages) >= 4
+	})
 	tester.Frame()
 	if len(runner.reqs) != 2 || runner.reqs[1].Prompt != "/Mock:Check sample arguments" {
 		t.Fatalf("command did not reach the runner with its original spelling and arguments: %+v", runner.reqs)
@@ -285,18 +285,18 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	}
 	runner.failFork = true
 	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
-	if forked.RunHandle != nil {
-		<-forked.RunHandle.Done()
-	}
+	frameUntil(t, tester, "failed fork Engine turn", func() bool {
+		return len(runner.reqs) == 3 && forked.Status == StatusReady
+	})
 	tester.Frame()
 	if !forked.ForkPending {
 		t.Fatal("expected the failed fork to stay pending for retry")
 	}
 	runner.failFork = false
 	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
-	if forked.RunHandle != nil {
-		<-forked.RunHandle.Done()
-	}
+	frameUntil(t, tester, "forked Engine turn", func() bool {
+		return len(runner.reqs) == 4 && forked.Status == StatusReady
+	})
 	tester.Frame()
 
 	if len(runner.reqs) != 4 || !runner.reqs[3].ForkSession || runner.reqs[3].SessionID != "sess-captured-1" {
@@ -348,8 +348,11 @@ func TestSlashReviewDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			th := &Thread{ID: tc.name, Provider: tc.provider, Workspace: WorkspaceQuick, AvailableCommands: tc.commands}
 			app.Threads = []*Thread{th}
+			before := len(runner.reqs)
 			app.dispatchPromptToThread(nil, th, "/review example", nil, nil)
-			<-th.RunHandle.Done()
+			waitUntil(t, "Engine slash review turn", func() bool {
+				return len(runner.reqs) == before+1 && th.Status == StatusReady && len(th.Messages) >= 2
+			})
 			prompt := runner.reqs[len(runner.reqs)-1].Prompt
 			if !strings.HasPrefix(prompt, tc.want) || !strings.HasSuffix(prompt, "example") || th.Messages[0].Text != "/review example" {
 				t.Fatalf("review prompt = %q, visible command = %q, want prefix %q", prompt, th.Messages[0].Text, tc.want)

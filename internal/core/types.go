@@ -339,6 +339,9 @@ type SendMessageInput struct {
 	QuotedFiles     []string           `json:"quoted_files,omitempty"`
 	PermissionMode  string             `json:"permission_mode,omitempty"` // "ask", "auto_edit", "plan_only"
 	Handoff         *Handoff           `json:"handoff,omitempty"`
+	// LocalAttachments are host-local files already on disk (desktop composer).
+	// They are never serialized over the remote API.
+	LocalAttachments []StagedAttachment `json:"-"`
 }
 
 // PRResult reports a newly created GitHub pull request.

@@ -85,15 +85,24 @@ func (t *Thread) taskOutput(task agent.BackgroundTask) string {
 }
 
 func (a *App) stopAgentTask(t *Thread, id string) {
+	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+		go func() {
+			if !a.engineStopTask(t, id) {
+				a.runOnUI(func() { a.toast(a.t("chat.stopTaskFailed")) })
+			}
+		}()
+		return
+	}
 	handle := t.RunHandle
 	go func() {
-		if !handle.StopTask(id) {
-			a.runOnUI(func() {
-				if t.RunHandle == handle {
-					a.toast(a.t("chat.stopTaskFailed"))
-				}
-			})
+		if handle.StopTask(id) {
+			return
 		}
+		a.runOnUI(func() {
+			if t.RunHandle == handle {
+				a.toast(a.t("chat.stopTaskFailed"))
+			}
+		})
 	}()
 }
 

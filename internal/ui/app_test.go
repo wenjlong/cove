@@ -55,6 +55,19 @@ func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func(
 	}
 }
 
+// waitUntil spins without a mounted tester until a background Engine turn
+// settles. It never sleeps; runtime.Gosched lets runner goroutines progress.
+func waitUntil(t *testing.T, description string, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", description)
+		}
+		runtime.Gosched()
+	}
+}
+
 func TestRunOnUIAppliesCallbacksDuringFrame(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	posted := make(chan struct{})
@@ -802,7 +815,7 @@ func (m *mockAgentRunner) Start(_ context.Context, req agent.RunRequest, onEvent
 			}
 		}
 	}()
-	return &agent.RunHandle{}, nil
+	return agent.NewRunHandle(func() {}, done), nil
 }
 
 func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
@@ -2765,7 +2778,9 @@ type scriptedAgentRunner struct {
 }
 
 func (s *scriptedAgentRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		s.mu.Lock()
 		fn := s.onTurn
 		s.mu.Unlock()
@@ -2777,7 +2792,7 @@ func (s *scriptedAgentRunner) Start(_ context.Context, req agent.RunRequest, onE
 			s.doneCh <- struct{}{}
 		}
 	}()
-	return &agent.RunHandle{}, nil
+	return agent.NewRunHandle(func() {}, done), nil
 }
 
 func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
@@ -4382,9 +4397,9 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	// Wait for turn1's stale EventDone to flush and confirm turn2 stays active.
 	<-turn1.done
 	tester.Frame()
-	stillRunning := th.Status == StatusRunning && th.RunHandle != nil
+	stillRunning := th.Status == StatusRunning && th.RunHandle == nil && th.runningMessage != nil && th.runningMessage.ThinkingLive
 	if !stillRunning {
-		t.Fatalf("stale EventDone from cancelled turn1 must not clobber active steered turn2 (status=%v handle=%v)", th.Status, th.RunHandle)
+		t.Fatalf("stale EventDone from cancelled turn1 must not clobber active steered turn2 (status=%v handle=%v running=%v)", th.Status, th.RunHandle, th.runningMessage)
 	}
 
 	// 3. Queue another prompt, then click Stop -> Turn 2 stops and queued item stays waiting (no auto-drain on explicit Stop).

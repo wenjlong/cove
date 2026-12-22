@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -205,7 +206,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 
 	seen := map[string]bool{}
 	deadline := time.After(2 * time.Second)
-	for !(seen["message.created"] && seen["thread.finished"]) {
+	for !(seen["message.added"] && seen["thread.finished"]) {
 		select {
 		case ev := <-eventsCh:
 			seen[ev] = true
@@ -772,11 +773,36 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	}
 }
 
+type queueActionTestRunner struct {
+	mu      sync.Mutex
+	steered string
+	started chan struct{}
+}
+
+func (r *queueActionTestRunner) Start(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	var once sync.Once
+	cancel := func() { once.Do(func() { close(done) }) }
+	if r.started != nil {
+		select {
+		case r.started <- struct{}{}:
+		default:
+		}
+	}
+	return agent.NewInteractiveRunHandle(cancel, done, nil).WithSteer(func(prompt string, _ []string) bool {
+		r.mu.Lock()
+		r.steered = prompt
+		r.mu.Unlock()
+		return true
+	}), nil
+}
+
 func TestRemoteQueueActions(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	defer app.Close()
-	app.Runner = nil
+	runner := &queueActionTestRunner{started: make(chan struct{}, 1)}
+	app.Runner = runner
 	active := &Message{ID: "mock-active", ThinkingLive: true}
 	thread := &Thread{
 		ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active},
@@ -810,23 +836,24 @@ func TestRemoteQueueActions(t *testing.T) {
 		t.Fatalf("unexpected queue after reorder and removal: %+v", snap)
 	}
 	request("mock-third", "send", http.StatusOK)
+	select {
+	case <-runner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued send did not start the runner")
+	}
 	if active.ThinkingLive || len(thread.Queue) != 1 || thread.Queue[0].ID != "mock-first" ||
 		len(thread.Messages) != 3 || thread.Messages[1].ID != "mock-third" {
 		t.Fatalf("send did not interrupt and dispatch the selected item: queue=%+v messages=%+v", thread.Queue, thread.Messages)
 	}
 
-	var steered string
-	done := make(chan struct{})
-	close(done)
-	thread.RunHandle = agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
-		steered = prompt
-		return true
-	})
 	bus := app.ensureEngine().Bus()
 	seq := bus.Seq()
 	request("mock-first", "send", http.StatusOK)
 	replay, _, _, unsubscribe := bus.Subscribe(seq)
 	defer unsubscribe()
+	runner.mu.Lock()
+	steered := runner.steered
+	runner.mu.Unlock()
 	if steered != "First" || len(thread.Queue) != 0 || thread.Messages[len(thread.Messages)-2].ID != "mock-first" {
 		t.Fatalf("native steer did not dispatch the selected item: prompt=%q queue=%+v", steered, thread.Queue)
 	}

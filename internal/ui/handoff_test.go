@@ -305,10 +305,9 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	}
 	src.Status = StatusReady
 	a.sendMessageInTab(a.focusedPane(), tab)
-	if src.RunHandle == nil {
-		t.Fatal("missing run")
-	}
-	<-src.RunHandle.Done()
+	frameUntil(t, tester, "first Engine handoff turn", func() bool {
+		return len(runner.reqs) == 1 && src.Status == StatusReady && len(src.Messages) >= 6
+	})
 	tester.Frame()
 	if len(runner.reqs) != 1 {
 		t.Fatal("expected exactly one request")
@@ -329,7 +328,9 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	}
 	tab.ComposerInput = "follow up"
 	a.sendMessageInTab(a.focusedPane(), tab)
-	<-src.RunHandle.Done()
+	frameUntil(t, tester, "second Engine handoff turn", func() bool {
+		return len(runner.reqs) == 2 && src.Status == StatusReady && len(src.Messages) >= 8
+	})
 	tester.Frame()
 	if len(runner.reqs) != 2 || runner.reqs[1].SessionCacheGeneration != req.SessionCacheGeneration || runner.reqs[1].Prompt != "follow up" || runner.reqs[1].SessionID != "sess-captured-1" {
 		t.Fatal("unexpected resume", runner.reqs)
@@ -357,7 +358,9 @@ func TestHandoffNewChat(t *testing.T) {
 	if dst == nil || dst == src || dst != a.activeThread() || dst.WorktreePath != src.WorktreePath || !dst.isMainRepo() || dst.HandoffSource != src.ID {
 		t.Fatal("wrong target")
 	}
-	<-dst.RunHandle.Done()
+	frameUntil(t, tester, "Engine handoff turn", func() bool {
+		return len(runner.reqs) == 1 && dst.Status == StatusReady && len(dst.Messages) >= 2
+	})
 	tester.Frame()
 	if len(runner.reqs) != 1 || runner.reqs[0].SessionID != "" || src.SessionID != "original" || src.Provider != ProviderClaude {
 		t.Fatal("expected separate sessions")
@@ -562,7 +565,9 @@ func TestHandoffStartupRetry(t *testing.T) {
 	})
 	a.stageSwitch(tab, src, ProviderCodex, "", "")
 	a.sendMessageInTab(a.focusedPane(), tab)
-	<-src.RunHandle.Done()
+	frameUntil(t, tester, "failed Engine handoff turn", func() bool {
+		return failed.Prompt != "" && src.Status == StatusReady && len(src.Messages) >= 6
+	})
 	tester.Frame()
 	if src.RunHandle != nil || !strings.Contains(failed.Prompt, "initial goal") {
 		t.Fatal("missing initial request")
@@ -570,7 +575,9 @@ func TestHandoffStartupRetry(t *testing.T) {
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	a.retryLastPrompt(a.focusedPane(), tab, src)
-	<-src.RunHandle.Done()
+	frameUntil(t, tester, "retried Engine handoff turn", func() bool {
+		return len(runner.reqs) == 1 && src.Status == StatusReady && len(src.Messages) >= 8
+	})
 	tester.Frame()
 	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != failed.Prompt || len(runner.reqs[0].Files) != 1 {
 		t.Fatal("retry lost context or attachments")

@@ -111,6 +111,16 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 		}
 		dst.Messages = msgs
 	}
+	if dst.background == nil {
+		var running *Message
+		for i := len(dst.Messages) - 1; i >= 0; i-- {
+			if m := dst.Messages[i]; m != nil && m.ThinkingLive {
+				running = m
+				break
+			}
+		}
+		dst.runningMessage = running
+	}
 
 	if src.QueuedMessages != nil {
 		prevQueue := make(map[string]QueuedMessage, len(dst.Queue))
@@ -446,6 +456,8 @@ func convertDesktopMessage(m *Message) core.Message {
 		Role:        role,
 		Text:        m.Text,
 		IsStreaming: m.ThinkingLive,
+		HandoffFrom: string(m.HandoffFrom),
+		HandoffTo:   string(m.HandoffTo),
 	}
 	if m.InlineDiff != nil {
 		for _, f := range m.InlineDiff.Files {
@@ -474,6 +486,20 @@ func convertDesktopMessage(m *Message) core.Message {
 	if m.Reasoning != nil {
 		cm.ReasoningDuration = m.Reasoning.Duration
 		cm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
+	}
+	if m.Usage != nil {
+		cm.Usage = (*config.SavedUsage)(m.Usage)
+	}
+	if m.CreatedPR != nil {
+		cm.CreatedPR = &config.SavedPRBadge{
+			Repo: m.CreatedPR.Repo, Number: m.CreatedPR.Number, Title: m.CreatedPR.Title, URL: m.CreatedPR.URL,
+		}
+	}
+	if len(m.Suggestions) > 0 {
+		cm.Suggestions = slices.Clone(m.Suggestions)
+	}
+	if len(m.CI) > 0 {
+		cm.CI = slices.Clone(m.CI)
 	}
 	for i, ps := range m.PlanSteps {
 		cm.PlanSteps = append(cm.PlanSteps, core.PlanStep{
@@ -742,22 +768,116 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 		}
 	}
 
-	if len(dst.LiveQuestions) > 0 && src.ID != "" {
-		stillPending := make(map[string]bool, len(src.Questions))
-		for _, q := range src.Questions {
-			stillPending[q.ID] = true
-		}
-		for _, card := range dst.LiveQuestions {
-			if card != nil && card.ReplyAsMessage && !card.Submitted && !card.Skipped {
-				if !stillPending[questionCardID(dst, card)] {
-					card.Submitted = true
-				}
-			}
-		}
-	}
+	syncCoreQuestionsToUI(dst, src)
 
 	dst.syncSignals()
 	return dst
+}
+
+// syncCoreQuestionsToUI projects Engine-owned questionnaires onto UI question
+// cards while preserving in-progress selection state and historical cards.
+func syncCoreQuestionsToUI(dst *Message, src core.Message) {
+	if dst == nil {
+		return
+	}
+	existing := make(map[string]*QuestionCardState)
+	for _, card := range dst.LiveQuestions {
+		if card != nil && card.engineQuestionID != "" {
+			existing[card.engineQuestionID] = card
+		}
+	}
+	if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
+		existing[dst.Questions.engineQuestionID] = dst.Questions
+	}
+	buildCard := func(q core.Questionnaire) *QuestionCardState {
+		card := existing[q.ID]
+		if card == nil {
+			card = newQuestionCardState(q.Items, true)
+			card.engineQuestionID = q.ID
+		} else {
+			// Refresh items while retaining the user's current selections.
+			card.Questions = slices.Clone(q.Items)
+			card.ensureAnswerSlices()
+		}
+		card.Structured = true
+		card.Parsed = true
+		card.engineCanCancel = q.CanCancel || q.Async
+		card.ReplyAsMessage = q.Async
+		card.BeforeText = ""
+		if q.BeforeText != nil {
+			card.BeforeText = *q.BeforeText
+		}
+		card.AfterText = q.AfterText
+		if q.SourceEnd > 0 {
+			card.SourceEnd = q.SourceEnd
+		}
+		if q.Echo != "" {
+			card.SourceText = q.Echo
+		}
+		if card.ReplyAsMessage {
+			card.ID = q.ID
+			if card.SourceText == "" {
+				card.SourceText = q.Echo
+			}
+		} else if strings.HasSuffix(q.ID, "-text") {
+			card.SourceText = src.Text
+		} else if q.RunnerID != "" {
+			card.QuestionID = q.RunnerID
+		}
+		return card
+	}
+	wanted := make(map[string]bool, len(src.Questions))
+	var live []*QuestionCardState
+	for _, card := range dst.LiveQuestions {
+		if card != nil && card.engineQuestionID == "" {
+			live = append(live, card)
+		}
+	}
+	for _, q := range src.Questions {
+		wanted[q.ID] = true
+		card := buildCard(q)
+		if !q.Async && (!q.HasResponder || strings.HasSuffix(q.ID, "-text")) {
+			dst.Questions = card
+			continue
+		}
+		if !slices.Contains(live, card) {
+			live = append(live, card)
+		}
+	}
+	// Keep historical Engine question cards visible after resolution.
+	for _, card := range dst.LiveQuestions {
+		if card == nil || card.engineQuestionID == "" || wanted[card.engineQuestionID] {
+			continue
+		}
+		if !card.Submitted && !card.Skipped {
+			card.Skipped = true
+			clear(card.Answers)
+		}
+		card.Responder = nil
+		card.backgroundPending = false
+		if !slices.Contains(live, card) {
+			live = append(live, card)
+		}
+	}
+	dst.LiveQuestions = live
+	// Legacy UI-built async cards mirrored into Engine have no engineQuestionID.
+	// Once the canonical question disappears, keep the card visible as answered.
+	for _, card := range dst.LiveQuestions {
+		if card == nil || card.engineQuestionID != "" || !card.ReplyAsMessage || card.Submitted || card.Skipped {
+			continue
+		}
+		if !wanted[questionCardID(dst, card)] {
+			card.Submitted = true
+		}
+	}
+	if dst.Questions != nil && dst.Questions.engineQuestionID != "" && !wanted[dst.Questions.engineQuestionID] {
+		if !dst.Questions.Submitted && !dst.Questions.Skipped {
+			dst.Questions.Skipped = true
+			clear(dst.Questions.Answers)
+		}
+		dst.Questions.Responder = nil
+		dst.Questions.backgroundPending = false
+	}
 }
 
 // syncThreadFromEngine projects a single real thread (including full message

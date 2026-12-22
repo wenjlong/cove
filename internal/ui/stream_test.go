@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,9 +20,20 @@ import (
 
 type streamRunner chan func(agent.Event)
 
-func (r streamRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+func (r streamRunner) Start(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	var closeOnce sync.Once
+	finish := func() { closeOnce.Do(func() { close(done) }) }
+	emit := func(ev agent.Event) {
+		if onEvent != nil {
+			onEvent(ev)
+		}
+		if ev.Kind == agent.EventDone {
+			finish()
+		}
+	}
 	r <- emit
-	return agent.NewRunHandle(func() {}, make(chan struct{})), nil
+	return agent.NewRunHandle(finish, done), nil
 }
 
 func (r streamRunner) awaitStart(t *testing.T) func(agent.Event) {

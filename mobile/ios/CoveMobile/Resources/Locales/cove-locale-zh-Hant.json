@@ -50,6 +50,7 @@
   "bots.deleteConfirmDesc": "刪除後將同步移除主機上的該 Bot 設定與記錄。",
   "bots.deleteConfirmTitle": "刪除 Bot「{name}」？",
   "bots.deleteGroupConfirmTitle": "刪除群組「{name}」？",
+  "bots.diffTruncated": "… 差異已截斷（已顯示 {shown} / {total} 行）",
   "bots.dismissSkill": "略過",
   "bots.dispatchWorker": "派發 Worker",
   "bots.dispatchWorkerSubmit": "立即派發 Worker",

@@ -21,6 +21,7 @@ data class CoveUiState(
     val isSyncing: Boolean = false,
     val isPairingInProgress: Boolean = false,
     val pairingErrorMessage: String? = null,
+    val authExpired: Boolean = false,
 
     val activeTab: RootTab = RootTab.INBOX,
     val activeThreadId: String? = null,
@@ -52,9 +53,9 @@ data class CoveUiState(
 
     val threadDrafts: Map<String, String> = emptyMap(),
     val threadDraftChips: Map<String, List<ComposerChip>> = emptyMap(),
-    val botChatDrafts: Map<String, String> = emptyMap(),
+    val botChatDrafts: Map<BotLaneKey, String> = emptyMap(),
     val botGroupDrafts: Map<String, String> = emptyMap(),
-    val botWorkerDrafts: Map<String, String> = emptyMap(),
+    val botWorkerDrafts: Map<BotLaneKey, String> = emptyMap(),
     val sendingAttachmentThreadIds: Set<String> = emptySet(),
     val permissionMode: PermissionMode = PermissionMode.HOST,
     val threadPermissionOverrides: Map<String, String> = emptyMap(),
@@ -122,11 +123,11 @@ data class CoveUiState(
 
     fun chipsFor(threadId: String): List<ComposerChip> = threadDraftChips[threadId].orEmpty()
 
-    fun botChatDraft(botId: String, chatId: String): String = botChatDrafts["$botId::$chatId"].orEmpty()
+    fun botChatDraft(botId: String, chatId: String): String = botChatDrafts[BotLaneKey(botId, chatId)].orEmpty()
 
     fun botGroupDraft(groupId: String): String = botGroupDrafts[groupId].orEmpty()
 
-    fun botWorkerDraft(botId: String, workerId: String): String = botWorkerDrafts["$botId::$workerId"].orEmpty()
+    fun botWorkerDraft(botId: String, workerId: String): String = botWorkerDrafts[BotLaneKey(botId, workerId)].orEmpty()
 
     fun permissionChoices(provider: AgentProvider, legacy: Boolean = false): List<PermissionMode> {
         val choices = agents.firstOrNull { it.provider == provider }?.permissions
@@ -308,7 +309,7 @@ class CoveStore(
     @Volatile private var pendingSnapshotSync = false
     @Volatile private var pendingDiffSync = false
     @Volatile private var pendingApprovalNotification = false
-    @Volatile private var authExpired = false
+    internal var hasLoadedSnapshotOnce: Boolean = false
     internal var pendingDeepLink: String? = null
     private val pendingFinishedThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val pendingAckThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -358,8 +359,7 @@ class CoveStore(
         diskImageCache.setHostScope(live.credentials.baseURL)
         liveClient = live
         client = live
-        authExpired = false
-        _state.update { it.copy(isLiveMode = true, botsSupported = true, pairingErrorMessage = null) }
+        _state.update { it.copy(isLiveMode = true, botsSupported = true, authExpired = false, pairingErrorMessage = null) }
         startSSELoop(live)
         startBotsSSELoop(live)
     }
@@ -390,6 +390,7 @@ class CoveStore(
                 }
                 cur.copy(
                     isSyncing = false,
+                    authExpired = false,
                     host = updatedHost,
                     repos = snap.repos,
                     agents = snap.agents,
@@ -397,6 +398,7 @@ class CoveStore(
                     approvals = snap.approvals
                 )
             }
+            hasLoadedSnapshotOnce = true
             if (!silent) {
                 val h = _state.value.host
                 if (h != null) {
@@ -420,7 +422,7 @@ class CoveStore(
     }
 
     suspend fun reconnectNow() {
-        authExpired = false
+        _state.update { it.copy(authExpired = false) }
         liveClient?.let {
             startSSELoop(it)
             startBotsSSELoop(it)
@@ -443,14 +445,14 @@ class CoveStore(
         sseJob = null
         botsSseJob?.cancel()
         botsSseJob = null
-        val wasExpired = authExpired
-        authExpired = true
+        var wasExpired = false
         _state.update { cur ->
+            wasExpired = cur.authExpired
             cur.copy(
                 isSyncing = false,
+                authExpired = true,
                 host = cur.host?.copy(isOnline = false, sseConnected = false),
-                pairingErrorMessage = l10n.t("toast.authExpiredDesc"),
-                showQRPairingSheet = if (!wasExpired) true else cur.showQRPairingSheet
+                pairingErrorMessage = l10n.t("toast.authExpiredDesc")
             )
         }
         if (!wasExpired) {
@@ -720,7 +722,7 @@ class CoveStore(
                     pendingDeepLink = null
                     _state.update { it.copy(activeTab = RootTab.INBOX) }
                     openThread(tid, if (wantDiff) DetailTab.DIFF else DetailTab.CHAT)
-                } else {
+                } else if (!hasLoadedSnapshotOnce) {
                     pendingDeepLink = rawUri
                 }
             }
@@ -747,18 +749,14 @@ class CoveStore(
 
     internal fun consumePendingDeepLink() {
         val pending = pendingDeepLink ?: return
-        val uri = runCatching { java.net.URI(pending.trim()) }.getOrNull() ?: run {
-            pendingDeepLink = null
-            return
-        }
+        pendingDeepLink = null
+        val uri = runCatching { java.net.URI(pending.trim()) }.getOrNull() ?: return
         if (uri.scheme.equals("cove", ignoreCase = true) && uri.host.equals("thread", ignoreCase = true)) {
             val tid = uri.path.orEmpty().trim('/').substringBefore('/').trim()
             if (tid.isNotEmpty() && _state.value.thread(tid) != null) {
-                pendingDeepLink = null
                 handleDeepLink(pending)
             }
         } else {
-            pendingDeepLink = null
             handleDeepLink(pending)
         }
     }
@@ -1256,7 +1254,7 @@ class CoveStore(
         pendingSnapshotSync = false
         pendingDiffSync = false
         pendingApprovalNotification = false
-        authExpired = false
+        hasLoadedSnapshotOnce = false
         pendingDeepLink = null
         pendingFinishedThreadIds.clear()
         liveClient = null
@@ -1277,6 +1275,7 @@ class CoveStore(
                 isSyncing = false,
                 isBotsSyncing = false,
                 isPairingInProgress = false,
+                authExpired = false,
                 pairingErrorMessage = null,
                 detailTab = DetailTab.CHAT,
                 inboxFilter = InboxFilter.ALL,

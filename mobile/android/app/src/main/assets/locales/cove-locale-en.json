@@ -50,6 +50,7 @@
   "bots.deleteConfirmDesc": "This removes the Bot and its local state from your host.",
   "bots.deleteConfirmTitle": "Delete Bot \"{name}\"?",
   "bots.deleteGroupConfirmTitle": "Delete group \"{name}\"?",
+  "bots.diffTruncated": "… diff truncated ({shown} of {total} lines shown)",
   "bots.dismissSkill": "Dismiss",
   "bots.dispatchWorker": "Dispatch Worker",
   "bots.dispatchWorkerSubmit": "Start Worker",

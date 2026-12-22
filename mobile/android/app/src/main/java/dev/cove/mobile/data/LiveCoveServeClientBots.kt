@@ -186,7 +186,8 @@ internal suspend fun LiveCoveServeClient.fetchBotWorkerDiffImpl(botId: String, w
     withContext(Dispatchers.IO) {
         val body = send("GET", listOf("api", "v1", "bots", botId, "workers", workerId, "diff"), emptyMap(), null)
         val dto = LiveCoveServeClient.json.decodeFromString(BotWorkerDiffResponseDTO.serializer(), body)
-        dto.files.orEmpty().map { it.toDomain() }
+        val l10n = l10nProvider?.invoke()
+        dto.files.orEmpty().map { it.toDomain(l10n) }
     }
 
 internal suspend fun LiveCoveServeClient.sendBotWorkerMessageImpl(botId: String, workerId: String, text: String) {
@@ -820,7 +821,7 @@ private data class BotWorkerFileChangeDTO(
     @SerialName("OldContent") val oldContent: String = "",
     @SerialName("NewContent") val newContent: String = ""
 ) {
-    fun toDomain() = BotDiffBuilder.buildDiffFile(name, path, changeKind, oldContent, newContent)
+    fun toDomain(l10n: CoveL10n? = null) = BotDiffBuilder.buildDiffFile(name, path, changeKind, oldContent, newContent, l10n)
 }
 
 @Serializable

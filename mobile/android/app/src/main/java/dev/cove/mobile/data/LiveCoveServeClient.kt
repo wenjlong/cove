@@ -99,7 +99,7 @@ class LiveCoveServeClient(
         fun normalizeBaseUrl(raw: String): HttpUrl? {
             var trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
-            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
                 trimmed = "http://$trimmed"
             }
             while (trimmed.endsWith("/")) {

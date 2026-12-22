@@ -50,6 +50,7 @@
   "bots.deleteConfirmDesc": "删除后将同步移除宿主机上的该 Bot 配置与记录。",
   "bots.deleteConfirmTitle": "删除 Bot「{name}」？",
   "bots.deleteGroupConfirmTitle": "删除群聊「{name}」？",
+  "bots.diffTruncated": "… 差异已截断（已显示 {shown} / {total} 行）",
   "bots.dismissSkill": "忽略",
   "bots.dispatchWorker": "派发 Worker",
   "bots.dispatchWorkerSubmit": "立即派发 Worker",

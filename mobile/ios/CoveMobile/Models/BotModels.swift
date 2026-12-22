@@ -954,6 +954,16 @@ public struct BotGoalChange: Sendable {
     }
 }
 
+public struct BotLaneKey: Hashable, Sendable {
+    public let botID: String
+    public let laneID: String
+
+    public init(botID: String, laneID: String) {
+        self.botID = botID
+        self.laneID = laneID
+    }
+}
+
 public struct BotPendingItemRef: Identifiable, Hashable, Sendable {
     public var id: String { "\(bot.id)::\(item.id)" }
     public let bot: BotModel
@@ -983,7 +993,8 @@ public enum BotDiffBuilder {
         path: String,
         changeKind: String,
         oldContent: String,
-        newContent: String
+        newContent: String,
+        l10n: CoveL10n = .current
     ) -> DiffFile {
         let oldLines = oldContent.isEmpty ? [] : oldContent.components(separatedBy: "\n")
         let newLines = newContent.isEmpty ? [] : newContent.components(separatedBy: "\n")
@@ -1034,12 +1045,14 @@ public enum BotDiffBuilder {
 
         let truncated = oi < oldLines.count || ni < newLines.count
         if truncated {
+            let shown = lines.count
             let remaining = max(oldLines.count - oi, newLines.count - ni)
+            let total = shown + remaining
             lines.append(
                 DiffLine(
                     kind: .context,
                     lineNumber: max(oi, ni) + 1,
-                    text: "… truncated (\(remaining) more line\(remaining == 1 ? "" : "s"))"
+                    text: l10n.tf("bots.diffTruncated", ["shown": "\(shown)", "total": "\(total)"])
                 )
             )
         }
@@ -1047,9 +1060,7 @@ public enum BotDiffBuilder {
         let displayName = name.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : name
         let oldStart = oi == 0 ? 0 : 1
         let newStart = ni == 0 ? 0 : 1
-        let hunk = truncated
-            ? "@@ -\(oldStart),\(oi) +\(newStart),\(ni) @@ (truncated from -\(oldLines.isEmpty ? 0 : 1),\(oldLines.count) +\(newLines.isEmpty ? 0 : 1),\(newLines.count))"
-            : "@@ -\(oldLines.isEmpty ? 0 : 1),\(oldLines.count) +\(newLines.isEmpty ? 0 : 1),\(newLines.count) @@"
+        let hunk = "@@ -\(oldStart),\(oi) +\(newStart),\(ni) @@"
         return DiffFile(
             id: path.isEmpty ? displayName : path,
             name: displayName,

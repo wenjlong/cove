@@ -590,6 +590,8 @@ class CoveMobileUnitTests {
     @Test
     fun lanUrlNormalizationAndPairingUriParsing() {
         assertEquals("http://192.168.1.25:8420/", LiveCoveServeClient.normalizeBaseUrl("192.168.1.25:8420/")?.toString())
+        assertEquals("http://192.168.1.25:8080/", LiveCoveServeClient.normalizeBaseUrl("HTTP://192.168.1.25:8080")?.toString())
+        assertEquals("https://mac.local:8420/", LiveCoveServeClient.normalizeBaseUrl("HTTPS://mac.local:8420/")?.toString())
         val parsed = LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34")
         assertNotNull(parsed)
         assertEquals("http://192.168.1.25:8420", parsed?.first)
@@ -1207,6 +1209,27 @@ class CoveMobileUnitTests {
         store.handleDeepLink("cove://tab/bots?source=push")
         assertEquals(RootTab.BOTS, store.state.value.activeTab)
         assertNull(store.state.value.activeThreadId)
+        assertNull(store.pendingDeepLink)
+
+        // After initial snapshot load, unresolved thread links must NOT remain armed
+        store.handleDeepLink("cove://thread/nonexistent-id")
+        assertNull(store.pendingDeepLink)
+
+        // A cold-start pending thread link is cleared by a subsequent tab link
+        val coldStore = makeStore(client = SyntheticBackend())
+        coldStore.handleDeepLink("cove://thread/t1?tab=diff")
+        assertEquals("cove://thread/t1?tab=diff", coldStore.pendingDeepLink)
+        coldStore.handleDeepLink("cove://tab/bots")
+        assertNull(coldStore.pendingDeepLink)
+        assertEquals(RootTab.BOTS, coldStore.state.value.activeTab)
+
+        // An unresolved cold-start link is consumed and cleared on initial refresh
+        val unresolvedStore = makeStore(client = SyntheticBackend())
+        unresolvedStore.handleDeepLink("cove://thread/missing-thread")
+        assertEquals("cove://thread/missing-thread", unresolvedStore.pendingDeepLink)
+        unresolvedStore.refreshSnapshot(silent = true)
+        assertNull(unresolvedStore.pendingDeepLink)
+        assertNull(unresolvedStore.state.value.activeThreadId)
     }
 
     @Test
@@ -1241,7 +1264,8 @@ class CoveMobileUnitTests {
             }
             assertEquals(false, expiredState.host?.isOnline)
             assertEquals(false, expiredState.host?.sseConnected)
-            assertTrue(expiredState.showQRPairingSheet)
+            assertTrue(expiredState.authExpired)
+            assertFalse(expiredState.showQRPairingSheet)
             assertEquals(1, server.requestCount)
         } finally {
             server.shutdown()
@@ -1319,9 +1343,9 @@ class CoveMobileUnitTests {
                 botModes = mapOf("b::p" to emptyList()),
                 botConnectorStatus = mapOf("b:tg" to "ok"),
                 botsFilter = BotsFilter.NEEDS_YOU,
-                botChatDrafts = mapOf("b::c" to "hi"),
+                botChatDrafts = mapOf(BotLaneKey("b", "c") to "hi"),
                 botGroupDrafts = mapOf("g" to "yo"),
-                botWorkerDrafts = mapOf("b::w" to "fix"),
+                botWorkerDrafts = mapOf(BotLaneKey("b", "w") to "fix"),
                 sendingAttachmentThreadIds = setOf("t1"),
                 showQuickCreateSheet = true,
                 showCreateBotSheet = true,

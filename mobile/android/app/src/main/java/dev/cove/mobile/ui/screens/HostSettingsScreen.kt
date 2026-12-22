@@ -460,8 +460,49 @@ private fun HostHeroCard(store: CoveStore, state: CoveUiState) {
                 }
             }
 
+            if (state.authExpired) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(pal.dangerBg)
+                        .border(1.dp, pal.danger.copy(alpha = 0.28f), RoundedCornerShape(11.dp))
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = pal.danger,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = l10n.t("toast.authExpiredTitle"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = pal.danger
+                        )
+                        Text(
+                            text = l10n.t("toast.authExpiredDesc"),
+                            fontSize = 11.sp,
+                            color = pal.textSecondary
+                        )
+                    }
+                }
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (conn != HostConnectionState.LIVE) {
+                if (state.authExpired) {
+                    CovePrimaryButton(
+                        l10n.t("host.scanPair"),
+                        icon = Icons.Rounded.QrCodeScanner,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        store.setShowQRPairingSheet(true)
+                    }
+                } else if (conn != HostConnectionState.LIVE) {
                     CovePrimaryButton(l10n.t("host.reconnectNow"), modifier = Modifier.weight(1f)) {
                         scope.launch { store.reconnectNow() }
                     }

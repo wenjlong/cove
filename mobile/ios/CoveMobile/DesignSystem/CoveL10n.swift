@@ -37,7 +37,7 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
 
 /// Lightweight bundled catalog translator with zero restart required when switching languages.
 public struct CoveL10n: Equatable, Sendable {
-    private static let languageDefaultsKey = "cove.mobile.language"
+    public static let languageDefaultsKey = "cove.mobile.language"
 
     public let locale: AppLanguage
     private let table: [String: String]

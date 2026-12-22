@@ -50,6 +50,7 @@
   "bots.deleteConfirmDesc": "Cela supprimera ce Bot et son état local de l'hôte.",
   "bots.deleteConfirmTitle": "Supprimer le Bot « {name} » ?",
   "bots.deleteGroupConfirmTitle": "Supprimer le groupe « {name} » ?",
+  "bots.diffTruncated": "… diff tronqué ({shown} sur {total} lignes affichées)",
   "bots.dismissSkill": "Ignorer",
   "bots.dispatchWorker": "Lancer Worker",
   "bots.dispatchWorkerSubmit": "Démarrer le Worker",

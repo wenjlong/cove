@@ -50,6 +50,7 @@
   "bots.deleteConfirmDesc": "호스트에서 이 Bot과 로컬 데이터가 삭제됩니다.",
   "bots.deleteConfirmTitle": "Bot '{name}'을(를) 삭제할까요?",
   "bots.deleteGroupConfirmTitle": "그룹 '{name}'을(를) 삭제할까요?",
+  "bots.diffTruncated": "… diff가 잘렸습니다 ({total}줄 중 {shown}줄 표시)",
   "bots.dismissSkill": "무시",
   "bots.dispatchWorker": "Worker 실행",
   "bots.dispatchWorkerSubmit": "Worker 시작",

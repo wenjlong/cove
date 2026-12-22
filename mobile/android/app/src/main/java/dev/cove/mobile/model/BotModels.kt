@@ -1,6 +1,9 @@
 package dev.cove.mobile.model
 
+import dev.cove.mobile.i18n.CoveL10n
 import java.util.UUID
+
+data class BotLaneKey(val botId: String, val laneId: String)
 
 enum class BotsFilter { ALL, NEEDS_YOU, RUNNING }
 
@@ -538,7 +541,8 @@ object BotDiffBuilder {
         path: String,
         changeKind: String,
         oldContent: String,
-        newContent: String
+        newContent: String,
+        l10n: CoveL10n? = null
     ): DiffFile {
         val oldLines = if (oldContent.isEmpty()) emptyList() else oldContent.split("\n")
         val newLines = if (newContent.isEmpty()) emptyList() else newContent.split("\n")
@@ -586,20 +590,23 @@ object BotDiffBuilder {
         val outputTruncated = i < m || j < n
         val truncated = inputTruncated || outputTruncated
         if (truncated) {
+            val shown = lines.size
+            val remaining = maxOf(oldLines.size - i, newLines.size - j)
+            val total = shown + remaining
+            val markerText = l10n?.tf(
+                "bots.diffTruncated",
+                mapOf("shown" to "$shown", "total" to "$total")
+            ) ?: "… diff truncated ($shown of $total lines shown)"
             lines += DiffLine(
                 id = "truncated-$i-$j",
                 kind = DiffLine.Kind.CONTEXT,
                 lineNumber = maxOf(i, j) + 1,
-                text = "... (diff truncated: showing $i/${oldLines.size} old lines, $j/${newLines.size} new lines)"
+                text = markerText
             )
         }
 
         val displayName = name.ifBlank { path.substringAfterLast('/') }
-        val hunkHeader = if (truncated) {
-            "@@ -1,$i +1,$j @@ (truncated from -1,${oldLines.size} +1,${newLines.size})"
-        } else {
-            "@@ -1,$i +1,$j @@"
-        }
+        val hunkHeader = "@@ -1,$i +1,$j @@"
         return DiffFile(
             id = path.ifBlank { displayName },
             name = displayName,

@@ -143,9 +143,9 @@ public final class CoveStore {
     // Composer & Diff state (drafts are isolated per session in memory)
     private var composerTextByThread: [String: String] = [:]
     private var composerChipsByThread: [String: [ComposerChip]] = [:]
-    var botChatDrafts: [String: String] = [:]
+    var botChatDrafts: [BotLaneKey: String] = [:]
     var botGroupDrafts: [String: String] = [:]
-    var botWorkerDrafts: [String: String] = [:]
+    var botWorkerDrafts: [BotLaneKey: String] = [:]
     public var composerText: String {
         get { composerTextByThread[navigationPath.last ?? ""] ?? "" }
         set { setComposerText(newValue, for: navigationPath.last ?? "") }
@@ -179,7 +179,7 @@ public final class CoveStore {
     }
     public var language: AppLanguage {
         didSet {
-            defaults.set(language.rawValue, forKey: Self.languageDefaultsKey)
+            defaults.set(language.rawValue, forKey: CoveL10n.languageDefaultsKey)
             notifications.configureCategories(
                 approveTitle: l10n.t("approval.allow"),
                 denyTitle: l10n.t("approval.deny")
@@ -196,7 +196,6 @@ public final class CoveStore {
         didSet { defaults.set(requireFaceIDForApprovals, forKey: Self.requireFaceIDDefaultsKey) }
     }
 
-    private static let languageDefaultsKey = "cove.mobile.language"
     private static let themeModeDefaultsKey = "cove.mobile.themeMode"
     private static let notifyApprovalsDefaultsKey = "cove.mobile.notifyApprovals"
     private static let liveActivitiesDefaultsKey = "cove.mobile.liveActivities"
@@ -238,7 +237,7 @@ public final class CoveStore {
         self.backgroundTasks = backgroundTasks
         self.taskPermissions = defaults.dictionary(forKey: Self.taskPermissionsKey) as? [String: String] ?? [:]
 
-        if let savedLang = defaults.string(forKey: Self.languageDefaultsKey),
+        if let savedLang = defaults.string(forKey: CoveL10n.languageDefaultsKey),
            let parsed = AppLanguage(rawValue: savedLang) {
             self.language = parsed
         } else {
@@ -741,6 +740,7 @@ public final class CoveStore {
     public func handleDeepLink(_ url: URL) {
         guard url.scheme?.lowercased() == "cove", let host = url.host?.lowercased() else { return }
         if host == "pair" {
+            pendingDeepLink = nil
             activeTab = .host
             Task {
                 await pairHost(qrPayload: url.absoluteString)
@@ -749,6 +749,7 @@ public final class CoveStore {
             let tid = url.lastPathComponent
             guard !tid.isEmpty, tid != "/" else { return }
             if thread(id: tid) != nil {
+                pendingDeepLink = nil
                 activeTab = .inbox
                 let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 let tabParam = comps?.queryItems?.first(where: { $0.name == "tab" })?.value
@@ -757,6 +758,7 @@ public final class CoveStore {
                 pendingDeepLink = url
             }
         } else if host == "tab" {
+            pendingDeepLink = nil
             navigationPath = []
             switch url.lastPathComponent.lowercased() {
             case "bots": activeTab = .bots

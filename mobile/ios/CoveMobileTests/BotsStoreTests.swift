@@ -539,16 +539,20 @@ struct BotsStoreTests {
     }
 
     @Test func diffBuilderEmitsTruncationMarkerAndAccurateHunkHeader() {
+        let en = CoveL10n(language: .en)
+        let zh = CoveL10n(language: .zhHans)
+
         let exact = (1...400).map { "line \($0)" }.joined(separator: "\n")
         let exactDiff = BotDiffBuilder.buildDiffFile(
             name: "exact.swift",
             path: "exact.swift",
             changeKind: "M",
             oldContent: exact,
-            newContent: exact
+            newContent: exact,
+            l10n: en
         )
         #expect(exactDiff.lines.count == 400)
-        #expect(!exactDiff.hunkHeader.contains("truncated"))
+        #expect(exactDiff.hunkHeader == "@@ -1,400 +1,400 @@")
 
         let large = (1...450).map { "line \($0)" }.joined(separator: "\n")
         let truncatedDiff = BotDiffBuilder.buildDiffFile(
@@ -556,11 +560,60 @@ struct BotsStoreTests {
             path: "large.swift",
             changeKind: "M",
             oldContent: large,
-            newContent: large
+            newContent: large,
+            l10n: en
         )
         #expect(truncatedDiff.lines.count == 401)
-        #expect(truncatedDiff.lines.last?.text.contains("truncated (50 more lines)") == true)
-        #expect(truncatedDiff.hunkHeader == "@@ -1,400 +1,400 @@ (truncated from -1,450 +1,450)")
+        #expect(truncatedDiff.lines.last?.text == en.tf("bots.diffTruncated", ["shown": "400", "total": "450"]))
+        #expect(truncatedDiff.hunkHeader == "@@ -1,400 +1,400 @@")
+
+        let truncatedZh = BotDiffBuilder.buildDiffFile(
+            name: "large.swift",
+            path: "large.swift",
+            changeKind: "M",
+            oldContent: large,
+            newContent: large,
+            l10n: zh
+        )
+        #expect(truncatedZh.lines.last?.text == zh.tf("bots.diffTruncated", ["shown": "400", "total": "450"]))
+        #expect(truncatedZh.hunkHeader == "@@ -1,400 +1,400 @@")
+    }
+
+    @MainActor
+    @Test func botLaneKeyPreventsDelimiterCollisions() {
+        let k1 = BotLaneKey(botID: "a::b", laneID: "c")
+        let k2 = BotLaneKey(botID: "a", laneID: "b::c")
+        #expect(k1 != k2)
+
+        let suite = UserDefaults(suiteName: "bots.keys.\(UUID().uuidString)")!
+        let store = CoveStore(client: SyntheticBotsBackend(), defaults: suite)
+        store.setBotChatDraft("first", botID: "a::b", chatID: "c")
+        store.setBotChatDraft("second", botID: "a", chatID: "b::c")
+        #expect(store.botChatDraft(botID: "a::b", chatID: "c") == "first")
+        #expect(store.botChatDraft(botID: "a", chatID: "b::c") == "second")
+    }
+
+    @MainActor
+    @Test func botDraftMergePreservesFailedDraftWhenUserTypedMore() async {
+        let backend = SyntheticBotsBackend()
+        backend.failSendBotChat = true
+        backend.failSendBotGroup = true
+        backend.failSendBotWorker = true
+        let suite = UserDefaults(suiteName: "bots.merge.\(UUID().uuidString)")!
+        let store = CoveStore(client: backend, defaults: suite)
+        await store.refreshBotsSnapshot(silent: true)
+
+        store.setBotChatDraft("newer chat", botID: "bot-1", chatID: "ch-1")
+        await store.sendBotChatMessage(botID: "bot-1", chatID: "ch-1", text: "  failed chat  ")
+        #expect(store.botChatDraft(botID: "bot-1", chatID: "ch-1") == "failed chat\nnewer chat")
+
+        store.setBotGroupDraft("newer group", groupID: "grp-1")
+        await store.sendBotGroupMessage(groupID: "grp-1", text: "  failed group  ")
+        #expect(store.botGroupDraft(groupID: "grp-1") == "failed group\nnewer group")
+
+        store.setBotWorkerDraft("newer worker", botID: "bot-1", workerID: "wk-1")
+        await store.sendBotWorkerMessage(botID: "bot-1", workerID: "wk-1", text: "  failed worker  ")
+        #expect(store.botWorkerDraft(botID: "bot-1", workerID: "wk-1") == "failed worker\nnewer worker")
     }
 
     @MainActor

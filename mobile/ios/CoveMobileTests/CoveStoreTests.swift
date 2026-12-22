@@ -1356,6 +1356,14 @@ struct CoveLiveActivityAndBackgroundTests {
         #expect(store.activeTab == .inbox)
         #expect(store.navigationPath == ["t1"])
         #expect(store.detailTab == .diff)
+
+        // A subsequent cove://tab/* link clears any staged cold-start deep link.
+        let coldStore = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: defaults)
+        coldStore.handleDeepLink(url)
+        #expect(coldStore.pendingDeepLink == url)
+        coldStore.handleDeepLink(try #require(URL(string: "cove://tab/bots")))
+        #expect(coldStore.pendingDeepLink == nil)
+        #expect(coldStore.activeTab == .bots)
     }
 
     @Test func disconnectHostResetsAllSessionDraftAndPrefState() async throws {

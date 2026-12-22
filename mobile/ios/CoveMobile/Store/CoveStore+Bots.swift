@@ -270,9 +270,8 @@ extension CoveStore {
             try await activeClient.deleteBot(id: id)
             withAnimation(CoveMotion.disclosure) {
                 bots.removeAll { $0.id == id }
-                let prefix = "\(id)::"
-                botChatDrafts = botChatDrafts.filter { !$0.key.hasPrefix(prefix) }
-                botWorkerDrafts = botWorkerDrafts.filter { !$0.key.hasPrefix(prefix) }
+                botChatDrafts = botChatDrafts.filter { $0.key.botID != id }
+                botWorkerDrafts = botWorkerDrafts.filter { $0.key.botID != id }
                 if case .bot(let activeID, _, _) = activeBotRoute, activeID == id {
                     activeBotRoute = nil
                 }
@@ -329,20 +328,18 @@ extension CoveStore {
         return botApprovalDenialIdentifiers.contains(normalized)
     }
 
-    private func botChatDraftKey(botID: String, chatID: String) -> String {
-        "\(botID)::\(chatID)"
-    }
-
-    private func botWorkerDraftKey(botID: String, workerID: String) -> String {
-        "\(botID)::\(workerID)"
+    private static func mergeBotDraft(failedDraft: String, trimmed: String, currentDraft: String) -> String {
+        if currentDraft.isEmpty { return failedDraft }
+        if currentDraft == failedDraft || currentDraft == trimmed { return currentDraft }
+        return "\(trimmed)\n\(currentDraft)"
     }
 
     public func botChatDraft(botID: String, chatID: String) -> String {
-        botChatDrafts[botChatDraftKey(botID: botID, chatID: chatID)] ?? ""
+        botChatDrafts[BotLaneKey(botID: botID, laneID: chatID)] ?? ""
     }
 
     public func setBotChatDraft(_ text: String, botID: String, chatID: String) {
-        let key = botChatDraftKey(botID: botID, chatID: chatID)
+        let key = BotLaneKey(botID: botID, laneID: chatID)
         if text.isEmpty {
             botChatDrafts.removeValue(forKey: key)
         } else {
@@ -363,11 +360,11 @@ extension CoveStore {
     }
 
     public func botWorkerDraft(botID: String, workerID: String) -> String {
-        botWorkerDrafts[botWorkerDraftKey(botID: botID, workerID: workerID)] ?? ""
+        botWorkerDrafts[BotLaneKey(botID: botID, laneID: workerID)] ?? ""
     }
 
     public func setBotWorkerDraft(_ text: String, botID: String, workerID: String) {
-        let key = botWorkerDraftKey(botID: botID, workerID: workerID)
+        let key = BotLaneKey(botID: botID, laneID: workerID)
         if text.isEmpty {
             botWorkerDrafts.removeValue(forKey: key)
         } else {
@@ -413,8 +410,9 @@ extension CoveStore {
                let cIdx = bots[bIdx].chats.firstIndex(where: { $0.id == chatID }) {
                 bots[bIdx].chats[cIdx].messages.removeAll { $0.id == optimisticID }
             }
-            if botChatDraft(botID: botID, chatID: chatID).isEmpty {
-                setBotChatDraft(text, botID: botID, chatID: chatID)
+            if bot(id: botID)?.chats.contains(where: { $0.id == chatID }) == true {
+                let existing = botChatDraft(botID: botID, chatID: chatID)
+                setBotChatDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), botID: botID, chatID: chatID)
             }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)
@@ -450,7 +448,7 @@ extension CoveStore {
             if let bIdx = bots.firstIndex(where: { $0.id == botID }) {
                 bots[bIdx].chats.removeAll { $0.id == chatID }
             }
-            botChatDrafts.removeValue(forKey: botChatDraftKey(botID: botID, chatID: chatID))
+            botChatDrafts.removeValue(forKey: BotLaneKey(botID: botID, laneID: chatID))
             showToast(title: l10n.t("bots.toastChatDeleted"), subtitle: bot(id: botID)?.name ?? "")
             await refreshBotsSnapshot(silent: true)
         } catch {
@@ -496,8 +494,9 @@ extension CoveStore {
             try await activeClient.sendBotWorkerMessage(botID: botID, workerID: workerID, text: trimmed)
             await refreshBotsSnapshot(silent: true)
         } catch {
-            if botWorkerDraft(botID: botID, workerID: workerID).isEmpty {
-                setBotWorkerDraft(text, botID: botID, workerID: workerID)
+            if bot(id: botID)?.workers.contains(where: { $0.id == workerID }) == true {
+                let existing = botWorkerDraft(botID: botID, workerID: workerID)
+                setBotWorkerDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), botID: botID, workerID: workerID)
             }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
         }
@@ -837,8 +836,9 @@ extension CoveStore {
                let idx = botGroups.firstIndex(where: { $0.id == groupID }) {
                 botGroups[idx].messages.removeAll { $0.id == optimisticID }
             }
-            if botGroupDraft(groupID: groupID).isEmpty {
-                setBotGroupDraft(text, groupID: groupID)
+            if botGroup(id: groupID) != nil {
+                let existing = botGroupDraft(groupID: groupID)
+                setBotGroupDraft(Self.mergeBotDraft(failedDraft: text, trimmed: trimmed, currentDraft: existing), groupID: groupID)
             }
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)

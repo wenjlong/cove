@@ -79,7 +79,7 @@ func TestPiStreamPresentation(t *testing.T) {
 		{Kind: agent.EventStatus, StatusKey: "pi.status.name", StatusArgs: map[string]any{"name": "Mock session"}},
 		{Kind: agent.EventToolEnd, ToolID: "mock-tool", ToolLabel: "Synthetic tool", ToolDetail: "Mock details", ToolMeta: "750ms", ToolImages: []string{path}},
 	} {
-		app.applyAgentEvent(th, msg, event, nil, false)
+		app.applyDesktopEventForTest(th, msg, event, nil, false)
 	}
 	if msg.Text != "Corrected\n\nSecond" || len(msg.Reasoning.Steps) != 1 || msg.Reasoning.Steps[0] != "final thought" {
 		t.Fatalf("text = %q, reasoning = %+v", msg.Text, msg.Reasoning)
@@ -127,7 +127,7 @@ func TestPiRecoveredActivityOrder(t *testing.T) {
 		{Kind: agent.EventThinking, BlockID: "block-3", Text: "Recovered reasoning.", ReplaceBlock: true},
 		{Kind: agent.EventDone},
 	} {
-		app.applyAgentEvent(th, msg, event, nil, false)
+		app.applyDesktopEventForTest(th, msg, event, nil, false)
 	}
 	tester.Advance(time.Second)
 	var previousY float32 = -1
@@ -154,7 +154,7 @@ func TestPiRecoveredActivitySamePosition(t *testing.T) {
 		{Kind: agent.EventToolEnd, ToolID: "mock-read"},
 		{Kind: agent.EventDone},
 	} {
-		app.applyAgentEvent(th, msg, event, nil, false)
+		app.applyDesktopEventForTest(th, msg, event, nil, false)
 	}
 	want := []string{"reasoning", "file", "status"}
 	assertOrder := func(msg *Message) {
@@ -179,7 +179,7 @@ func TestPiRecoveredActivitySamePosition(t *testing.T) {
 		Onboarded: true,
 		Threads: []config.SavedThread{{
 			ID: "mock-pi-thread", Workspace: string(WorkspaceQuick), Provider: string(ProviderPi),
-			Messages: buildSavedMessages(th),
+			Messages: savedMessagesForTest(t, app, th),
 		}},
 	})
 	if len(restored.Threads) != 1 || len(restored.Threads[0].Messages) != 1 {

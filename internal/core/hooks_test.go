@@ -53,15 +53,10 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 		t.Fatalf("CreateThread: %v", err)
 	}
 	goal := &config.SavedGoal{ID: "g-1", Objective: "Ship it", Status: "active"}
-	eng.SyncThreadMeta([]Thread{{
-		ID:              th.ID,
-		Provider:        "codex",
-		Workspace:       "quick",
-		SessionID:       "session-1",
-		CacheGeneration: "thread-gen-",
-		Goal:            goal,
-		Status:          "ready",
-	}})
+	sessionID, cacheGen := "session-1", "thread-gen-"
+	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sessionID, CacheGeneration: &cacheGen, Goal: goal}); err != nil {
+		t.Fatal(err)
+	}
 
 	_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
 	defer unsub()
@@ -221,7 +216,10 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
 	}
-	eng.SyncThreadMeta([]Thread{{ID: th.ID, Provider: "codex", Workspace: "quick", SessionID: "sess-1", Status: "ready"}})
+	sess := "sess-1"
+	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sess}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "run"}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
@@ -292,7 +290,10 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	goal := &config.SavedGoal{ID: "g1", Objective: "Finish", Status: "paused"}
-	eng.SyncThreadMeta([]Thread{{ID: th.ID, Provider: "codex", Workspace: "quick", SessionID: "sess", Goal: goal, Status: "ready"}})
+	sess := "sess"
+	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sess, Goal: goal}); err != nil {
+		t.Fatal(err)
+	}
 	send := func(text string) agent.RunRequest {
 		_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
 		defer unsub()
@@ -325,7 +326,10 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	if req := send("/review something"); req.Prompt != "/review something" {
 		t.Fatalf("codex slash command was rewritten: %q", req.Prompt)
 	}
-	eng.SyncThreadMeta([]Thread{{ID: th.ID, Provider: "codex", Workspace: "quick", SessionID: "sess", Goal: goal, ForkPending: true, Status: "ready"}})
+	fork := true
+	if _, err := eng.PatchThread(th.ID, ThreadPatch{ForkPending: &fork}); err != nil {
+		t.Fatal(err)
+	}
 	if req := send("/goal resume"); !req.ForkSession || req.SessionGoal != nil {
 		t.Fatalf("forked turn should not carry SessionGoal: %+v", req)
 	}
@@ -342,7 +346,10 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng.SyncThreadMeta([]Thread{{ID: claude.ID, Provider: "claude", Workspace: "quick", Status: "ready", AvailableCommands: []agent.SlashCommand{{Name: "compact"}}}})
+	cmds := []agent.SlashCommand{{Name: "compact"}}
+	if _, err := eng.PatchThread(claude.ID, ThreadPatch{AvailableCommands: &cmds}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{Text: "/review thing"}); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +361,10 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for claude request")
 	}
-	eng.SyncThreadMeta([]Thread{{ID: claude.ID, Provider: "claude", Workspace: "quick", Status: "ready", AvailableCommands: []agent.SlashCommand{{Name: "review"}}}})
+	cmds = []agent.SlashCommand{{Name: "review"}}
+	if _, err := eng.PatchThread(claude.ID, ThreadPatch{AvailableCommands: &cmds}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{
 		Text:    "/review thing",
 		Handoff: &Handoff{Context: "  hidden context  ", Snapshot: "snap", AutoNote: true},
@@ -442,7 +452,10 @@ func TestEngineGoalEventUpdatesThreadGoalForMatchingSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng.SyncThreadMeta([]Thread{{ID: th.ID, Provider: "claude", Workspace: "quick", SessionID: "sess", Status: "ready"}})
+	sess := "sess"
+	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sess}); err != nil {
+		t.Fatal(err)
+	}
 	_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
 	defer unsub()
 	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "start"}); err != nil {

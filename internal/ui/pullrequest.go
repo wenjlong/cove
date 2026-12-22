@@ -157,9 +157,10 @@ func (a *App) refreshPR(raw string) {
 				panel.resetRun()
 			}
 			entry.pr = pr
-			for _, link := range a.prs.worktrees {
+			for key, link := range a.prs.worktrees {
 				if link.badge != nil && link.badge.URL == raw {
 					link.validate(pr)
+					a.persistEngineWorktreePR(key)
 				}
 			}
 			a.recordCI(raw, pr)

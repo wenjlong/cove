@@ -95,7 +95,7 @@ func (a *App) notificationThread(id string, src core.Thread) *Thread {
 	if id == "" {
 		return nil
 	}
-	th := projectCoreThread(nil, src)
+	th := applyEngineThreadView(nil, src)
 	th.ID = id
 	th.IsDemo = false
 	return th
@@ -110,7 +110,7 @@ func (a *App) notificationMessage(th *Thread, src core.Message) *Message {
 	if src.ID == "" && strings.TrimSpace(src.Text) == "" {
 		return nil
 	}
-	msg := projectCoreMessage(nil, src)
+	msg := applyEngineMessageView(nil, src)
 	if msg.ID == "" {
 		msg.ID = src.ID
 	}

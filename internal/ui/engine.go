@@ -9,147 +9,11 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
-	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 )
-
-func coreRepoFromUI(r Repo) core.Repo {
-	return core.Repo{
-		ID:             r.ID,
-		Name:           r.Name,
-		Path:           r.Path,
-		BaseBranch:     r.BaseBranch,
-		CurrentBranch:  r.CurrentBranch,
-		DetachedHead:   r.DetachedHead,
-		Branches:       slices.Clone(r.Branches),
-		NonGit:         r.NonGit,
-		SubRepos:       slices.Clone(r.SubRepos),
-		RemoteHost:     r.RemoteHost,
-		RemoteSlug:     r.RemoteSlug,
-		AvatarPath:     r.AvatarPath,
-		Pinned:         r.Pinned,
-		ExternalSource: r.ExternalSource,
-		ExternalID:     r.ExternalID,
-	}
-}
-
-func (a *App) realReposForEngine() []core.Repo {
-	out := make([]core.Repo, 0, len(a.Repos))
-	for _, r := range a.Repos {
-		if r.IsDemo {
-			continue
-		}
-		out = append(out, coreRepoFromUI(r))
-	}
-	return out
-}
-
-func (a *App) realThreadMetaForEngine() []core.Thread {
-	repoNames := make(map[string]string, len(a.Repos))
-	for _, r := range a.Repos {
-		if !r.IsDemo {
-			repoNames[r.ID] = r.Name
-		}
-	}
-	out := make([]core.Thread, 0, len(a.Threads))
-	for _, th := range a.Threads {
-		if th == nil || th.IsDemo {
-			continue
-		}
-		status := "ready"
-		switch th.Status {
-		case StatusRunning:
-			status = "running"
-		case StatusWaiting:
-			status = "waiting"
-		}
-		var prNumber, prURL string
-		if pr := a.currentPR(th); pr != nil {
-			prNumber = pr.Number
-			prURL = pr.URL
-		}
-		repoName := repoNames[th.RepoID]
-		if repoName == "" {
-			for _, r := range a.Repos {
-				if !r.IsDemo && r.Name == th.RepoID {
-					repoName = r.Name
-					break
-				}
-			}
-		}
-		tuiStartedAt := ""
-		if !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
-			tuiStartedAt = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
-		}
-		out = append(out, core.Thread{
-			ID:                th.ID,
-			RepoID:            th.RepoID,
-			RepoName:          repoName,
-			Title:             th.Title,
-			CustomTitle:       th.CustomTitle,
-			Branch:            th.Branch,
-			BaseBranch:        th.BaseBranch,
-			WorktreePath:      th.WorktreePath,
-			Workspace:         string(th.Workspace),
-			Provider:          string(th.Provider),
-			Model:             th.ModelLabel,
-			ModelID:           th.ModelID,
-			Effort:            th.Effort,
-			ServiceTier:       th.ServiceTier,
-			PermissionMode:    th.Mode,
-			SessionID:         th.SessionID,
-			TUIStartedAt:      tuiStartedAt,
-			ForkPending:       th.ForkPending,
-			ContextWindowID:   th.ContextWindowID,
-			Goal:              (*config.SavedGoal)(th.goal),
-			AvailableCommands: slices.Clone(th.AvailableCommands),
-			CacheGeneration:   th.cacheGeneration,
-			ImportedDir:       th.ImportedDir,
-			HandoffSource:     th.HandoffSource,
-			HandoffGoal:       th.HandoffGoal,
-			Unread:            th.Unread,
-			Pinned:            th.Pinned,
-			Status:            status,
-			PRNumber:          prNumber,
-			PRURL:             prURL,
-			ReviewNotes:       slices.Clone(th.ReviewNotes),
-			Tasks:             slices.Clone(th.tasks),
-			ExternalSource:    th.ExternalSource,
-			ExternalID:        th.ExternalID,
-			ExternalUpdatedAt: th.ExternalUpdatedAt,
-			ExternalMsgCount:  th.ExternalMsgCount,
-		})
-	}
-	return out
-}
-
-// syncEngineReposAndPrefs mirrors non-demo repos, thread metadata, and UI
-// presentation state onto App.Engine without triggering a disk write.
-func (a *App) syncEngineReposAndPrefs(eng *core.Engine) {
-	if a == nil || eng == nil {
-		return
-	}
-	a.configureEnginePersistence(eng)
-	eng.SyncPresentation(a.workspacePresentation())
-	eng.SyncRepos(a.realReposForEngine())
-	eng.SyncThreadMeta(a.realThreadMetaForEngine())
-	for _, th := range a.Threads {
-		if th == nil || th.IsDemo || eng.HasActiveRun(th.ID) {
-			continue
-		}
-		qm := make([]core.Message, 0, len(th.Queue))
-		for _, q := range th.Queue {
-			qm = append(qm, syncQueuedMessageForEngine(q))
-		}
-		eng.SyncThreadQueue(th.ID, qm)
-		if len(th.Messages) > 0 {
-			eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
-		}
-	}
-}
 
 func (a *App) applyHostSettingsFromEngine(hs core.HostSettings) {
 	a.WorktreeRoot = hs.WorktreeRoot
@@ -230,7 +94,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.Engine = eng
 	a.engineMu.Unlock()
 	a.configureEnginePersistence(eng)
-	a.syncEngineReposAndPrefs(eng)
+	a.muteEngineEcho(func() { a.seedEngineFromDesktopState(eng) })
 	return eng
 }
 
@@ -345,14 +209,14 @@ func engineEventThreadID(payload any) string {
 }
 
 func (a *App) onEngineEvent(ev core.Event) {
-	if a == nil {
+	if a == nil || a.suppressEngineEcho.Load() {
 		return
 	}
 	switch ev.Kind {
 	case "repo.added", "repo.removed":
 		a.postOnUI(func() {
 			if eng := a.Engine; eng != nil {
-				a.syncReposFromEngine(eng.Repos())
+				a.renderReposFromEngine(eng.Repos())
 			}
 			a.markSidebar()
 		})
@@ -367,7 +231,7 @@ func (a *App) onEngineEvent(ev core.Event) {
 		}
 		a.postOnUI(func() {
 			if len(deletedIDs) > 0 {
-				a.removeThreadsFromEngine(deletedIDs)
+				a.removeRenderedThreads(deletedIDs)
 			}
 			a.markSidebar()
 			a.markTabs()
@@ -385,7 +249,7 @@ func (a *App) onEngineEvent(ev core.Event) {
 	case "thread.created":
 		if th, ok := ev.Payload.(core.Thread); ok {
 			a.postOnUI(func() {
-				if a.syncThreadFromEngine(th.ID) && a.ActiveThreadID == "" {
+				if a.renderThreadFromEngine(th.ID) && a.ActiveThreadID == "" {
 					a.selectThread(th.ID)
 				}
 				a.markSidebar()
@@ -402,10 +266,10 @@ func (a *App) onEngineEvent(ev core.Event) {
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
 				th := a.threadByID(ap.ThreadID)
-				a.syncThreadFromEngine(ap.ThreadID)
+				a.renderThreadFromEngine(ap.ThreadID)
 				th = a.threadByID(ap.ThreadID)
 				if th != nil && !th.IsDemo {
-					projectCoreApprovalRequested(th, ap)
+					renderEngineApprovalRequested(th, ap)
 					th.touchActivity()
 					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
 				}
@@ -421,9 +285,9 @@ func (a *App) onEngineEvent(ev core.Event) {
 	case "approval.resolved":
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
-				a.syncThreadFromEngine(ap.ThreadID)
+				a.renderThreadFromEngine(ap.ThreadID)
 				if th := a.threadByID(ap.ThreadID); th != nil && !th.IsDemo {
-					projectCoreApprovalState(th, ap)
+					renderEngineApprovalResolved(th, ap)
 				}
 				a.markChat()
 				a.markSidebar()
@@ -438,7 +302,7 @@ func (a *App) onEngineEvent(ev core.Event) {
 		tid := engineEventThreadID(ev.Payload)
 		a.postOnUI(func() {
 			if tid != "" {
-				a.syncThreadFromEngine(tid)
+				a.renderThreadFromEngine(tid)
 				if th := a.threadByID(tid); th != nil && !th.IsDemo {
 					a.markLegacyEngineQuestionsResolved(th)
 					th.refreshRequestStatus()
@@ -451,7 +315,10 @@ func (a *App) onEngineEvent(ev core.Event) {
 		tid := engineEventThreadID(ev.Payload)
 		a.postOnUI(func() {
 			if tid != "" {
-				a.syncThreadFromEngine(tid)
+				a.renderThreadFromEngine(tid)
+				if th := a.threadByID(tid); th != nil {
+					th.touchActivity()
+				}
 			}
 			a.markChat()
 			a.markSidebar()
@@ -462,7 +329,10 @@ func (a *App) onEngineEvent(ev core.Event) {
 		tid := engineEventThreadID(ev.Payload)
 		a.postOnUI(func() {
 			if tid != "" {
-				a.syncThreadFromEngine(tid)
+				a.renderThreadFromEngine(tid)
+				if th := a.threadByID(tid); th != nil {
+					th.touchActivity()
+				}
 			}
 			a.markChat()
 			a.markSidebar()
@@ -610,7 +480,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		sessionID := strings.TrimSpace(ev.SessionID)
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
-				a.syncThreadFromEngine(threadID)
+				a.renderThreadFromEngine(threadID)
 				if sessionID != "" {
 					th.SessionID = sessionID
 				}
@@ -734,7 +604,7 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 		return
 	}
 	a.postOnUI(func() {
-		a.syncThreadFromEngine(threadID)
+		a.renderThreadFromEngine(threadID)
 		th := a.threadByID(threadID)
 		if th == nil || th.IsDemo {
 			return
@@ -763,7 +633,7 @@ func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnO
 		if th := a.threadByID(threadID); th != nil && !th.IsDemo {
 			th.finishGoalTurn()
 		}
-		a.syncThreadFromEngine(threadID)
+		a.renderThreadFromEngine(threadID)
 		th := a.threadByID(threadID)
 		if th == nil || th.IsDemo {
 			return
@@ -834,7 +704,7 @@ func (a *App) onEnginePlan(threadID, messageID string, steps []core.PlanStep) {
 		}
 		msg := threadMessageByID(th, messageID)
 		if msg == nil {
-			a.syncThreadFromEngine(threadID)
+			a.renderThreadFromEngine(threadID)
 			th = a.threadByID(threadID)
 			if th == nil || th.IsDemo {
 				return
@@ -886,7 +756,7 @@ func (a *App) onEngineGoal(threadID, _ string, goal *agent.Goal, errText string)
 			return
 		}
 		prev := th.goal
-		a.syncThreadFromEngine(threadID)
+		a.renderThreadFromEngine(threadID)
 		th = a.threadByID(threadID)
 		if th == nil || th.IsDemo {
 			return
@@ -916,7 +786,7 @@ func (a *App) onEngineToolFinished(threadID, messageID string, tool core.ToolCal
 		}
 		msg := threadMessageByID(th, messageID)
 		if msg == nil {
-			a.syncThreadFromEngine(threadID)
+			a.renderThreadFromEngine(threadID)
 			th = a.threadByID(threadID)
 			if th == nil || th.IsDemo {
 				return
@@ -963,9 +833,6 @@ func (a *App) steerQueuedMessageForEngine(ctx context.Context, threadID, message
 			return
 		}
 		steered = a.steerQueuedMessage(nil, nil, th, idx)
-		if steered && a.Engine != nil {
-			a.Engine.MirrorThreadMessages(threadID, convertDesktopMessagesWithQuestions(th))
-		}
 	})
 	return err == nil && steered
 }

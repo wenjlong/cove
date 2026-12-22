@@ -403,6 +403,17 @@ func (a *App) skipAsyncQuestion(t *Thread, card *QuestionCardState) {
 	}
 	card.Skipped = true
 	clear(card.Answers)
+	for _, m := range t.Messages {
+		if m == nil {
+			continue
+		}
+		for _, c := range m.questionCards() {
+			if c == card {
+				a.persistEngineMessageSidecars(t, m)
+				break
+			}
+		}
+	}
 	// A completed reply no longer has a turn-finished event to save this choice.
 	a.savePreferences()
 }
@@ -418,7 +429,8 @@ func (a *App) sendQuestionReply(tab *ChatTab, t *Thread, qCard *QuestionCardStat
 			a.Sync()
 			return
 		}
-		if a.trySteerActiveRun(tab, t, t.runningMessage, prompt) {
+		if a.engineTurnEligible(t) && a.engineThreadActive(t) {
+			a.engineSteerPrompt(t, prompt)
 			a.Sync()
 			return
 		}
@@ -507,6 +519,17 @@ func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, ans
 	card.Responder = nil
 	thread.refreshRequestStatus()
 	card.bump()
+	for _, m := range thread.Messages {
+		if m == nil {
+			continue
+		}
+		for _, c := range m.questionCards() {
+			if c == card {
+				a.persistEngineMessageSidecars(thread, m)
+				break
+			}
+		}
+	}
 }
 
 func (card *QuestionCardState) setAnswers(answers []agent.QuestionAnswer, cancel bool) {

@@ -37,8 +37,8 @@ func TestPushEvidence(t *testing.T) {
 }
 
 func emitPRTool(a *App, th *Thread, msg *Message, id, command, output string, failed bool) {
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolCommand: command, ToolKind: "command"}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: id, ToolDetail: output, ToolError: failed}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolCommand: command, ToolKind: "command"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: id, ToolDetail: output, ToolError: failed}, nil, false)
 }
 
 func TestCIResultFollowsPushingChat(t *testing.T) {
@@ -84,10 +84,10 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			pr.ReviewDecision = ""
 			pr.Checks[0].State = tc.state
 			read(pr)
-			beforeResult := buildSavedMessages(pusher)[0].CI[0].Result
+			beforeResult := savedMessagesForTest(t, a, pusher)[0].CI[0].Result
 			a.refreshPR(mockPRURL)
 			frameUntil(t, tester, "checks complete", func() bool { return msg.CI[0].Result == string(tc.state) })
-			if buildSavedMessages(pusher)[0].CI[0].Result == beforeResult || creator.Messages[0].CI[0].Result != "" || len(pusher.Messages) != 1 || msg.Text != "Widget update" {
+			if savedMessagesForTest(t, a, pusher)[0].CI[0].Result == beforeResult || creator.Messages[0].CI[0].Result != "" || len(pusher.Messages) != 1 || msg.Text != "Widget update" {
 				t.Fatal("wrong attribution, persistence or changed conversation")
 			}
 			a.selectThread(pusher.ID)
@@ -106,7 +106,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "ci-"+tc.locale+".png"), tester.Image())
 			}
-			saved := buildSavedMessages(pusher)
+			saved := savedMessagesForTest(t, a, pusher)
 			a.refreshPR(mockPRURL)
 			frameUntil(t, tester, "repeat poll", func() bool { return a.prs.entries[mockPRURL].cancel == nil })
 			if len(msg.CI) != 1 || len(saved[0].CI) != 1 {
@@ -129,7 +129,7 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 	th := a.Threads[1]
 	emitPRTool(a, th, th.Messages[0], "new", "git push -u origin HEAD", " * [new branch] HEAD -> fix/widgets", false)
 	frameUntil(t, tester, "new PR resolved", func() bool { return len(th.Messages[0].CI) == 1 && th.Messages[0].CI[0].URL == mockPRURL })
-	saved := buildSavedMessages(th)
+	saved := savedMessagesForTest(t, a, th)
 	app := NewApp()
 	app.DisableLiveTerminal()
 	t.Cleanup(app.Close)

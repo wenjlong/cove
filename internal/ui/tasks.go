@@ -135,5 +135,5 @@ func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool
 		}
 		return false
 	}
-	return a.trySteerActiveRun(tab, t, t.runningMessage, msg)
+	return false
 }

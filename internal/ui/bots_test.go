@@ -3517,7 +3517,7 @@ func TestApplyAgentEventDeclinesEmptyQuestionRequest(t *testing.T) {
 	th := &Thread{ID: "mock-thread", Status: StatusRunning}
 	msg := &Message{ID: "mock-msg"}
 	empty := &captureQuestionReply{pending: true}
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty}, nil, false)
 	if empty.Pending() || empty.answers != nil {
 		t.Fatalf("empty QuestionRequest was not declined: pending=%v answers=%v", empty.Pending(), empty.answers)
 	}

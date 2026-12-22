@@ -104,6 +104,7 @@ func (a *App) applyGoalReport(t *Thread, msg *Message, ev agent.Event) {
 	}
 	a.syncAgentEvent(t, msg, agent.EventGoal)
 	if !t.IsDemo {
+		a.persistBackgroundThreadState(t)
 		a.savePreferences()
 	}
 }

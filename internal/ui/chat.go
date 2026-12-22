@@ -3941,7 +3941,7 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
-
+	a.persistEngineMessageSidecars(t, m)
 	t.refreshRequestStatus()
 }
 
@@ -4551,7 +4551,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)
 												}
-												a.stopThreadRun(t, liveMsg)
+												a.stopActiveThreadTurn(t, liveMsg)
 											})
 										return
 									}
@@ -4563,7 +4563,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)
 												}
-												a.stopThreadRun(t, liveMsg)
+												a.stopActiveThreadTurn(t, liveMsg)
 											})
 										return
 									}

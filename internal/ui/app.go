@@ -259,26 +259,27 @@ type App struct {
 	seq int
 
 	// pendingToast delivers background goroutine feedback on the next frame.
-	pendingToast    string
-	lastLocale      atomic.Value
-	pendingTabDrop  *tabDropAction
-	chatAreaBounds  ui.Rect
-	rootEl          ui.Element
-	chatWrapEl      ui.Element
-	copiedUntil     map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
-	confirmUntil    map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
-	uiCtx           *ui.Context
-	sig             appSignals
-	testMu          sync.Mutex
-	deferSignalSync atomic.Bool
-	closeMu         sync.Mutex
-	closeCtx        context.Context
-	closeCancel     context.CancelFunc
-	persistMu       sync.Mutex
-	persistWG       sync.WaitGroup
-	diffRefreshWG   sync.WaitGroup
-	tuiSyncWG       sync.WaitGroup
-	persistJobs     []persistJob
+	pendingToast       string
+	lastLocale         atomic.Value
+	pendingTabDrop     *tabDropAction
+	chatAreaBounds     ui.Rect
+	rootEl             ui.Element
+	chatWrapEl         ui.Element
+	copiedUntil        map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
+	confirmUntil       map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
+	uiCtx              *ui.Context
+	sig                appSignals
+	testMu             sync.Mutex
+	deferSignalSync    atomic.Bool
+	suppressEngineEcho atomic.Bool
+	closeMu            sync.Mutex
+	closeCtx           context.Context
+	closeCancel        context.CancelFunc
+	persistMu          sync.Mutex
+	persistWG          sync.WaitGroup
+	diffRefreshWG      sync.WaitGroup
+	tuiSyncWG          sync.WaitGroup
+	persistJobs        []persistJob
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -868,7 +869,6 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	}
 	a.configureEnginePersistence(eng)
 	presentation := a.workspacePresentation()
-	a.syncEngineForPersistence(eng, presentation)
 	a.enqueuePersistJob(persistJob{
 		fn: func() {
 			err := eng.UpdatePresentation(presentation)
@@ -894,31 +894,6 @@ func (a *App) configureEnginePersistence(eng *core.Engine) {
 		delegate = a.resident.save
 	}
 	eng.SetSaveDelegate(delegate)
-}
-
-// syncEngineForPersistence mirrors the current UI projection into Engine memory.
-// Engine.UpdatePresentation then writes the complete index and every synced
-// thread transcript; no desktop-side dirty fingerprint can skip fields.
-func (a *App) syncEngineForPersistence(eng *core.Engine, presentation config.Presentation) {
-	if a == nil || eng == nil {
-		return
-	}
-	eng.SyncPresentation(presentation)
-	eng.SyncRepos(a.realReposForEngine())
-	eng.SyncThreadMeta(a.realThreadMetaForEngine())
-	for _, th := range a.Threads {
-		if th == nil || th.IsDemo {
-			continue
-		}
-		qm := make([]core.Message, 0, len(th.Queue))
-		for _, q := range th.Queue {
-			qm = append(qm, syncQueuedMessageForEngine(q))
-		}
-		eng.SyncThreadQueue(th.ID, qm)
-		if len(th.Messages) > 0 {
-			eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
-		}
-	}
 }
 
 func (a *App) workspacePresentation() config.Presentation {
@@ -1625,9 +1600,6 @@ func (a *App) closeLocked() {
 		eng = a.ensureEngine()
 	}
 	for _, t := range a.Threads {
-		if t.background == nil {
-			t.cancelTurn()
-		}
 		if t.Term != nil {
 			t.Term.Close()
 			t.Term = nil
@@ -2579,9 +2551,11 @@ func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
 }
 
 func (a *App) publishQueue(t *Thread) {
-	if !t.IsDemo {
-		a.savePreferences()
+	if t.IsDemo {
+		return
 	}
+	a.persistEngineThreadQueue(t)
+	a.savePreferences()
 }
 
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
@@ -2608,7 +2582,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
 
-	if busy, liveMsg := threadActiveRun(t); busy {
+	if busy, _ := threadActiveRun(t); busy {
 		prompt := QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}
 		if t.background != nil {
 			a.steerBackgroundRun(t, prompt)
@@ -2622,13 +2596,6 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 			}
 			a.Sync()
 			return
-		}
-		if a.trySteerActiveRun(tab, t, liveMsg, prompt) {
-			return
-		}
-		a.cancelActiveTurnForSteer(t, liveMsg)
-		if c != nil {
-			c.Toast(a.t("toast.steeredMessage"))
 		}
 	}
 	a.dispatchPromptToThread(tab, t, text, refs, atts)
@@ -2644,7 +2611,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	}
 	a.setThreadUnread(t, false)
 	qm := t.Queue[idx]
-	busy, liveMsg := threadActiveRun(t)
+	busy, _ := threadActiveRun(t)
 	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
 		return false
 	}
@@ -2664,13 +2631,6 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 		if t.background != nil {
 			a.steerBackgroundRun(t, qm)
 			return true
-		}
-		if (qm.PermissionMode == "" || qm.PermissionMode == t.Mode) && a.trySteerActiveRun(tab, t, liveMsg, qm) {
-			return true
-		}
-		a.cancelActiveTurnForSteer(t, liveMsg)
-		if c != nil {
-			c.Toast(a.t("toast.steeredMessage"))
 		}
 	}
 	a.dispatchQueuedMessage(tab, t, qm)
@@ -2737,133 +2697,6 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
-}
-
-func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, prompt QueuedMessage) bool {
-	if t == nil || t.IsDemo || t.RunHandle == nil || !t.RunHandle.CanSteer() {
-		return false
-	}
-	text := strings.TrimSpace(prompt.Text)
-	atts := cloneAttachments(prompt.Attachments)
-	if text == "" && len(atts) == 0 {
-		return false
-	}
-	displayText := formatPromptDisplay(text, prompt.QuotedRefs)
-	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
-	expectedHandle := t.RunHandle
-	monitoring := t.monitoringTasks()
-
-	applySteered := func() {
-		if a.threadByID(t.ID) != t {
-			return
-		}
-		id := prompt.ID
-		if id == "" {
-			id = a.nextID("msg-u")
-		}
-		userMessage := &Message{
-			ID:          id,
-			IsUser:      true,
-			Text:        displayText,
-			Attachments: atts,
-		}
-		if t.RunHandle == expectedHandle {
-			if t.runningMessage != nil {
-				liveMsg = t.runningMessage
-			}
-			if liveMsg != nil {
-				liveMsg.finishStream()
-			}
-			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true}
-			t.Messages = append(t.Messages, userMessage, nextReply)
-			t.runningMessage = nextReply
-			t.Status = StatusRunning
-		} else if idx := slices.Index(t.Messages, liveMsg); idx >= 0 {
-			// The CLI accepted the request before the turn ended. Record it next to the
-			// original reply without starting a second, unowned assistant response.
-			t.Messages = slices.Insert(t.Messages, idx+1, userMessage)
-		}
-		t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("↯ steered active session: %q", agentPrompt))
-		if tab != nil {
-			tab.ForceScrollBottom = true
-		}
-		a.savePreferences()
-		if a.uiCtx != nil && prompt.asyncAnswer == nil {
-			a.uiCtx.Toast(a.t("toast.steeredMessage"))
-		}
-		a.Sync()
-	}
-
-	// Never block the desktop UI frame on a stdio RPC round-trip; run Steer off
-	// the UI thread when a live window is attached and fall back cleanly if the
-	// server rejects or the turn ends before Steer arrives.
-	if a.Win != nil {
-		go func() {
-			ok := expectedHandle.Steer(agentPrompt, imagePaths)
-			a.runOnUI(func() {
-				if a.threadByID(t.ID) != t {
-					return
-				}
-				if ok {
-					applySteered()
-					return
-				}
-				// An async answer may race the end of a turn. Never interrupt
-				// ongoing work just to deliver it.
-				if monitoring && t.RunHandle == expectedHandle {
-					if prompt.ID == "" {
-						prompt.ID = a.nextID("qm")
-					}
-					a.enqueueMessage(t, prompt)
-					return
-				}
-				if prompt.asyncAnswer != nil {
-					a.sendOrQueuePrompt(tab, t, text, prompt.QuotedRefs, atts)
-					return
-				}
-				if busy, curLive := threadActiveRun(t); busy {
-					if t.RunHandle != expectedHandle {
-						if prompt.ID == "" {
-							prompt.ID = a.nextID("qm")
-						}
-						t.Queue = slices.Insert(t.Queue, 0, prompt)
-						a.publishQueue(t)
-						a.markChat()
-						return
-					}
-					a.cancelActiveTurnForSteer(t, curLive)
-				}
-				if a.uiCtx != nil {
-					a.uiCtx.Toast(a.t("toast.steeredMessage"))
-				}
-				a.dispatchQueuedMessage(tab, t, prompt)
-				a.Sync()
-			})
-		}()
-		return true
-	}
-
-	if !expectedHandle.Steer(agentPrompt, imagePaths) {
-		return false
-	}
-	applySteered()
-	return true
-}
-
-func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
-	if t == nil {
-		return
-	}
-	if t.runningMessage != nil {
-		liveMsg = t.runningMessage
-	}
-	t.cancelTurn()
-	if liveMsg != nil {
-		liveMsg.outcome = agent.TurnCancelled
-		liveMsg.finishStream()
-	}
-	t.Status = StatusReady
-	t.TerminalLogs = append(t.TerminalLogs, "↯ interrupted by steered prompt")
 }
 
 func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
@@ -2938,19 +2771,14 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		}
 	}
 
-	if a.Runner != nil && !t.IsDemo {
+	if !t.IsDemo && a.usingBackgroundClient() {
 		reply := &Message{
 			handoff:      msg.handoff,
 			ID:           a.nextID("msg-a"),
 			ThinkingLive: true,
 		}
 		t.Messages = append(t.Messages, reply)
-		a.savePreferences()
-		if a.Engine != nil && !a.Engine.HasActiveRun(t.ID) {
-			a.Engine.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
-			a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
-		}
-		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
+		a.launchBackgroundClientTurn(t, reply, agentPrompt, imagePaths, filePaths)
 		return
 	}
 
@@ -3219,11 +3047,12 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
+		if !th.IsDemo && a.usingBackgroundClient() {
+			a.launchBackgroundClientTurn(th, reply, agentPrompt, imagePaths)
+			return
+		}
 		if !th.IsDemo {
 			a.savePreferences()
-		}
-		if !th.IsDemo && a.Runner != nil {
-			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
 		}
 		return
 	}
@@ -3343,14 +3172,15 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		if !th.IsDemo {
-			a.savePreferences()
-		}
-		if !th.IsDemo && a.Runner != nil {
-			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
+		if !th.IsDemo && a.usingBackgroundClient() {
+			a.launchBackgroundClientTurn(th, reply, agentPrompt, imagePaths)
 			if a.threadHasGitDiffs(th) {
 				a.refreshThreadDiffsAsync(th, nil, false)
 			}
+			return
+		}
+		if !th.IsDemo {
+			a.savePreferences()
 		}
 		return
 	}
@@ -3447,10 +3277,13 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		if !th.IsDemo && a.Runner != nil {
-			a.savePreferences()
-			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
+		if !th.IsDemo && a.usingBackgroundClient() {
+			a.launchBackgroundClientTurn(th, reply, agentPrompt, imagePaths)
 			a.refreshThreadDiffsAsync(th, nil, false)
+			return
+		}
+		if !th.IsDemo {
+			a.savePreferences()
 		}
 		return
 	}
@@ -3496,7 +3329,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		if a.engineTurnEligible(th) {
 			a.startRealWorktreeAndEngineTurn(repo, th, reply, QueuedMessage{Text: prompt, Attachments: atts})
 		} else {
-			a.startRealWorktreeAndAgentWithImages(repo, th, reply, agentPrompt, imagePaths)
+			a.startRealWorktreeAndBackgroundTurn(repo, th, reply, agentPrompt, imagePaths)
 		}
 		return
 	}
@@ -3855,6 +3688,9 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 			IsDemo:       repo.IsDemo,
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
+		if !th.IsDemo {
+			a.registerEngineThread(th)
+		}
 		pane := a.focusedPane()
 		a.openThreadInPane(pane, th.ID)
 		if openInTUI {
@@ -3908,6 +3744,9 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		IsDemo:       repo.IsDemo,
 	}
 	a.Threads = append([]*Thread{th}, a.Threads...)
+	if !th.IsDemo {
+		a.registerEngineThread(th)
+	}
 	pane := a.focusedPane()
 	a.openThreadInPane(pane, th.ID)
 	if openInTUI {
@@ -3978,7 +3817,7 @@ func (a *App) deleteSessionOnly(id string) {
 		return
 	}
 	a.closeBackgroundThread(t)
-	t.cancelTurn()
+	a.cancelThreadTurn(t)
 	if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 		// Terminate any pooled persistent ACP worker for this session off the UI thread.
 		go closer.CloseThread(t.ID)
@@ -4036,7 +3875,7 @@ func (a *App) forgetWorktree(id string) {
 			continue
 		}
 		a.closeBackgroundThread(th)
-		th.cancelTurn()
+		a.cancelThreadTurn(th)
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			go closer.CloseThread(th.ID)
 		}
@@ -4095,7 +3934,7 @@ func (a *App) removeRepo(repoID string) {
 			continue
 		}
 		a.closeBackgroundThread(th)
-		th.cancelTurn()
+		a.cancelThreadTurn(th)
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			go closer.CloseThread(th.ID)
 		}
@@ -4113,14 +3952,14 @@ func (a *App) removeRepo(repoID string) {
 	}
 	a.Repos = removeRepoByID(a.Repos, repoID)
 	a.cleanupRepoState(repoID)
-	if a.Engine != nil {
-		if !isDemo {
-			for _, tid := range removedIDs {
-				a.deleteEngineThreadRecord(tid)
-			}
-			_ = a.Engine.RemoveRepo(context.Background(), repoID)
+	if !isDemo {
+		eng := a.ensureEngine()
+		for _, tid := range removedIDs {
+			a.deleteEngineThreadRecord(tid)
 		}
-		a.syncEngineReposAndPrefs(a.Engine)
+		if eng != nil {
+			a.muteEngineEcho(func() { _ = eng.RemoveRepo(context.Background(), repoID) })
+		}
 	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"cove/internal/core"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,6 +225,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 				a.Repos[idx].ExternalSource = string(src)
 				a.Repos[idx].ExternalID = extID
 				repoIdxByExt[extKey] = idx
+				a.persistEngineRepo(a.Repos[idx])
 			}
 			return a.Repos[idx].ID, true
 		}
@@ -267,6 +269,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 			}
 		}
 		a.Repos = append(a.Repos, r)
+		a.persistEngineRepo(r)
 		idx := len(a.Repos) - 1
 		if extID != "" {
 			repoIdxByExt[extKey] = idx
@@ -359,6 +362,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 				continue
 			}
 			changed := false
+			transcriptChanged := false
 			if existing.ExternalSource == "" {
 				existing.ExternalSource = string(ext.Source)
 				existing.ExternalID = ext.ExternalID
@@ -402,9 +406,34 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 					existing.ExternalUpdatedAt = extUpdated
 					bumpSig(existing.turnRev)
 					changed = true
+					transcriptChanged = true
 				}
 			}
 			if changed {
+				if !existing.IsDemo {
+					a.prepareEngineThreadForTurn(existing)
+					patch := core.ThreadPatch{}
+					if existing.ExternalSource != "" {
+						v := existing.ExternalSource
+						patch.ExternalSource = &v
+					}
+					if existing.ExternalID != "" {
+						v := existing.ExternalID
+						patch.ExternalID = &v
+					}
+					if existing.ExternalUpdatedAt != "" {
+						v := existing.ExternalUpdatedAt
+						patch.ExternalUpdatedAt = &v
+					}
+					if existing.ExternalMsgCount != 0 {
+						v := existing.ExternalMsgCount
+						patch.ExternalMsgCount = &v
+					}
+					a.persistEngineThreadPatch(existing, patch)
+					if transcriptChanged {
+						a.persistEngineThreadTranscript(existing)
+					}
+				}
 				summary.ThreadsUpdated++
 			}
 			continue
@@ -457,6 +486,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 			ExternalMsgCount:  len(msgs),
 		}
 		a.Threads = append(a.Threads, th)
+		a.registerEngineThread(th)
 		threadByExt[extKey] = th
 		if th.SessionID != "" {
 			threadBySession[th.SessionID+"\x00"+wtPath] = th

@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"cove/internal/core"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -162,6 +163,9 @@ func (a *App) importSessions() {
 			}
 			if len(added) > 0 {
 				a.Threads = append(added, a.Threads...)
+				for _, th := range added {
+					a.registerEngineThread(th)
+				}
 				a.savePreferences()
 			}
 			a.toast(a.tf("history.result", map[string]any{"count": len(added), "skipped": len(chosen) - len(added)}))
@@ -207,6 +211,7 @@ func (a *App) checkHistoryDir(th *Thread, proceed func()) {
 			}
 			if dir != *original {
 				th.ImportedDir = new(dir)
+				a.persistEngineThreadPatch(th, core.ThreadPatch{ImportedDir: &dir})
 				a.savePreferences()
 			}
 			proceed()

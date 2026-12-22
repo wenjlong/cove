@@ -270,6 +270,9 @@ func TestSavePreferencesPersistsAllMessageFieldsThroughEngine(t *testing.T) {
 	th.Messages[0].CI[0].Result = "passed"
 	th.Messages[0].Tools.Items[0].Detail = "world"
 	th.Messages[0].CreatedPR.URL = "https://example.com/pr/43"
+	if !app.persistEngineThreadTranscript(th) {
+		t.Fatal("transcript mutation was rejected by Engine")
+	}
 	app.savePreferences()
 	loaded, err = config.Load(prefsPath)
 	if err != nil || len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 {

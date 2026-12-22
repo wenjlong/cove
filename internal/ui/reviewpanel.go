@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/core"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -71,6 +72,7 @@ func (a *App) saveReviewNote() {
 		return
 	}
 	t.ReviewNotes = append(t.ReviewNotes, config.SavedReviewNote{ID: a.nextID("review"), Anchor: a.review.anchor, Text: text})
+	a.persistEngineThreadPatch(t, core.ThreadPatch{ReviewNotes: &t.ReviewNotes})
 	a.review.open.Set(false)
 	a.review.expanded = true
 	a.updateReviewNotes()
@@ -224,10 +226,12 @@ func (a *App) renderReviewNotes(pal components.Palette, t *Thread, f *DiffFile) 
 						}
 						components.IconButton(pal, resolve, icon, false).Key("review-resolve-" + note.ID).OnClick(func() {
 							t.ReviewNotes[index].Resolved = !note.Resolved
+							a.persistEngineThreadPatch(t, core.ThreadPatch{ReviewNotes: &t.ReviewNotes})
 							a.updateReviewNotes()
 						})
 						components.IconButton(pal, a.t("review.remove"), icons.closeX, false).Key("review-remove-" + note.ID).OnClick(func() {
 							t.ReviewNotes = slices.Delete(t.ReviewNotes, index, index+1)
+							a.persistEngineThreadPatch(t, core.ThreadPatch{ReviewNotes: &t.ReviewNotes})
 							a.updateReviewNotes()
 						})
 					})

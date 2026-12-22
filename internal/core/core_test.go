@@ -1806,7 +1806,11 @@ func TestDeleteThreadRemovesSiblingViaSymlinkedWorktreePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	engine.SyncHostPrefs(filepath.Join(linkBase, "worktrees"), false, nil, nil, "en")
+	root := filepath.Join(linkBase, "worktrees")
+	runSetup := false
+	if _, err := engine.UpdateHostSettings(t.Context(), HostSettingsUpdate{WorktreeRoot: &root, RunSetupScript: &runSetup}); err != nil {
+		t.Fatal(err)
+	}
 
 	repo, err := engine.RegisterRepo(t.Context(), repoDir)
 	if err != nil {

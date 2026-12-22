@@ -537,7 +537,9 @@ func TestEngineUpdateQueueSendGuards(t *testing.T) {
 	})
 	eng.removingWorktrees = map[string]bool{wtPath: true}
 	eng.mu.Unlock()
-	eng.SyncThreadQueue("th-q", []Message{{ID: "q-1", Role: "user", Text: "next"}})
+	if err := eng.ReplaceThreadQueue("th-q", []Message{{ID: "q-1", Role: "user", Text: "next"}}); err != nil {
+		t.Fatalf("ReplaceThreadQueue: %v", err)
+	}
 
 	if _, err := eng.UpdateQueue(t.Context(), "th-q", "q-1", "send"); err != ErrWorktreeBusy {
 		t.Fatalf("expected ErrWorktreeBusy, got %v", err)

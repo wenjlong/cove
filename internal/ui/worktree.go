@@ -43,6 +43,10 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 		gone := resolved == ""
 		if !gone && resolved != path {
 			th.WorktreePath = resolved
+			if !th.IsDemo {
+				v := resolved
+				a.persistEngineThreadPatch(th, core.ThreadPatch{WorktreePath: &v})
+			}
 			changed = true
 		}
 		recovered := th.worktreeMissing && !gone

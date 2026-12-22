@@ -151,7 +151,7 @@ func TestSessionImportPreservesLongHistory(t *testing.T) {
 	for i := range 85 {
 		th.Messages = append(th.Messages, &Message{ID: fmt.Sprint(i), Text: "Sample"})
 	}
-	if len(buildSavedMessages(th)) != 85 {
+	if savedMessageCountForTest(t, th) != 85 {
 		t.Fatal("truncated imported conversation")
 	}
 }

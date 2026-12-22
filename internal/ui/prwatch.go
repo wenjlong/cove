@@ -97,6 +97,7 @@ func (a *App) watchCI(th *Thread, msg *Message, created *PRBadge, pushed, oid st
 			}
 			if msg != nil && slices.Contains(th.Messages, msg) {
 				rememberCI(th, msg, watch)
+				a.persistEngineMessageSidecars(th, msg)
 			}
 			a.savePreferences()
 			if badge != nil {
@@ -137,6 +138,7 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		if current != nil && !a.prMatchesWorkspace(th, raw, *current) {
 			continue
 		}
+		threadChanged := false
 		for _, msg := range th.Messages {
 			for i := range msg.CI {
 				w := &msg.CI[i]
@@ -157,8 +159,13 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 						bumpSig(th.turnRev)
 					}
 					changed = true
+					threadChanged = true
 				}
 			}
+			if threadChanged {
+				a.persistEngineMessageSidecars(th, msg)
+			}
+			threadChanged = false
 		}
 	}
 	if changed {

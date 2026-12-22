@@ -446,18 +446,56 @@ func remoteQueuedMessage(msg QueuedMessage) core.Message {
 	return convertDesktopMessage(&Message{ID: msg.ID, IsUser: true, Text: formatPromptDisplay(msg.Text, msg.QuotedRefs), Attachments: msg.Attachments})
 }
 
+// syncQueuedMessageForEngine converts a desktop queue item losslessly so
+// Engine persistence keeps quoted files, attachments, and permission mode.
+func syncQueuedMessageForEngine(msg QueuedMessage) core.Message {
+	cm := remoteQueuedMessage(msg)
+	cm.Text = strings.TrimSpace(msg.Text)
+	cm.QuotedFiles = slices.Clone(msg.QuotedRefs)
+	cm.PermissionMode = msg.PermissionMode
+	cm.StagedAttachments = savedAttachmentsFromUI(msg.Attachments)
+	return cm
+}
+
 func convertDesktopMessage(m *Message) core.Message {
 	role := "assistant"
 	if m.IsUser {
 		role = "user"
 	}
 	cm := core.Message{
-		ID:          m.ID,
-		Role:        role,
-		Text:        m.Text,
-		IsStreaming: m.ThinkingLive,
-		HandoffFrom: string(m.HandoffFrom),
-		HandoffTo:   string(m.HandoffTo),
+		ID:             m.ID,
+		Role:           role,
+		Text:           m.Text,
+		IsStreaming:    m.ThinkingLive,
+		AutoHandoff:    m.autoHandoff,
+		Outcome:        string(m.outcome),
+		WorkDuration:   m.WorkDuration,
+		HandoffFrom:    string(m.HandoffFrom),
+		HandoffTo:      string(m.HandoffTo),
+		SavedQuestions: append([]byte(nil), m.savedQuestions()...),
+	}
+	if m.backgroundRun != nil {
+		run := *m.backgroundRun
+		cm.BackgroundRun = &run
+	}
+	for _, card := range m.Approvals {
+		if card == nil {
+			continue
+		}
+		var decision string
+		switch card.State {
+		case ApprovalApproved:
+			decision = "approved"
+		case ApprovalDenied:
+			decision = "denied"
+		case ApprovalCancelled:
+			decision = "cancelled"
+		default:
+			continue
+		}
+		cm.Approvals = append(cm.Approvals, config.SavedApproval{
+			ToolID: card.ToolID, Headline: card.Headline, Decision: decision,
+		})
 	}
 	if m.InlineDiff != nil {
 		for _, f := range m.InlineDiff.Files {
@@ -533,11 +571,14 @@ func convertDesktopMessage(m *Message) core.Message {
 func convertDesktopTool(item *ToolCallItem) core.ToolCall {
 	return core.ToolCall{
 		ID: item.ID, Kind: item.Kind,
+		Target: item.Target, Summary: item.Summary, Approval: item.Approval,
 		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
 		HookName:     hookName(item),
 		Command:      item.command,
 		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
-		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
+		Output: item.Detail, Images: slices.Clone(item.Images), ExitCode: item.ExitCode,
+		TextOffset: item.textOffset, Action: item.Action,
+		ParentID: item.ParentID,
 	}
 }
 
@@ -661,7 +702,32 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 	dst.ThinkingLive = src.IsStreaming
 	dst.HandoffFrom = Provider(src.HandoffFrom)
 	dst.HandoffTo = Provider(src.HandoffTo)
+	dst.autoHandoff = src.AutoHandoff
+	dst.outcome = agent.TurnOutcome(src.Outcome)
+	dst.WorkDuration = src.WorkDuration
 	dst.timelineRecorded = src.TimelineRecorded()
+	if src.BackgroundRun != nil {
+		run := *src.BackgroundRun
+		dst.backgroundRun = &run
+	}
+	if len(src.Approvals) > 0 && len(dst.Approvals) == 0 {
+		for _, saved := range src.Approvals {
+			var state ApprovalState
+			switch saved.Decision {
+			case "approved":
+				state = ApprovalApproved
+			case "denied":
+				state = ApprovalDenied
+			case "cancelled":
+				state = ApprovalCancelled
+			default:
+				continue
+			}
+			dst.Approvals = append(dst.Approvals, &ApprovalCard{
+				ToolID: saved.ToolID, Headline: saved.Headline, State: state,
+			})
+		}
+	}
 
 	if len(src.ReasoningSteps) > 0 || src.ReasoningDuration != "" {
 		open := dst.Reasoning != nil && dst.Reasoning.Open
@@ -709,8 +775,12 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 				it = &ToolCallItem{ID: tl.ID}
 			}
 			it.ID = tl.ID
+			it.ParentID = tl.ParentID
 			it.Kind = tl.Kind
 			it.Action = tl.Action
+			it.Target = tl.Target
+			it.Summary = tl.Summary
+			it.Approval = tl.Approval
 			it.Label = tl.Label
 			it.HookName = tl.HookName
 			it.command = tl.Command
@@ -718,6 +788,13 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 			it.Running = tl.IsRunning
 			it.Failed = tl.Failed
 			it.Detail = tl.Output
+			if tl.Images != nil {
+				it.Images = slices.Clone(tl.Images)
+			}
+			if tl.ExitCode != nil {
+				code := *tl.ExitCode
+				it.ExitCode = &code
+			}
 			it.textOffset = tl.TextOffset
 			items[i] = it
 		}

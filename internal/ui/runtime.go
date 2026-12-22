@@ -494,6 +494,12 @@ func (a *App) postOnUI(fn func()) {
 		a.Win.Update(fn)
 		return
 	}
+	// Nested posts from an Engine observer triggered inside a headless callback
+	// run inline on the same goroutine instead of deadlocking on testMu.
+	if a.deferSignalSync.Load() {
+		fn()
+		return
+	}
 	a.testMu.Lock()
 	defer a.testMu.Unlock()
 	if a.uiCtx != nil {
@@ -1716,7 +1722,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			if !th.IsDemo && a.Engine != nil && !a.Engine.HasActiveRun(th.ID) {
 				qm := make([]core.Message, 0, len(th.Queue))
 				for _, q := range th.Queue {
-					qm = append(qm, remoteQueuedMessage(q))
+					qm = append(qm, syncQueuedMessageForEngine(q))
 				}
 				a.Engine.SyncThreadQueue(th.ID, qm)
 			}

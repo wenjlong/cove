@@ -152,9 +152,7 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 				}
 				if (result == git.CheckPassed || result == git.CheckFailed) && w.Result != string(result) {
 					w.Result = string(result)
-					if !a.threadIsVisible(th.ID) {
-						th.Unread = true
-					}
+					a.markThreadUnreadAuto(th, false, false)
 					if a.canSyncSignals() {
 						bumpSig(th.turnRev)
 					}

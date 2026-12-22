@@ -46,11 +46,8 @@ func (a *App) syncEngineForThreadTurn(t *Thread) *core.Engine {
 	if eng == nil {
 		return nil
 	}
-	eng.SetRunner(a.Runner)
-	eng.SetAttachmentCacheDir(a.attachmentDir)
-	eng.SetPrefsPath(a.PrefsPath)
-	wtRoot, runSetup, enabled, defaults, locale := a.hostPrefsForEngine()
-	eng.SyncHostPrefs(wtRoot, runSetup, enabled, defaults, locale)
+	a.configureEnginePersistence(eng)
+	eng.SyncPresentation(a.workspacePresentation())
 	eng.SyncRepos(a.realReposForEngine())
 	_, existedErr := eng.ThreadByID(t.ID)
 	meta := a.realThreadMetaForEngine()
@@ -64,16 +61,18 @@ func (a *App) syncEngineForThreadTurn(t *Thread) *core.Engine {
 	}
 	eng.SyncThreadMeta(meta)
 	if existedErr != nil {
-		if len(t.Queue) > 0 {
-			qm := make([]core.Message, 0, len(t.Queue))
-			for _, q := range t.Queue {
-				qm = append(qm, remoteQueuedMessage(q))
-			}
-			eng.SyncThreadQueue(t.ID, qm)
+		qm := make([]core.Message, 0, len(t.Queue))
+		for _, q := range t.Queue {
+			qm = append(qm, syncQueuedMessageForEngine(q))
 		}
+		eng.SyncThreadQueue(t.ID, qm)
 		if len(t.Messages) > 0 {
 			eng.SyncThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
 		}
+	} else if !active {
+		// Desktop-side metadata edits (review notes, titles, model fields,
+		// queue edits) ride the Engine's single-writer persistence path.
+		eng.SyncThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
 	}
 	return eng
 }
@@ -421,23 +420,28 @@ func (a *App) engineThreadActive(t *Thread) bool {
 	return false
 }
 
-// markEngineUnread updates the UI projection only; canonical Engine unread is
-// owned by turn/approval/question transitions and single-writer persistence.
-func (a *App) uiMarkUnreadIfHidden(th *Thread) {
-	if th == nil || th.IsDemo {
-		return
+// updateEngineThreadUnread sends explicit desktop unread changes through the
+// Engine, which owns canonical unread state and single-writer persistence.
+func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
+	if a == nil || th == nil || th.IsDemo || a.Engine == nil {
+		return false
 	}
-	if a.threadIsVisible(th.ID) {
-		if th.Unread && !th.manualUnread {
-			th.Unread = false
-			bumpSig(th.turnRev)
-		}
-		return
+	if _, err := a.Engine.ThreadByID(th.ID); err != nil {
+		return false
 	}
-	if !th.Unread {
-		th.Unread = true
-		bumpSig(th.turnRev)
+	if len(th.Messages) > 0 {
+		a.Engine.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 	}
+	updated, err := a.Engine.UpdateThread(context.Background(), th.ID, core.UpdateThreadInput{Unread: &unread})
+	if err != nil {
+		return false
+	}
+	if cur := a.threadByID(th.ID); cur != nil {
+		projectCoreThread(cur, updated)
+		cur.manualUnread = manual
+		bumpSig(cur.turnRev)
+	}
+	return true
 }
 
 // engineTurnActiveAt reports whether a desktop thread has a live or waiting turn.

@@ -35,11 +35,11 @@ func TestQuestionStatusAndHistory(t *testing.T) {
 	if !threadMatchesSidebarFilter(th, 1, "") {
 		t.Error("waiting filter missed a blocking request")
 	}
-	before := threadMessagesFingerprint(th)
+	before := string(buildSavedMessages(th)[0].Questions)
 	if !a.resolveLiveQuestion(th, m.LiveQuestions[0], []agent.QuestionAnswer{{Selected: []int{0}}, {Other: "mock-credential"}}, false) {
 		t.Fatal("reply rejected")
 	}
-	if th.Status != StatusWaiting || before == threadMessagesFingerprint(th) {
+	if th.Status != StatusWaiting || before == string(buildSavedMessages(th)[0].Questions) {
 		t.Error("another question is still pending or history did not change")
 	}
 	second.pending = false

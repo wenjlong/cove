@@ -84,10 +84,10 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			pr.ReviewDecision = ""
 			pr.Checks[0].State = tc.state
 			read(pr)
-			before := threadMessagesFingerprint(pusher)
+			beforeResult := buildSavedMessages(pusher)[0].CI[0].Result
 			a.refreshPR(mockPRURL)
 			frameUntil(t, tester, "checks complete", func() bool { return msg.CI[0].Result == string(tc.state) })
-			if threadMessagesFingerprint(pusher) == before || creator.Messages[0].CI[0].Result != "" || len(pusher.Messages) != 1 || msg.Text != "Widget update" {
+			if buildSavedMessages(pusher)[0].CI[0].Result == beforeResult || creator.Messages[0].CI[0].Result != "" || len(pusher.Messages) != 1 || msg.Text != "Widget update" {
 				t.Fatal("wrong attribution, persistence or changed conversation")
 			}
 			a.selectThread(pusher.ID)

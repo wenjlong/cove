@@ -78,7 +78,7 @@ func (r *wbContractRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 			return true
 		}
 		return false
-	}), nil
+	}).WithUserInputResolver(func(string, string) bool { return true }), nil
 }
 
 func (r *wbContractRunner) release() {
@@ -99,6 +99,7 @@ type wbContractEnv struct {
 	runner    *wbContractRunner
 	repoDir   string
 	nonGitDir string
+	prefsPath string
 	tester    *ui.Tester
 	closeFn   func()
 }
@@ -240,6 +241,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		runner:    runner,
 		repoDir:   initContractGitRepo(t),
 		nonGitDir: t.TempDir(),
+		prefsPath: prefsPath,
 		closeFn: func() {
 			runner.release()
 			_ = eng.Close()
@@ -252,7 +254,8 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	app, tt := newHeadlessApp(false, "en")
 	app.DisableLiveTerminal()
 	app.LocaleOverride = "fr"
-	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app.PrefsPath = prefsPath
 	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
 	app.HookPort = "0"
 	app.background.sessionCacheGeneration = "contract-base-"
@@ -273,6 +276,7 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 		runner:    runner,
 		repoDir:   initContractGitRepo(t),
 		nonGitDir: t.TempDir(),
+		prefsPath: prefsPath,
 		tester:    tt,
 		closeFn: func() {
 			runner.release()
@@ -1115,4 +1119,354 @@ func TestWorkspaceBackendContract(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("SingleWriterPersistenceAndPresentation", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				if env.prefsPath == "" {
+					t.Fatal("contract env missing prefsPath")
+				}
+				off := false
+				pres := config.Presentation{
+					Onboarded:                   true,
+					Locale:                      "fr",
+					HistoryChecked:              map[string]bool{"claude": true},
+					EnabledAgents:               []string{"claude", "codex"},
+					QuotaAgents:                 []string{"claude"},
+					LastProvider:                "codex",
+					DefaultModels:               map[string]string{"codex": "gpt-5-codex"},
+					DefaultEfforts:              map[string]string{"codex": "high"},
+					DefaultModes:                map[string]string{"codex": "auto_edit"},
+					LastBaseBranches:            map[string]string{"repo-1": "develop"},
+					ChatLayout:                  &config.SavedPane{Tabs: []config.SavedTab{{ThreadID: "th-layout"}}, Focused: true},
+					Sidebar:                     config.SavedSidebar{Hidden: true, PinnedCollapsed: true, ProjectsCollapsed: true, ChatsCollapsed: true, CollapsedRepos: map[string]bool{"repo-1": true}, WorktreeNames: map[string]string{"wt-1": "Label"}, CollapsedWorktrees: map[string]bool{"wt-1": true}},
+					WorkspaceName:               "Single Writer",
+					ExternalEditor:              2,
+					ThemeMode:                   2,
+					CompactDensity:              true,
+					DiffLayout:                  1,
+					FontSize:                    16,
+					UIFont:                      "Georgia",
+					MonoFont:                    "JetBrains Mono",
+					WorktreeRoot:                filepath.Join(t.TempDir(), "wt-root"),
+					BaseBranch:                  "main",
+					RunSetupScript:              false,
+					TmuxPersist:                 true,
+					NotifyApproval:              false,
+					NotifyComplete:              false,
+					HookPort:                    "55000",
+					HideHookOutput:              true,
+					DisableAutoUpdate:           true,
+					SkippedVersion:              "v9.9.9",
+					BackgroundRuns:              &off,
+					PreventSleep:                true,
+					MobileSyncEnabled:           &off,
+					MobileSyncNetwork:           "lan",
+					CustomSyncURL:               "https://example.invalid",
+					RelayEnabled:                true,
+					RelayURL:                    "https://relay.invalid",
+					RelayHostID:                 "relay-host",
+					ExternalSyncOnStartup:       true,
+					ExternalSyncSkipOrcaFolders: true,
+					ExternalSyncIncludeArchived: true,
+					ExternalSyncOrcaPath:        "/tmp/orca",
+					ExternalSyncT3CodePath:      "/tmp/t3",
+					BotsResidentEnabled:         &off,
+					BotsMobilePushNeedsYou:      &off,
+					BotsDefaultPermission:       "Bypass",
+					BotsAutoScanOrca:            true,
+				}
+				if err := env.engine.UpdatePresentation(pres); err != nil {
+					t.Fatalf("UpdatePresentation: %v", err)
+				}
+				loaded, err := config.Load(env.prefsPath)
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				wantPrefs := config.DefaultPreferences()
+				pres.ApplyTo(&wantPrefs)
+				gotPres := config.PresentationFromPreferences(loaded)
+				wantPres := config.PresentationFromPreferences(wantPrefs)
+				if !reflect.DeepEqual(gotPres, wantPres) {
+					t.Fatalf("presentation fields skipped:\n got: %+v\nwant: %+v", gotPres, wantPres)
+				}
+
+				env.runner.mu.Lock()
+				env.runner.onStart = func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+					emit(agent.Event{Kind: agent.EventText, Text: "persisted turn"})
+					emit(agent.Event{Kind: agent.EventDone})
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(t.Context(), core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(t.Context(), th.ID, core.SendMessageInput{Text: "hello single writer"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.finished")
+				saved, err := config.LoadThreadMessages(env.prefsPath, th.ID)
+				if err != nil || len(saved) != 2 || saved[0].Text != "hello single writer" || saved[1].Text != "persisted turn" {
+					t.Fatalf("thread transcript not written by single writer: %+v, %v", saved, err)
+				}
+				loaded, err = config.Load(env.prefsPath)
+				if err != nil || loaded.WorkspaceName != "Single Writer" || loaded.ThemeMode != 2 || loaded.UIFont != "Georgia" {
+					t.Fatalf("thread write clobbered presentation fields: %+v, %v", loaded, err)
+				}
+			})
+		}
+	})
+
+	t.Run("UnreadWaitingAndNotifierTransitions", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				rec := &contractNotifier{}
+				env.engine.SetNotifier(rec)
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "claude", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+
+				releaseApproval := make(chan struct{})
+				env.runner.mu.Lock()
+				env.runner.onStart = func(runCtx context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+					emit(agent.Event{Kind: agent.EventText, Text: "partial"})
+					emit(agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-contract-notify", ApprovalHeadline: "Run check", ToolLabel: "Bash", ToolCommand: "echo ok"})
+					select {
+					case <-releaseApproval:
+						emit(agent.Event{Kind: agent.EventDone})
+					case <-runCtx.Done():
+					}
+				}
+				env.runner.mu.Unlock()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "Run task"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				env.waitForEvent(t, events, "approval.requested")
+				snap, err := env.backend.ThreadByID(th.ID)
+				if err != nil || snap.Status != "waiting" || !snap.Unread {
+					t.Fatalf("approval transition: status=%q unread=%v err=%v", snap.Status, snap.Unread, err)
+				}
+				if loaded, err := config.Load(env.prefsPath); err != nil {
+					t.Fatalf("Load: %v", err)
+				} else if len(loaded.Threads) != 1 || !loaded.Threads[0].Unread {
+					t.Fatalf("persisted unread missing: %+v", loaded.Threads)
+				}
+				if _, ok := rec.approval("ap-contract-notify"); !ok {
+					t.Fatalf("approval notifier trigger missing: %+v", rec.approvalsSnapshot())
+				}
+				if _, err := env.backend.ResolveApproval("ap-contract-notify", "approved"); err != nil {
+					t.Fatalf("ResolveApproval: %v", err)
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "running" {
+					t.Fatalf("resolved approval status = %q", snap.Status)
+				}
+				close(releaseApproval)
+				env.waitForEvent(t, events, "thread.finished")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "ready" || !snap.Unread {
+					t.Fatalf("finished transition: status=%q unread=%v", snap.Status, snap.Unread)
+				}
+				if !rec.hasNotification(core.ThreadNotificationCompleted) {
+					t.Fatalf("completed notification missing: %+v", rec.notificationsSnapshot())
+				}
+				readFalse := false
+				if _, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{Unread: &readFalse}); err != nil {
+					t.Fatalf("UpdateThread unread=false: %v", err)
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Unread {
+					t.Fatal("UpdateThread did not clear unread")
+				}
+
+				releaseQuestion := make(chan struct{})
+				env.runner.mu.Lock()
+				env.runner.onStart = func(runCtx context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+					emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "q-contract", Questions: []agent.QuestionItem{{
+						Prompt: "Pick color?", Required: true,
+						Options: []agent.QuestionOption{{Number: 1, Label: "Amber"}},
+					}}})
+					select {
+					case <-releaseQuestion:
+						emit(agent.Event{Kind: agent.EventDone})
+					case <-runCtx.Done():
+					}
+				}
+				env.runner.mu.Unlock()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "Ask"}); err != nil {
+					t.Fatalf("SendMessage question: %v", err)
+				}
+				env.waitForEvent(t, events, "question.updated")
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "waiting" || !snap.Unread || len(snap.Messages) == 0 || len(snap.Messages[len(snap.Messages)-1].Questions) != 1 {
+					t.Fatalf("question transition: %+v", snap)
+				}
+				if !rec.hasNotification(core.ThreadNotificationQuestion) {
+					t.Fatalf("question notification missing: %+v", rec.notificationsSnapshot())
+				}
+				qid := snap.Messages[len(snap.Messages)-1].Questions[0].ID
+				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}); err != nil {
+					t.Fatalf("AnswerQuestion: %v", err)
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "running" {
+					t.Fatalf("answered question status = %q", snap.Status)
+				}
+				close(releaseQuestion)
+				env.waitForEvent(t, events, "thread.finished")
+
+				env.runner.mu.Lock()
+				env.runner.onStart = func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+					emit(agent.Event{Kind: agent.EventError, Err: "synthetic failure"})
+					emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+				}
+				env.runner.mu.Unlock()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "Fail"}); err != nil {
+					t.Fatalf("SendMessage fail: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.finished")
+				note, ok := rec.notification(core.ThreadNotificationFailed)
+				if !ok || note.ErrorText != "synthetic failure" {
+					t.Fatalf("failed notification = %+v, ok=%v", note, ok)
+				}
+				snap, _ = env.backend.ThreadByID(th.ID)
+				if snap.Status != "ready" || !snap.Unread {
+					t.Fatalf("failed transition: status=%q unread=%v", snap.Status, snap.Unread)
+				}
+			})
+		}
+	})
+
+	t.Run("ClosePersistsInFlightAndQueuedTurns", func(t *testing.T) {
+		for _, env := range newWBContractEnvs(t) {
+			t.Run(env.name, func(t *testing.T) {
+				defer env.closeFn()
+				ctx := t.Context()
+				started := make(chan struct{}, 1)
+				canceled := make(chan struct{}, 1)
+				env.runner.mu.Lock()
+				env.runner.onStart = func(runCtx context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+					emit(agent.Event{Kind: agent.EventText, Text: "partial before close"})
+					started <- struct{}{}
+					<-runCtx.Done()
+					canceled <- struct{}{}
+				}
+				env.runner.mu.Unlock()
+				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{Provider: "codex", WorkspaceMode: "quick"})
+				if err != nil {
+					t.Fatalf("CreateThread: %v", err)
+				}
+				_, _, events, unsub := env.backend.Bus().Subscribe(env.backend.Bus().Seq())
+				defer unsub()
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "first prompt"}); err != nil {
+					t.Fatalf("SendMessage: %v", err)
+				}
+				select {
+				case <-started:
+				case <-time.After(3 * time.Second):
+					t.Fatal("runner never started")
+				}
+				if _, err := env.backend.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "queued follow-up"}); err != nil {
+					t.Fatalf("SendMessage queued: %v", err)
+				}
+				env.waitForEvent(t, events, "thread.queue")
+				if err := env.engine.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				select {
+				case <-canceled:
+				case <-time.After(3 * time.Second):
+					t.Fatal("in-flight run was not stopped on close")
+				}
+				loaded, err := config.Load(env.prefsPath)
+				if err != nil || len(loaded.Threads) != 1 {
+					t.Fatalf("Load: %+v, %v", loaded, err)
+				}
+				if len(loaded.Threads[0].Queue) != 1 || loaded.Threads[0].Queue[0].Text != "queued follow-up" {
+					t.Fatalf("queued turn lost on close: %+v", loaded.Threads[0].Queue)
+				}
+				msgs, err := config.LoadThreadMessages(env.prefsPath, th.ID)
+				if err != nil || len(msgs) < 2 {
+					t.Fatalf("LoadThreadMessages: %+v, %v", msgs, err)
+				}
+				if msgs[0].Text != "first prompt" || msgs[1].Text != "partial before close" ||
+					msgs[1].BackgroundRun != nil || msgs[1].Outcome != string(agent.TurnCancelled) {
+					t.Fatalf("in-flight transcript lost on close: %+v", msgs)
+				}
+				snap := env.engine.Snapshot()
+				for _, thread := range snap.Threads {
+					if thread.ID == th.ID && thread.Status != "ready" {
+						t.Fatalf("closed engine left thread status %q", thread.Status)
+					}
+				}
+			})
+		}
+	})
+}
+
+type contractNotifier struct {
+	mu            sync.Mutex
+	approvals     []core.Approval
+	notifications []core.ThreadNotification
+}
+
+func (n *contractNotifier) OnApprovalRequested(ap core.Approval, _, _ int) {
+	n.mu.Lock()
+	n.approvals = append(n.approvals, ap)
+	n.mu.Unlock()
+}
+
+func (n *contractNotifier) OnThreadStatusChanged(core.Thread, int, int) {}
+
+func (n *contractNotifier) OnThreadNotification(ev core.ThreadNotification) {
+	n.mu.Lock()
+	n.notifications = append(n.notifications, ev)
+	n.mu.Unlock()
+}
+
+func (n *contractNotifier) approval(id string) (core.Approval, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, ap := range n.approvals {
+		if ap.ID == id || ap.HookApprovalID == id {
+			return ap, true
+		}
+	}
+	return core.Approval{}, false
+}
+
+func (n *contractNotifier) approvalsSnapshot() []core.Approval {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]core.Approval(nil), n.approvals...)
+}
+
+func (n *contractNotifier) notificationsSnapshot() []core.ThreadNotification {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]core.ThreadNotification(nil), n.notifications...)
+}
+
+func (n *contractNotifier) hasNotification(kind core.ThreadNotificationKind) bool {
+	_, ok := n.notification(kind)
+	return ok
+}
+
+func (n *contractNotifier) notification(kind core.ThreadNotificationKind) (core.ThreadNotification, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, ev := range n.notifications {
+		if ev.Kind == kind {
+			return ev, true
+		}
+	}
+	return core.ThreadNotification{}, false
 }

@@ -47,26 +47,6 @@ func (a *App) realReposForEngine() []core.Repo {
 	return out
 }
 
-func (a *App) hostPrefsForEngine() (worktreeRoot string, runSetupScript bool, enabled []string, defaults map[string]string, locale string) {
-	worktreeRoot = a.WorktreeRoot
-	runSetupScript = a.RunSetupScript
-	enabled = make([]string, 0, len(a.EnabledAgents))
-	for prov, on := range a.EnabledAgents {
-		if on {
-			enabled = append(enabled, string(prov))
-		}
-	}
-	slices.Sort(enabled)
-	if len(a.DefaultModels) > 0 {
-		defaults = make(map[string]string, len(a.DefaultModels))
-		for prov, m := range a.DefaultModels {
-			defaults[string(prov)] = m
-		}
-	}
-	locale = a.LocaleOverride
-	return
-}
-
 func (a *App) realThreadMetaForEngine() []core.Thread {
 	repoNames := make(map[string]string, len(a.Repos))
 	for _, r := range a.Repos {
@@ -100,6 +80,10 @@ func (a *App) realThreadMetaForEngine() []core.Thread {
 				}
 			}
 		}
+		tuiStartedAt := ""
+		if !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
+			tuiStartedAt = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
+		}
 		out = append(out, core.Thread{
 			ID:                th.ID,
 			RepoID:            th.RepoID,
@@ -117,6 +101,7 @@ func (a *App) realThreadMetaForEngine() []core.Thread {
 			ServiceTier:       th.ServiceTier,
 			PermissionMode:    th.Mode,
 			SessionID:         th.SessionID,
+			TUIStartedAt:      tuiStartedAt,
 			ForkPending:       th.ForkPending,
 			ContextWindowID:   th.ContextWindowID,
 			Goal:              (*config.SavedGoal)(th.goal),
@@ -132,39 +117,38 @@ func (a *App) realThreadMetaForEngine() []core.Thread {
 			PRURL:             prURL,
 			ReviewNotes:       slices.Clone(th.ReviewNotes),
 			Tasks:             slices.Clone(th.tasks),
+			ExternalSource:    th.ExternalSource,
+			ExternalID:        th.ExternalID,
+			ExternalUpdatedAt: th.ExternalUpdatedAt,
+			ExternalMsgCount:  th.ExternalMsgCount,
 		})
 	}
 	return out
 }
 
-// syncEngineReposAndPrefs mirrors non-demo repos, thread metadata, and host-level
-// preferences onto App.Engine without triggering a competing preferences.json write.
+// syncEngineReposAndPrefs mirrors non-demo repos, thread metadata, and UI
+// presentation state onto App.Engine without triggering a disk write.
 func (a *App) syncEngineReposAndPrefs(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
-	eng.SetRunner(a.Runner)
-	eng.SetAttachmentCacheDir(a.attachmentDir)
-	eng.SetPrefsPath(a.PrefsPath)
+	a.configureEnginePersistence(eng)
+	eng.SyncPresentation(a.workspacePresentation())
 	eng.SyncRepos(a.realReposForEngine())
 	eng.SyncThreadMeta(a.realThreadMetaForEngine())
 	for _, th := range a.Threads {
 		if th == nil || th.IsDemo || eng.HasActiveRun(th.ID) {
 			continue
 		}
-		if len(th.Queue) > 0 {
-			qm := make([]core.Message, 0, len(th.Queue))
-			for _, q := range th.Queue {
-				qm = append(qm, remoteQueuedMessage(q))
-			}
-			eng.SyncThreadQueue(th.ID, qm)
+		qm := make([]core.Message, 0, len(th.Queue))
+		for _, q := range th.Queue {
+			qm = append(qm, syncQueuedMessageForEngine(q))
 		}
+		eng.SyncThreadQueue(th.ID, qm)
 		if len(th.Messages) > 0 {
 			eng.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 		}
 	}
-	wtRoot, runSetup, enabled, defaults, locale := a.hostPrefsForEngine()
-	eng.SyncHostPrefs(wtRoot, runSetup, enabled, defaults, locale)
 }
 
 func (a *App) applyHostSettingsFromEngine(hs core.HostSettings) {
@@ -206,6 +190,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	bus := a.ensureRemoteBus()
 	eng, err := core.NewEngine(core.Options{
 		Bus:                    bus,
+		PrefsPath:              a.PrefsPath,
 		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
 		DisableDefaultRunner:   a.Runner == nil,
@@ -214,6 +199,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		HostName:               a.WorkspaceName,
 		Version:                a.currentAppVersion(),
 		Runner:                 a.Runner,
+		Notifier:               desktopNotifier{app: a},
 		HostInfoFunc:           a.buildRemoteHostInfo,
 		BotApprovalResolver:    a.resolveBotApprovalForRemote,
 		AgentUpdateCache:       a.cachedAgentUpdate,
@@ -239,18 +225,9 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	}
 	a.Engine = eng
 	a.engineMu.Unlock()
+	a.configureEnginePersistence(eng)
 	a.syncEngineReposAndPrefs(eng)
 	return eng
-}
-
-func (a *App) closeEngine() {
-	a.engineMu.Lock()
-	eng := a.Engine
-	a.Engine = nil
-	a.engineMu.Unlock()
-	if eng != nil {
-		_ = eng.Close()
-	}
 }
 
 func (a *App) buildRemoteHostInfo() core.HostInfo {
@@ -404,13 +381,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 					projectCoreApprovalRequested(th, ap)
 					th.touchActivity()
 					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
-					if a.NotifyApproval {
-						approvalID := ap.HookApprovalID
-						if approvalID == "" {
-							approvalID = ap.ID
-						}
-						a.notifyThreadApproval(th, approvalID, ap.Command, "", nil)
-					}
 				}
 				a.markChat()
 				a.markSidebar()
@@ -455,7 +425,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 		a.postOnUI(func() {
 			if tid != "" {
 				a.syncThreadFromEngine(tid)
-				a.notifyPendingEngineQuestions(tid)
 			}
 			a.markChat()
 			a.markSidebar()
@@ -467,9 +436,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 		a.postOnUI(func() {
 			if tid != "" {
 				a.syncThreadFromEngine(tid)
-				if ev.Kind == "thread.finished" {
-					a.notifyPendingEngineQuestions(tid)
-				}
 			}
 			a.markChat()
 			a.markSidebar()
@@ -689,27 +655,6 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	}
 }
 
-func (a *App) notifyPendingEngineQuestions(threadID string) {
-	th := a.threadByID(threadID)
-	if th == nil || th.IsDemo || len(th.Messages) == 0 {
-		return
-	}
-	msg := th.Messages[len(th.Messages)-1]
-	for _, card := range msg.questionCards() {
-		if card == nil || card.engineQuestionID == "" || card.notified || card.Submitted || card.Skipped {
-			continue
-		}
-		if !card.ReplyAsMessage && !(msg.ThinkingLive && th.Status == StatusWaiting || strings.HasSuffix(card.engineQuestionID, "-text")) {
-			continue
-		}
-		if card.ReplyAsMessage || card.blocking(msg) || strings.HasSuffix(card.engineQuestionID, "-text") {
-			card.notified = true
-			a.notifyThreadQuestion(th, msg, card)
-			break
-		}
-	}
-}
-
 // markLegacyEngineQuestionsResolved handles UI-built question cards that were
 // mirrored into Engine before the first Engine projection assigned IDs.
 func (a *App) markLegacyEngineQuestionsResolved(th *Thread) {
@@ -840,47 +785,9 @@ func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnO
 				"model": th.ModelLabel, "title": th.displayTitle(),
 			}))
 		}
-		switch outcome {
-		case agent.TurnCancelled:
-		case agent.TurnFailed:
-			if a.NotifyComplete {
-				a.notifyThreadFailed(th, latestAssistantMessage(th), msgLastError(msg))
-			}
-		case agent.TurnInterrupted:
-			if a.NotifyComplete {
-				a.notifyThreadInterrupted(th, latestAssistantMessage(th), "")
-			}
-		default:
-			questionPending := false
-			for _, card := range msgQuestionCards(msg) {
-				if card != nil && card.engineQuestionID != "" && !card.Submitted && !card.Skipped &&
-					(strings.HasSuffix(card.engineQuestionID, "-text") || card.ReplyAsMessage) {
-					questionPending = true
-					break
-				}
-			}
-			if a.NotifyComplete && !questionPending {
-				a.notifyThreadCompleted(th, latestAssistantMessage(th))
-			}
-		}
-		a.notifyPendingEngineQuestions(threadID)
 		a.markChat()
 		a.markSidebar()
 	})
-}
-
-func msgLastError(msg *Message) string {
-	if msg == nil {
-		return ""
-	}
-	return msg.lastError
-}
-
-func msgQuestionCards(msg *Message) []*QuestionCardState {
-	if msg == nil {
-		return nil
-	}
-	return msg.questionCards()
 }
 
 func (a *App) onEnginePlan(threadID, messageID string, steps []core.PlanStep) {

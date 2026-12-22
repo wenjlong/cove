@@ -3922,7 +3922,8 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	}
 	approved := decision != agent.ApprovalDeny
 	if ap.HookApprovalID != "" && (t.RunHandle == nil || !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision)) {
-		if a.HookServer == nil || !a.HookServer.ResolveApproval(ap.HookApprovalID, approved) {
+		hs := a.hookServer()
+		if hs == nil || !hs.ResolveApproval(ap.HookApprovalID, approved) {
 			return false
 		}
 	}
@@ -3942,7 +3943,6 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 	}
 
 	t.refreshRequestStatus()
-	a.publishRemoteEvent("approval.resolved", map[string]string{"thread_id": t.ID, "id": ap.ID})
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {

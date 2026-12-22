@@ -5,6 +5,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -731,8 +732,12 @@ func (a *App) commitRenameTab() {
 				tab.CustomTitle = a.RenameTab.Draft
 			}
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
-			th.CustomTitle = a.RenameTab.Draft
-			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+			draft := a.RenameTab.Draft
+			if updated, ok := a.updateEngineThreadFields(th, core.UpdateThreadInput{CustomTitle: &draft}); ok {
+				th.CustomTitle = updated.CustomTitle
+			} else {
+				th.CustomTitle = draft
+			}
 			a.savePreferences()
 		} else {
 			tab.CustomTitle = a.RenameTab.Draft
@@ -775,7 +780,6 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 	if !th.IsDemo {
 		a.savePreferences()
 	}
-	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 }
 
 // markThreadUnreadAuto flags a background thread as unread when it is not
@@ -795,9 +799,6 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 	bumpSig(th.turnRev)
 	if persist && !th.IsDemo {
 		a.savePreferences()
-	}
-	if publish {
-		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 	}
 }
 

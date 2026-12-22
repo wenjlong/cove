@@ -258,7 +258,7 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 				last.Questions = nil
 			}
 		}
-		startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments)
+		startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments, false)
 		active.stop()
 		if startErr != nil {
 			e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})

@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -165,6 +167,180 @@ func TestEngineHookFallbackQueueSteerAndHookApprovalID(t *testing.T) {
 	}
 	if resolved.ID != "ap-1" || resolved.Decision != "approved" {
 		t.Fatalf("resolved = %+v", resolved)
+	}
+}
+
+func TestEngineHookServerRoutesFallbackForBotsAndTUI(t *testing.T) {
+	fallbackCh := make(chan agent.HookEvent, 8)
+	var hs *agent.HookServer
+	eng, err := NewEngine(Options{
+		HookPort:              "0",
+		DisableStartupRefresh: true,
+		HookFallback: func(ev agent.HookEvent) bool {
+			if ev.Blocking && ev.ApprovalID != "" && hs != nil {
+				hs.ResolveApproval(ev.ApprovalID, false)
+			}
+			fallbackCh <- ev
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+	hs = eng.HookServer()
+	if hs == nil {
+		t.Fatal("expected Engine-owned HookServer")
+	}
+
+	post := func(url, payload string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("hook POST %s: %v", url, err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+	nextFallback := func(label string) agent.HookEvent {
+		t.Helper()
+		select {
+		case ev := <-fallbackCh:
+			return ev
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for HookFallback (%s)", label)
+			return agent.HookEvent{}
+		}
+	}
+
+	// Bot Turn hook routes through Engine fallback without registering a thread approval.
+	if got := post(hs.ThreadURL("bot::b1")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo bot"}`); !strings.Contains(got, "approve") && !strings.Contains(got, "deny") {
+		t.Fatalf("bot hook response = %q", got)
+	}
+	botEv := nextFallback("bot PreToolUse")
+	if botEv.ThreadID != "bot::b1" || botEv.EventName != "PreToolUse" {
+		t.Fatalf("bot fallback event = %+v", botEv)
+	}
+	if len(eng.Snapshot().Approvals) != 0 {
+		t.Fatalf("bot hook created a thread approval: %+v", eng.Snapshot().Approvals)
+	}
+
+	th, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "claude"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if got := post(hs.ThreadURL(th.ID), `{"event":"Notification","message":"desktop notice"}`); got == "" {
+		t.Fatal("empty Notification response")
+	}
+	notice := nextFallback("Notification")
+	if notice.ThreadID != th.ID || notice.Message != "desktop notice" {
+		t.Fatalf("Notification fallback event = %+v", notice)
+	}
+
+	// TUI session-token hooks for an existing thread stay out of Engine approvals and route to the desktop fallback.
+	if got := post(hs.ThreadURL(th.ID)+"?tui=tok-pre", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo tui"}`); got == "" {
+		t.Fatal("empty TUI PreToolUse response")
+	}
+	if len(eng.Snapshot().Approvals) != 0 {
+		t.Fatalf("TUI session-token hook created an approval: %+v", eng.Snapshot().Approvals)
+	}
+	tuiPre := nextFallback("TUI PreToolUse")
+	if tuiPre.ThreadID != th.ID || tuiPre.SessionToken != "tok-pre" {
+		t.Fatalf("TUI PreToolUse fallback event = %+v", tuiPre)
+	}
+
+	if got := post(hs.ThreadURL(th.ID)+"?tui=tok-stop", `{"event":"Stop","session_id":"sess-tui"}`); got == "" {
+		t.Fatal("empty TUI Stop response")
+	}
+	tuiStop := nextFallback("TUI Stop")
+	if tuiStop.ThreadID != th.ID || tuiStop.SessionToken != "tok-stop" || !strings.EqualFold(tuiStop.EventName, "Stop") {
+		t.Fatalf("TUI Stop fallback event = %+v", tuiStop)
+	}
+}
+
+func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
+	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.Prompt == "ask" {
+			emit(agent.Event{Kind: agent.EventText, Text: "Which color?\n- [1] Red\n- [2] Blue"})
+		}
+		emit(agent.Event{Kind: agent.EventDone})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+	eng, err := NewEngine(Options{
+		Runner:                runner,
+		DisableHookServer:     true,
+		DisableStartupRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+	th, err := eng.CreateThread(t.Context(), CreateThreadInput{Provider: "claude", WorkspaceMode: "quick"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
+	defer unsub()
+	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "ask"}); err != nil {
+		t.Fatalf("SendMessage ask: %v", err)
+	}
+	waitFinished := func() []Event {
+		t.Helper()
+		var collected []Event
+		deadline := time.NewTimer(3 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case ev := <-events:
+				collected = append(collected, ev)
+				if ev.Kind == "thread.finished" {
+					return collected
+				}
+			case <-deadline.C:
+				t.Fatal("timed out waiting for thread.finished")
+				return nil
+			}
+		}
+	}
+	waitFinished()
+	snap, err := eng.ThreadByID(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := snap.Messages[len(snap.Messages)-1]
+	if len(msg.Questions) != 1 {
+		t.Fatalf("text question missing: %+v", msg)
+	}
+	if err := eng.AnswerQuestion(t.Context(), th.ID, msg.Questions[0].ID, AnswerQuestionInput{
+		Answers: []agent.QuestionAnswer{{Selected: []int{0}}},
+	}); err != nil {
+		t.Fatalf("AnswerQuestion: %v", err)
+	}
+	collected := waitFinished()
+	resolvedCount := 0
+	resolvedIdx, finishedIdx := -1, -1
+	for i, ev := range collected {
+		if ev.Kind == "question.resolved" {
+			resolvedCount++
+			if resolvedIdx < 0 {
+				resolvedIdx = i
+			}
+		}
+		if ev.Kind == "thread.finished" && finishedIdx < 0 {
+			finishedIdx = i
+		}
+	}
+	if resolvedCount != 1 || resolvedIdx < 0 || resolvedIdx > finishedIdx {
+		t.Fatalf("question.resolved count=%d index=%d finished=%d events=%+v", resolvedCount, resolvedIdx, finishedIdx, collected)
 	}
 }
 

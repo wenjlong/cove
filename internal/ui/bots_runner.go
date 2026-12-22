@@ -280,8 +280,8 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
 	}
-	if a.HookServer != nil {
-		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
+	if hookURL := a.hookThreadURL(req.ThreadID); hookURL != "" {
+		req.HookURL = hookURL
 	}
 
 	runKey := a.botRunKey(botViewChat, b.ID+":"+chatID)
@@ -373,8 +373,8 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
 	}
-	if a.HookServer != nil {
-		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
+	if hookURL := a.hookThreadURL(req.ThreadID); hookURL != "" {
+		req.HookURL = hookURL
 	}
 
 	runKey := a.botRunKey(botViewWorker, workerID)
@@ -457,8 +457,8 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
 	}
-	if a.HookServer != nil {
-		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
+	if hookURL := a.hookThreadURL(req.ThreadID); hookURL != "" {
+		req.HookURL = hookURL
 	}
 	botID := b.ID
 	runKey := a.botRunKey(botViewGroup, groupID+":"+botID)
@@ -506,10 +506,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 				return ""
 			},
 			HookURL: func(threadID string) string {
-				if a.HookServer != nil {
-					return a.HookServer.ThreadURL(threadID)
-				}
-				return ""
+				return a.hookThreadURL(threadID)
 			},
 			GoalTUIOnly: func() string { return i18n.T(locale, "goal.tuiOnly") },
 		})(ctx, b, prompt, workDir)
@@ -668,8 +665,10 @@ func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
 	resolveHook := func(allow bool) {
 		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
 		// invoked; always resolve on early returns so the hook call never deadlocks.
-		if ev.Blocking && ev.ApprovalID != "" && a.HookServer != nil {
-			a.HookServer.ResolveApproval(ev.ApprovalID, allow)
+		if ev.Blocking && ev.ApprovalID != "" {
+			if hs := a.hookServer(); hs != nil {
+				hs.ResolveApproval(ev.ApprovalID, allow)
+			}
 		}
 	}
 	if !strings.EqualFold(ev.EventName, "pretooluse") {
@@ -752,8 +751,8 @@ func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
 		}
 		return a.bots.runs.ResolveApproval(hookApprovalID, allow)
 	}
-	if a.HookServer != nil {
-		return a.HookServer.ResolveApproval(hookApprovalID, allow)
+	if hs := a.hookServer(); hs != nil {
+		return hs.ResolveApproval(hookApprovalID, allow)
 	}
 	return false
 }

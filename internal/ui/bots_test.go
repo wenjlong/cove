@@ -2647,12 +2647,7 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 			a, tt := newHeadlessApp(tc.dark, "en")
 			defer a.Close()
 
-			hs, err := agent.StartHookServer("0", a.handleHookEvent)
-			if err != nil {
-				t.Fatalf("StartHookServer: %v", err)
-			}
-			defer hs.Close()
-			a.HookServer = hs
+			hs := ensureEngineOwnedHookServer(t, a)
 
 			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
 			if err != nil {
@@ -2719,6 +2714,9 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 			}
 			if seenReq.HookURL == "" {
 				t.Fatal("expected group turn RunRequest.HookURL to be populated")
+			}
+			if want := hs.ThreadURL(wantThreadID); seenReq.HookURL != want {
+				t.Fatalf("group turn HookURL = %q, want Engine hook URL %q", seenReq.HookURL, want)
 			}
 
 			// Wait for the Needs-You approval item to be created instead of silently denied.
@@ -3054,12 +3052,8 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 	t.Run("app-handleHookEvent-early-returns", func(t *testing.T) {
 		a := &App{}
 		a.DisableLiveTerminal()
-		hs, err := agent.StartHookServer("0", a.handleHookEvent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer hs.Close()
-		a.HookServer = hs
+		defer a.Close()
+		hs := ensureEngineOwnedHookServer(t, a)
 
 		if got := postHook(t, hs.ThreadURL("missing-thread")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
 			t.Fatalf("missing thread response = %q, want deny", got)
@@ -3077,12 +3071,8 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 		}
 		a := &App{BotsDir: blocker}
 		a.DisableLiveTerminal()
-		hs, err := agent.StartHookServer("0", a.handleHookEvent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer hs.Close()
-		a.HookServer = hs
+		defer a.Close()
+		hs := ensureEngineOwnedHookServer(t, a)
 
 		if got := postHook(t, hs.ThreadURL("bot::any::chat")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
 			t.Fatalf("nil manager response = %q, want deny", got)
@@ -3099,12 +3089,8 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.InitBotsManager(mgr)
-		hs, err := agent.StartHookServer("0", a.handleHookEvent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer hs.Close()
-		a.HookServer = hs
+		defer a.Close()
+		hs := ensureEngineOwnedHookServer(t, a)
 
 		askBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "AskBot", Provider: "codex", PermissionMode: "Ask for approval"})
 		if err != nil {

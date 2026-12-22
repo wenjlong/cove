@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -53,6 +54,32 @@ func TestAppEnsureEngineSharesBusAndPorts(t *testing.T) {
 		t.Fatal("expected App.Close to clear Engine")
 	}
 	var _ *core.Engine = eng
+}
+
+func TestEnableLiveRuntimeEnsuresEngineOwnsLoopbackHookServer(t *testing.T) {
+	mockCLIPath(t)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.HookPort = "0"
+	t.Cleanup(app.Close)
+
+	eng := app.ensureEngine()
+	if eng == nil {
+		t.Fatal("ensureEngine returned nil")
+	}
+	app.EnableLiveRuntime()
+	hs := eng.HookServer()
+	if hs == nil {
+		t.Fatal("EnableLiveRuntime must start the Engine-owned loopback hook server")
+	}
+	resp, err := http.Get(hs.BaseURL() + "/health")
+	if err != nil {
+		t.Fatalf("Engine hook server health failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Engine hook server health status = %d", resp.StatusCode)
+	}
 }
 
 func TestEngineDesktopHooksUpdateUISidecarsOnly(t *testing.T) {

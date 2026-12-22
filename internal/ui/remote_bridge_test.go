@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -361,6 +360,123 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	app.testMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected thread deleted from desktop App, still have %d", remaining)
+	}
+}
+
+func TestDesktopEngineSSEDeliversCoalescedEventsOnce(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.engineDeltaCoalesceWindow = time.Hour
+	runner := newDesktopEngineRunner()
+	app.Runner = runner
+	th := &Thread{
+		ID:        "th-sse-once",
+		Workspace: WorkspaceQuick,
+		Provider:  ProviderClaude,
+		Status:    StatusReady,
+	}
+	app.Threads = []*Thread{th}
+	app.ActiveThreadID = th.ID
+	eng := app.ensureEngine()
+	app.syncEngineReposAndPrefs(eng)
+
+	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Synthetic Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(app.RemoteHandler(auth))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE open failed: err=%v resp=%v", err, resp)
+	}
+	defer resp.Body.Close()
+
+	type sseEvent struct {
+		kind string
+		data string
+	}
+	eventsCh := make(chan sseEvent, 32)
+	go func() {
+		scanner := bufio.NewScanner(resp.Body)
+		var kind string
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				kind = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") {
+				eventsCh <- sseEvent{kind: kind, data: strings.TrimPrefix(line, "data: ")}
+			}
+		}
+	}()
+
+	app.dispatchPromptToThread(nil, th, "stream once", nil, nil)
+	var turn *desktopEngineTurn
+	frameUntil(t, tester, "SSE scripted turn", func() bool {
+		select {
+		case turn = <-runner.turns:
+			return true
+		default:
+			return false
+		}
+	})
+	for _, chunk := range []string{"Hel", "lo", " world", "!"} {
+		turn.emitEvent(agent.Event{Kind: agent.EventText, Text: chunk})
+	}
+	turn.finish()
+
+	var collected []sseEvent
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+collect:
+	for {
+		select {
+		case ev := <-eventsCh:
+			collected = append(collected, ev)
+			if ev.kind == "thread.finished" {
+				break collect
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for SSE lifecycle events")
+		}
+	}
+	counts := map[string]int{}
+	first := map[string]int{}
+	for i, ev := range collected {
+		counts[ev.kind]++
+		if _, ok := first[ev.kind]; !ok {
+			first[ev.kind] = i
+		}
+	}
+	if counts["message.delta"] != 1 || counts["thread.finished"] != 1 {
+		t.Fatalf("SSE event counts = %v, events=%+v", counts, collected)
+	}
+	if first["message.delta"] > first["thread.finished"] {
+		t.Fatalf("SSE delta arrived after thread.finished: %+v", collected)
+	}
+	for _, ev := range collected {
+		if ev.kind != "message.delta" {
+			continue
+		}
+		var envelope struct {
+			Payload map[string]any `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(ev.data), &envelope); err != nil {
+			t.Fatalf("decode delta data %q: %v", ev.data, err)
+		}
+		if envelope.Payload["thread_id"] != th.ID || envelope.Payload["delta"] != "Hello world!" {
+			t.Fatalf("SSE coalesced delta payload = %#v", envelope.Payload)
+		}
+		break
 	}
 }
 
@@ -1337,68 +1453,79 @@ func TestRemoteWorkspaceModesPublishesThreadUpdated(t *testing.T) {
 	defer a.Close()
 	th := a.activeThread()
 	dir := t.TempDir()
+	th.IsDemo = false
+	th.Workspace = WorkspaceQuick
 	th.Provider, th.WorktreePath, th.SessionID = ProviderOpenCode, dir, "mock-sess"
+	th.Messages = nil
+
+	runner := newWBContractRunner()
+	a.Runner = runner
+	eng := a.ensureEngine()
+	a.syncEngineReposAndPrefs(eng)
 
 	bus := a.ensureRemoteBus()
-	_, _, events, unsub := bus.Subscribe(0)
+	_, _, events, unsub := bus.Subscribe(bus.Seq())
 	defer unsub()
 
-	// 1. Live EventSessionConfig with workspace modes publishes thread.updated.
-	a.applyAgentEvent(th, &Message{}, agent.Event{
-		Kind:      agent.EventSessionConfig,
-		SessionID: th.SessionID,
-		SessionConfig: &agent.SessionConfig{
-			Modes: []agent.PermissionOption{{ID: "allow-all", Label: "Sample"}, {ID: "plan", Label: "Review"}},
-		},
-	}, nil, false)
-	select {
-	case ev := <-events:
-		payload, _ := ev.Payload.(map[string]string)
-		if ev.Kind != "thread.updated" || payload["thread_id"] != th.ID {
-			t.Fatalf("unexpected remote event from EventSessionConfig: %+v", ev)
-		}
-	default:
-		t.Fatal("expected thread.updated after EventSessionConfig updated workspace modes")
+	// 1. Live Engine EventSessionConfig with workspace modes publishes thread.updated.
+	runner.onStart = func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) {
+		emit(agent.Event{
+			Kind:      agent.EventSessionConfig,
+			SessionID: th.SessionID,
+			SessionConfig: &agent.SessionConfig{
+				Modes: []agent.PermissionOption{{ID: "allow-all", Label: "Sample"}, {ID: "plan", Label: "Review"}},
+			},
+		})
+		emit(agent.Event{Kind: agent.EventDone})
 	}
-
-	// 2. Background refreshWorkspaceModes also publishes thread.updated when modes arrive.
-	if runtime.GOOS == "windows" {
-		return
+	if _, err := eng.SendMessage(t.Context(), th.ID, core.SendMessageInput{Text: "configure"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
 	}
-	mockCLIPath(t, ProviderMiMoCode)
-	mimoDir := t.TempDir()
-	t.Setenv("MOCK_ACP_DIR", mimoDir)
-	script := `#!/bin/sh
-[ "$*" = acp ] && [ . -ef "$MOCK_ACP_DIR" ] || exit 64
-read -r init
-echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-read -r session
-echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id":"agent","category":"mode","currentValue":"custom","options":[{"value":"custom","name":"Custom Agent"}]}]}}'
-`
-	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), agent.BinaryName(agent.ProviderMiMoCode)), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	a.RefreshCLIStatus()
-	th.Provider, th.WorktreePath = ProviderMiMoCode, mimoDir
-	a.refreshWorkspaceModes(ProviderMiMoCode, mimoDir)
 	var got core.Event
-	var received bool
-	frameUntil(t, tester, "refreshWorkspaceModes remote notification", func() bool {
-		select {
-		case ev := <-events:
-			got = ev
-			received = true
-			return true
-		default:
-			return false
+	frameUntil(t, tester, "Engine EventSessionConfig thread.updated", func() bool {
+		for {
+			select {
+			case ev := <-events:
+				if ev.Kind == "thread.updated" {
+					got = ev
+					return true
+				}
+			default:
+				return false
+			}
 		}
 	})
-	payload, _ := got.Payload.(map[string]string)
-	if !received || got.Kind != "thread.updated" || payload["thread_id"] != th.ID {
-		t.Fatalf("unexpected remote event from refreshWorkspaceModes: %+v", got)
+	if engineEventThreadID(got.Payload) != th.ID {
+		t.Fatalf("unexpected remote event from EventSessionConfig: %+v", got)
 	}
-	remote := a.convertDesktopThread(th, nil, false)
-	if len(remote.Permissions) != 1 || remote.Permissions[0].ID != "mimocode:custom" {
-		t.Fatalf("remote permissions = %+v", remote.Permissions)
+
+	// 2. Desktop-originated workspace mode refresh updates Engine permissions and
+	// publishes thread.updated through the Engine mutation path.
+	a.applySessionConfig(th, &Message{}, &agent.SessionConfig{
+		Modes: []agent.PermissionOption{{ID: "custom", Label: "Custom Agent"}, {ID: "plan", Label: "Review"}},
+	})
+	var refreshed core.Event
+	frameUntil(t, tester, "UI workspace modes thread.updated", func() bool {
+		for {
+			select {
+			case ev := <-events:
+				if ev.Kind == "thread.updated" {
+					refreshed = ev
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	})
+	if engineEventThreadID(refreshed.Payload) != th.ID {
+		t.Fatalf("unexpected remote event from desktop workspace modes: %+v", refreshed)
+	}
+	canonical, err := eng.ThreadByID(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(canonical.Permissions) == 0 || canonical.Permissions[0].ID != "opencode:custom" {
+		t.Fatalf("Engine permissions = %+v", canonical.Permissions)
 	}
 }

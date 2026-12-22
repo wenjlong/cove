@@ -50,13 +50,7 @@ func (a *App) EnableLiveRuntime() {
 	if a.tailscaleDetect == nil {
 		a.tailscaleDetect = remote.DetectTailscaleSystem
 	}
-	if a.HookServer == nil {
-		if eng := a.ensureEngineWithHooks(true); eng != nil && eng.HookServer() != nil {
-			a.HookServer = eng.HookServer()
-		} else if hs, err := agent.StartHookServer(a.HookPort, a.handleHookEvent); err == nil {
-			a.HookServer = hs
-		}
-	} else if eng := a.ensureEngine(); eng != nil {
+	if eng := a.ensureEngineWithHooks(true); eng != nil {
 		a.syncEngineReposAndPrefs(eng)
 	}
 	if a.openTerminal != nil {
@@ -299,6 +293,17 @@ func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
 // advertised ACP modes arrive, so thread.permissions refreshes immediately
 // without waiting for another turn or manual reload.
 func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID string) {
+	if a == nil || a.Engine == nil {
+		return
+	}
+	var modes []agent.PermissionOption
+	if catalog := a.modeCatalog(prov, workDir); catalog != nil {
+		modes = catalog.modes
+	}
+	if len(modes) == 0 {
+		return
+	}
+	permissions := core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
 	sentExtra := extraThreadID == ""
 	for _, th := range a.Threads {
 		if th == nil || th.Provider != prov {
@@ -308,11 +313,11 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 			if th.ID == extraThreadID {
 				sentExtra = true
 			}
-			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+			a.Engine.UpdateThreadPermissions(th.ID, permissions)
 		}
 	}
 	if !sentExtra {
-		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": extraThreadID})
+		a.Engine.UpdateThreadPermissions(extraThreadID, permissions)
 	}
 }
 
@@ -469,10 +474,11 @@ func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 }
 
 func (a *App) hookPortLabel() string {
-	if a.HookServer == nil {
+	hs := a.hookServer()
+	if hs == nil {
 		return ""
 	}
-	raw := strings.TrimPrefix(a.HookServer.BaseURL(), "http://")
+	raw := strings.TrimPrefix(hs.BaseURL(), "http://")
 	if _, port, err := net.SplitHostPort(raw); err == nil {
 		return port
 	}
@@ -992,7 +998,6 @@ func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, pro
 }
 
 func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
-	a.publishRemoteEvent("thread.created", map[string]string{"thread_id": th.ID})
 	runSetup := a.RunSetupScript
 	go func() {
 		finalBranch, finalWt, logs, err := git.CreateWorktree(
@@ -1062,7 +1067,6 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 	msg.activityComplete = false
-	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 
 	var filePaths []string
 	for _, list := range files {
@@ -1101,8 +1105,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		req.Prompt = h.prompt(req.Prompt)
 		req.HandoffSnapshot = h.snapshot
 	}
-	if a.HookServer != nil {
-		req.HookURL = a.HookServer.ThreadURL(th.ID)
+	if hookURL := a.hookThreadURL(th.ID); hookURL != "" {
+		req.HookURL = hookURL
 	}
 
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
@@ -1318,18 +1322,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				(ev.Kind == agent.EventDone || ev.Kind == agent.EventQuestions || ev.Kind == agent.EventApproval || ev.Kind == agent.EventError) {
 				a.Engine.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 				a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
-			}
-			switch ev.Kind {
-			case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
-				a.publishRemoteDelta(th.ID)
-			case agent.EventDone:
-				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
-			case agent.EventQuestions:
-				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
-			case agent.EventApproval:
-				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
-			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError:
-				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
 		a.syncAgentEvent(th, msg, ev.Kind)
@@ -1598,7 +1590,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				if a.CommandPalette.Open {
 					a.markOverlays()
 				}
-				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
 
@@ -1680,7 +1671,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventBackgroundTasks:
 		th.updateTasks(msg, ev.Tasks)
-		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 	case agent.EventTurnCompleted:
 		msg.completeActivity()
 		a.invalidateLocalImageChecks()
@@ -2168,7 +2158,6 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			if a.onDiffRefreshDone != nil {
 				a.onDiffRefreshDone()
 			}
-			a.publishRemoteEvent("diff.updated", map[string]string{"thread_id": th.ID})
 		})
 	}()
 }
@@ -2437,8 +2426,10 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 		resolveDeny := func() {
 			// Blocking PreToolUse?wait=1 hooks wait until ResolveApproval is called;
 			// resolve denial on any early return so the HTTP request never deadlocks.
-			if ev.Blocking && ev.ApprovalID != "" && a.HookServer != nil {
-				a.HookServer.ResolveApproval(ev.ApprovalID, false)
+			if ev.Blocking && ev.ApprovalID != "" {
+				if hs := a.hookServer(); hs != nil {
+					hs.ResolveApproval(ev.ApprovalID, false)
+				}
 			}
 		}
 		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") || strings.HasPrefix(ev.ThreadID, "bot-grp::") {
@@ -2501,7 +2492,6 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
 			a.markThreadUnreadAuto(th, true, false)
-			a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID, "id": ev.ApprovalID})
 			a.syncThreadTurn(th)
 
 		case "stop":
@@ -2518,7 +2508,6 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if a.NotifyComplete {
 				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
-			a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
 			a.syncThreadTurn(th)
 
 		default:
@@ -2684,14 +2673,15 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	}
 
 	var sessionToken string
-	if req.Provider == agent.ProviderClaude && a.HookServer != nil {
-		sessionToken = rand.Text()
-		req.HookURL = a.HookServer.ThreadURL(th.ID) + "?tui=" + sessionToken
-	}
 	var env []string
-	if a.HookServer != nil {
+	if hs := a.hookServer(); hs != nil {
+		threadURL := hs.ThreadURL(th.ID)
+		if req.Provider == agent.ProviderClaude {
+			sessionToken = rand.Text()
+			req.HookURL = threadURL + "?tui=" + sessionToken
+		}
 		env = append(env,
-			"COVE_HOOK_URL="+a.HookServer.ThreadURL(th.ID),
+			"COVE_HOOK_URL="+threadURL,
 			"COVE_THREAD_ID="+th.ID,
 		)
 	}

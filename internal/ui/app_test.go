@@ -1104,10 +1104,9 @@ func TestTUIWaitsForQueuedTurns(t *testing.T) {
 	second := <-runner
 	second(agent.Event{Kind: agent.EventSession, SessionID: "mock-second"})
 	second(agent.Event{Kind: agent.EventDone})
-	tester.Frame()
-	if !strings.Contains(th.AgentTermCmd, "--resume mock-second") {
-		t.Fatalf("expected the final session after queued turns, got %q", th.AgentTermCmd)
-	}
+	frameUntil(t, tester, "final TUI resume after queued turns", func() bool {
+		return strings.Contains(th.AgentTermCmd, "--resume mock-second")
+	})
 }
 
 func TestTUIRequiresSessionForChatHistory(t *testing.T) {

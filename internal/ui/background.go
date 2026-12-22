@@ -51,6 +51,9 @@ func (a *App) EnableBackgroundRuns(client backgroundClient) {
 		client: client, ctx: ctx, disconnect: disconnect,
 		sessionCacheGeneration: rand.Text(),
 	}
+	if a.Engine != nil {
+		a.Engine.SetSessionCacheGeneration(a.background.sessionCacheGeneration)
+	}
 }
 
 func (a *App) setPreventSleep(on bool) {
@@ -65,6 +68,9 @@ func (a *App) setBackgroundRuns(on bool) {
 	// Each runtime can retain an idle ACP process with this session ID. A
 	// subsequent turn after a switch must load the latest provider history.
 	a.background.sessionCacheGeneration = rand.Text()
+	if a.Engine != nil {
+		a.Engine.SetSessionCacheGeneration(a.background.sessionCacheGeneration)
+	}
 	a.savePreferences()
 }
 

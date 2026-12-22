@@ -5,6 +5,7 @@
 package core
 
 import (
+	"strings"
 	"time"
 
 	"cove/internal/agent"
@@ -55,6 +56,7 @@ type ToolCall struct {
 	Kind         string `json:"kind"` // "read", "edit", "command", etc.
 	Label        string `json:"label"`
 	HookName     string `json:"hook_name,omitempty"`
+	Command      string `json:"command,omitempty"`
 	DurationText string `json:"duration_text"`
 	IsRunning    bool   `json:"is_running"`
 	Failed       bool   `json:"failed,omitempty"`
@@ -172,6 +174,7 @@ type Thread struct {
 	ContextUsed       int                        `json:"context_used,omitempty"`
 	ContextWindow     int                        `json:"context_window,omitempty"`
 	Goal              *config.SavedGoal          `json:"goal,omitempty"`
+	CacheGeneration   string                     `json:"-"`
 	ForkPending       bool                       `json:"fork_pending,omitempty"`
 	Tasks             []agent.BackgroundTask     `json:"tasks,omitempty"`
 	HandoffSource     string                     `json:"handoff_source,omitempty"`
@@ -307,6 +310,27 @@ type UpdateThreadInput struct {
 	ServiceTier    *string `json:"service_tier,omitempty"`
 }
 
+// Handoff carries host-generated hidden context for handoff or edited turns.
+// Engine applies it only to the outgoing RunRequest prompt/snapshot.
+type Handoff struct {
+	Context  string `json:"context,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
+	AutoNote bool   `json:"auto_note,omitempty"`
+	From     string `json:"from,omitempty"`
+	To       string `json:"to,omitempty"`
+}
+
+// Prompt decorates text with the handoff context exactly as previewed.
+func (h *Handoff) Prompt(text string) string {
+	if h == nil {
+		return text
+	}
+	if h.AutoNote {
+		return strings.TrimSpace(h.Context)
+	}
+	return h.Context + text
+}
+
 // SendMessageInput describes a follow-up prompt sent to an existing thread.
 type SendMessageInput struct {
 	Attachments     []AttachmentUpload `json:"attachments,omitempty"`
@@ -314,6 +338,7 @@ type SendMessageInput struct {
 	AttachedSummary string             `json:"attached_summary,omitempty"`
 	QuotedFiles     []string           `json:"quoted_files,omitempty"`
 	PermissionMode  string             `json:"permission_mode,omitempty"` // "ask", "auto_edit", "plan_only"
+	Handoff         *Handoff           `json:"handoff,omitempty"`
 }
 
 // PRResult reports a newly created GitHub pull request.

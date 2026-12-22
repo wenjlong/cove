@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -77,20 +78,10 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 }
 
 func slashCommandPrompt(t *Thread, prompt string) string {
-	name, args := agent.SplitSlashCommand(prompt)
-	if name != "review" || t.Provider == ProviderCodex {
+	if t == nil {
 		return prompt
 	}
-	for _, command := range t.AvailableCommands {
-		if command.Name == name {
-			return prompt
-		}
-	}
-	const review = "Review the changes on the current branch. Report actionable findings with file and line references where available. Do not edit files."
-	if args != "" {
-		return review + "\n\n" + args
-	}
-	return review
+	return core.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
 }
 
 func filterSlashCommands(all []slashCommandOption, input string) []slashCommandOption {

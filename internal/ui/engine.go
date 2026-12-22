@@ -9,6 +9,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/remote"
@@ -99,28 +100,37 @@ func (a *App) realThreadMetaForEngine() []core.Thread {
 			}
 		}
 		out = append(out, core.Thread{
-			ID:             th.ID,
-			RepoID:         th.RepoID,
-			RepoName:       repoName,
-			Title:          th.Title,
-			CustomTitle:    th.CustomTitle,
-			Branch:         th.Branch,
-			BaseBranch:     th.BaseBranch,
-			WorktreePath:   th.WorktreePath,
-			Workspace:      string(th.Workspace),
-			Provider:       string(th.Provider),
-			Model:          th.ModelLabel,
-			ModelID:        th.ModelID,
-			Effort:         th.Effort,
-			ServiceTier:    th.ServiceTier,
-			PermissionMode: th.Mode,
-			SessionID:      th.SessionID,
-			Unread:         th.Unread,
-			Pinned:         th.Pinned,
-			Status:         status,
-			PRNumber:       prNumber,
-			PRURL:          prURL,
-			ReviewNotes:    slices.Clone(th.ReviewNotes),
+			ID:                th.ID,
+			RepoID:            th.RepoID,
+			RepoName:          repoName,
+			Title:             th.Title,
+			CustomTitle:       th.CustomTitle,
+			Branch:            th.Branch,
+			BaseBranch:        th.BaseBranch,
+			WorktreePath:      th.WorktreePath,
+			Workspace:         string(th.Workspace),
+			Provider:          string(th.Provider),
+			Model:             th.ModelLabel,
+			ModelID:           th.ModelID,
+			Effort:            th.Effort,
+			ServiceTier:       th.ServiceTier,
+			PermissionMode:    th.Mode,
+			SessionID:         th.SessionID,
+			ForkPending:       th.ForkPending,
+			ContextWindowID:   th.ContextWindowID,
+			Goal:              (*config.SavedGoal)(th.goal),
+			AvailableCommands: slices.Clone(th.AvailableCommands),
+			CacheGeneration:   th.cacheGeneration,
+			ImportedDir:       th.ImportedDir,
+			HandoffSource:     th.HandoffSource,
+			HandoffGoal:       th.HandoffGoal,
+			Unread:            th.Unread,
+			Pinned:            th.Pinned,
+			Status:            status,
+			PRNumber:          prNumber,
+			PRURL:             prURL,
+			ReviewNotes:       slices.Clone(th.ReviewNotes),
+			Tasks:             slices.Clone(th.tasks),
 		})
 	}
 	return out
@@ -194,27 +204,34 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	}
 	bus := a.ensureRemoteBus()
 	eng, err := core.NewEngine(core.Options{
-		Bus:                   bus,
-		DisableHookServer:     !enableHookServer,
-		DisableStartupRefresh: true,
-		DisableDefaultRunner:  a.Runner == nil,
-		AttachmentCacheDir:    a.attachmentDir,
-		HookPort:              a.HookPort,
-		HostName:              a.WorkspaceName,
-		Version:               a.currentAppVersion(),
-		Runner:                a.Runner,
-		HostInfoFunc:          a.buildRemoteHostInfo,
-		BotApprovalResolver:   a.resolveBotApprovalForRemote,
-		AgentUpdateCache:      a.cachedAgentUpdate,
-		AgentVersionCache:     a.cachedAgentVersion,
-		Localizer:             a.t,
-		Observer:              a.onEngineEvent,
-		EventObserver:         a.onEngineAgentEvent,
-		BeforeTurn:            a.prepareEngineTurn,
-		HookFallback:          a.handleEngineHookFallback,
-		OnQueueSteer:          a.steerQueuedMessageForEngine,
-		DiffObserver:          a.onEngineDiffChanges,
-		DiffThrottle:          throttleDiffWorkerForEngine,
+		Bus:                    bus,
+		DisableHookServer:      !enableHookServer,
+		DisableStartupRefresh:  true,
+		DisableDefaultRunner:   a.Runner == nil,
+		AttachmentCacheDir:     a.attachmentDir,
+		HookPort:               a.HookPort,
+		HostName:               a.WorkspaceName,
+		Version:                a.currentAppVersion(),
+		Runner:                 a.Runner,
+		HostInfoFunc:           a.buildRemoteHostInfo,
+		BotApprovalResolver:    a.resolveBotApprovalForRemote,
+		AgentUpdateCache:       a.cachedAgentUpdate,
+		AgentVersionCache:      a.cachedAgentVersion,
+		Localizer:              a.t,
+		Observer:               a.onEngineEvent,
+		EventObserver:          a.onEngineAgentEvent,
+		BeforeTurn:             a.prepareEngineTurn,
+		HookFallback:           a.handleEngineHookFallback,
+		OnQueueSteer:           a.steerQueuedMessageForEngine,
+		DiffObserver:           a.onEngineDiffChanges,
+		DiffThrottle:           throttleDiffWorkerForEngine,
+		SessionCacheGeneration: a.background.sessionCacheGeneration,
+		OnTurnStart:            a.onEngineTurnStart,
+		OnTurnFinish:           a.onEngineTurnFinish,
+		OnPlan:                 a.onEnginePlan,
+		OnBackgroundTasks:      a.onEngineBackgroundTasks,
+		OnGoal:                 a.onEngineGoal,
+		OnToolFinished:         a.onEngineToolFinished,
 	})
 	if err != nil {
 		a.engineMu.Unlock()
@@ -479,26 +496,19 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		th.StartedAt = startedAt
 		th.lastActivity = startedAt
 		th.resumeOnQuota = false
-		th.pendingGoal = th.goalControlKey(prompt)
-		req.Prompt = slashCommandPrompt(th, req.Prompt)
-		req.SessionCacheGeneration = a.background.sessionCacheGeneration + th.cacheGeneration
-		if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
-			req.SessionGoal = th.goal
-		}
-		if len(th.Messages) > 0 {
-			if m := th.Messages[len(th.Messages)-1]; m != nil && m.handoff != nil {
-				req.Prompt = m.handoff.prompt(req.Prompt)
-				req.HandoffSnapshot = m.handoff.snapshot
+		logPrompt := prompt
+		for i := len(th.Messages) - 1; i >= 0; i-- {
+			if m := th.Messages[i]; m != nil && m.IsUser && strings.TrimSpace(m.Text) != "" {
+				logPrompt = m.Text
+				break
 			}
 		}
+		th.pendingGoal = th.goalControlKey(logPrompt)
 		wtPath = a.effectiveWorkDir(th)
-		if wtPath != "" {
-			req.WorktreePath = wtPath
-		}
 		baseBranch = th.BaseBranch
 		hasGitDiffs = a.threadHasGitDiffs(th)
 		isMultiRepo, multiSubRepos = a.threadMultiSubRepos(th)
-		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
+		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), logPrompt))
 	})
 	if terminalDone != nil {
 		select {
@@ -567,6 +577,194 @@ func (a *App) onEngineAgentEvent(threadID, _ string, ev agent.Event) {
 			}
 		})
 	}
+}
+
+func threadMessageByID(th *Thread, messageID string) *Message {
+	if th == nil || messageID == "" {
+		return nil
+	}
+	for _, msg := range th.Messages {
+		if msg != nil && msg.ID == messageID {
+			return msg
+		}
+	}
+	return nil
+}
+
+func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
+	if a == nil {
+		return
+	}
+	a.postOnUI(func() {
+		th := a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		// TUI tray sync: the tray was closed before the turn by BeforeTurn;
+		// keep stale command/error sidecars and running status aligned.
+		th.AgentTermCmd = ""
+		th.AgentTermErr = ""
+		if th.StartedAt.IsZero() {
+			th.StartedAt = time.Now()
+		}
+		th.touchActivity()
+		th.Status = StatusRunning
+		if th.pendingGoal == "" {
+			th.pendingGoal = th.goalControlKey(req.Prompt)
+		}
+		a.markChat()
+		a.markSidebar()
+	})
+}
+
+func (a *App) onEngineTurnFinish(threadID, _ string, outcome agent.TurnOutcome) {
+	if a == nil {
+		return
+	}
+	a.postOnUI(func() {
+		a.syncThreadFromEngine(threadID)
+		th := a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		th.finishGoalTurn()
+		switch outcome {
+		case agent.TurnCancelled:
+		case agent.TurnFailed:
+			if a.NotifyComplete {
+				a.notifyThreadFailed(th, latestAssistantMessage(th), "")
+			}
+		case agent.TurnInterrupted:
+			if a.NotifyComplete {
+				a.notifyThreadInterrupted(th, latestAssistantMessage(th), "")
+			}
+		default:
+			if a.NotifyComplete {
+				a.notifyThreadCompleted(th, latestAssistantMessage(th))
+			}
+		}
+		a.markChat()
+		a.markSidebar()
+	})
+}
+
+func (a *App) onEnginePlan(threadID, messageID string, steps []core.PlanStep) {
+	if a == nil {
+		return
+	}
+	plan := make([]PlanStep, len(steps))
+	for i, step := range steps {
+		plan[i] = PlanStep{Title: step.Title, Status: step.Status}
+	}
+	a.postOnUI(func() {
+		th := a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		msg := threadMessageByID(th, messageID)
+		if msg == nil {
+			a.syncThreadFromEngine(threadID)
+			th = a.threadByID(threadID)
+			if th == nil || th.IsDemo {
+				return
+			}
+			msg = threadMessageByID(th, messageID)
+		}
+		if msg != nil {
+			if len(plan) > 0 && !msg.planSeen {
+				msg.PlanOpen = true
+			}
+			if len(plan) > 0 {
+				msg.planSeen = true
+			}
+			msg.PlanSteps = slices.Clone(plan)
+		}
+		a.markChat()
+	})
+}
+
+func (a *App) onEngineBackgroundTasks(threadID string, tasks []agent.BackgroundTask) {
+	if a == nil {
+		return
+	}
+	next := slices.Clone(tasks)
+	a.postOnUI(func() {
+		th := a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		th.tasks = slices.Clone(next)
+		a.markChat()
+		a.markSidebar()
+	})
+}
+
+func (a *App) onEngineGoal(threadID, _ string, goal *agent.Goal, errText string) {
+	if a == nil {
+		return
+	}
+	var next *agent.Goal
+	if goal != nil {
+		g := *goal
+		next = &g
+	}
+	a.postOnUI(func() {
+		th := a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		prev := th.goal
+		a.syncThreadFromEngine(threadID)
+		th = a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		same := prev != nil && next != nil && prev.ID == next.ID && prev.Objective == next.Objective
+		th.goalAt = time.Now()
+		th.goalUnsupported = errText != ""
+		if !same {
+			th.pendingGoal = ""
+			th.resumeOnQuota = false
+		}
+		a.markChat()
+		a.markSidebar()
+	})
+}
+
+func (a *App) onEngineToolFinished(threadID, messageID string, tool core.ToolCall) {
+	if a == nil {
+		return
+	}
+	command, output, meta, failed := tool.Command, tool.Output, tool.DurationText, tool.Failed
+	a.postOnUI(func() {
+		th := a.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		msg := threadMessageByID(th, messageID)
+		if msg == nil {
+			a.syncThreadFromEngine(threadID)
+			th = a.threadByID(threadID)
+			if th == nil || th.IsDemo {
+				return
+			}
+			msg = threadMessageByID(th, messageID)
+		}
+		if msg == nil || failed || meta == "denied" || meta == "stopped" {
+			return
+		}
+		if pr := extractCreatedPR(command, output); pr != nil {
+			msg.CreatedPR = pr
+			if a.canSyncSignals() {
+				bumpSig(th.sessionRev)
+			}
+			a.watchCI(th, msg, pr, "", "")
+		} else if r := a.repoByID(th.RepoID); r != nil {
+			if branch, oid := pushedBranch(command, output, r.RemoteSlug); branch != "" {
+				a.watchCI(th, msg, nil, branch, oid)
+			}
+		}
+	})
 }
 
 func (a *App) handleEngineHookFallback(ev agent.HookEvent) bool {

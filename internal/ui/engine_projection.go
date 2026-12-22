@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
 )
@@ -77,6 +78,7 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 	dst.HandoffSource = src.HandoffSource
 	dst.HandoffGoal = src.HandoffGoal
 	dst.ImportedDir = src.ImportedDir
+	dst.cacheGeneration = src.CacheGeneration
 	dst.ExternalSource = src.ExternalSource
 	dst.ExternalID = src.ExternalID
 	dst.ExternalUpdatedAt = src.ExternalUpdatedAt
@@ -84,9 +86,13 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 	if src.Goal != nil {
 		g := agent.Goal(*src.Goal)
 		dst.goal = &g
+	} else {
+		dst.goal = nil
 	}
 	if src.Tasks != nil {
 		dst.tasks = slices.Clone(src.Tasks)
+	} else {
+		dst.tasks = nil
 	}
 	if !src.UpdatedAt.IsZero() {
 		dst.updatedAt = src.UpdatedAt
@@ -375,16 +381,25 @@ func (a *App) convertDesktopThread(th *Thread, repoNameByID map[string]string, i
 		Model:             model,
 		ModelID:           th.ModelID,
 		Effort:            th.Effort,
+		ServiceTier:       th.ServiceTier,
 		PermissionMode:    agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode),
 		AvailableCommands: slices.Clone(th.AvailableCommands),
 		ReviewNotes:       slices.Clone(th.ReviewNotes),
 		SessionID:         th.SessionID,
+		ForkPending:       th.ForkPending,
+		ContextWindowID:   th.ContextWindowID,
+		Goal:              (*config.SavedGoal)(th.goal),
+		CacheGeneration:   th.cacheGeneration,
+		ImportedDir:       th.ImportedDir,
+		HandoffSource:     th.HandoffSource,
+		HandoffGoal:       th.HandoffGoal,
 		Status:            status,
 		UpdatedAt:         updatedAt,
 		Added:             added,
 		Deleted:           deleted,
 		PRNumber:          prNumber,
 		PRURL:             prURL,
+		Tasks:             slices.Clone(th.tasks),
 	}
 
 	if catalog := a.modeCatalog(th.Provider, a.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
@@ -494,6 +509,7 @@ func convertDesktopTool(item *ToolCallItem) core.ToolCall {
 		ID: item.ID, Kind: item.Kind,
 		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
 		HookName:     hookName(item),
+		Command:      item.command,
 		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
 		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
 	}
@@ -671,6 +687,7 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 			it.Action = tl.Action
 			it.Label = tl.Label
 			it.HookName = tl.HookName
+			it.command = tl.Command
 			it.Meta = tl.DurationText
 			it.Running = tl.IsRunning
 			it.Failed = tl.Failed

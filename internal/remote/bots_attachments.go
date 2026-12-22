@@ -605,6 +605,39 @@ func (s *Server) handleSendBotGroupAttachments(w http.ResponseWriter, r *http.Re
 	s.dispatchBotGroupMessage(w, r, dev, bh, groupID, in, staged, cleanup)
 }
 
+func findBotMessage(messages []bots.BotMessage, msgID string) (bots.BotMessage, bool) {
+	for _, m := range messages {
+		if m.ID == msgID {
+			return m, true
+		}
+	}
+	return bots.BotMessage{}, false
+}
+
+// serveBotAttachmentFromMessage validates the requested attachment index and
+// resolves/serves it from one Bot message. Returns false when the index is
+// invalid or no safe file was resolved; callers emit the 404 response.
+func (s *Server) serveBotAttachmentFromMessage(
+	w http.ResponseWriter,
+	r *http.Request,
+	m bots.BotMessage,
+	baseDir string,
+	allowedRoots []string,
+	urlFor func(idx int) string,
+) bool {
+	idx, ok := parseAttachmentIndex(r.PathValue("idx"), len(botMessageAttachmentCandidates(m)))
+	if !ok {
+		return false
+	}
+	for _, att := range resolveBotAttachmentList(m, baseDir, allowedRoots, urlFor) {
+		if att.Index == idx {
+			s.serveBotAttachment(w, r, att.File, att.Meta)
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleGetBotChatAttachment(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
@@ -621,27 +654,15 @@ func (s *Server) handleGetBotChatAttachment(w http.ResponseWriter, r *http.Reque
 		if ch.ID != chatID {
 			continue
 		}
-		for _, m := range ch.Messages {
-			if m.ID != msgID {
-				continue
-			}
-			idx, ok := parseAttachmentIndex(r.PathValue("idx"), len(botMessageAttachmentCandidates(m)))
-			if !ok {
-				writeJSONError(w, http.StatusNotFound, "attachment not found")
-				return
-			}
+		if m, ok := findBotMessage(ch.Messages, msgID); ok {
 			baseDir, roots := botChatAllowedRoots(bh.mgr.Store(), b.Slug, ch.ID)
-			for _, att := range resolveBotAttachmentList(m, baseDir, roots, func(i int) string {
+			if s.serveBotAttachmentFromMessage(w, r, m, baseDir, roots, func(i int) string {
 				return botChatAttachmentURL(b.ID, ch.ID, m.ID, i)
 			}) {
-				if att.Index == idx {
-					s.serveBotAttachment(w, r, att.File, att.Meta)
-					return
-				}
+				return
 			}
-			writeJSONError(w, http.StatusNotFound, "attachment not found")
-			return
 		}
+		break
 	}
 	writeJSONError(w, http.StatusNotFound, "attachment not found")
 }
@@ -662,27 +683,15 @@ func (s *Server) handleGetBotWorkerAttachment(w http.ResponseWriter, r *http.Req
 		if wk.ID != workerID {
 			continue
 		}
-		for _, m := range wk.Messages {
-			if m.ID != msgID {
-				continue
-			}
-			idx, ok := parseAttachmentIndex(r.PathValue("idx"), len(botMessageAttachmentCandidates(m)))
-			if !ok {
-				writeJSONError(w, http.StatusNotFound, "attachment not found")
-				return
-			}
+		if m, ok := findBotMessage(wk.Messages, msgID); ok {
 			baseDir, roots := botWorkerAllowedRoots(bh.mgr.Store(), b.Slug, wk)
-			for _, att := range resolveBotAttachmentList(m, baseDir, roots, func(i int) string {
+			if s.serveBotAttachmentFromMessage(w, r, m, baseDir, roots, func(i int) string {
 				return botWorkerAttachmentURL(b.ID, wk.ID, m.ID, i)
 			}) {
-				if att.Index == idx {
-					s.serveBotAttachment(w, r, att.File, att.Meta)
-					return
-				}
+				return
 			}
-			writeJSONError(w, http.StatusNotFound, "attachment not found")
-			return
 		}
+		break
 	}
 	writeJSONError(w, http.StatusNotFound, "attachment not found")
 }
@@ -697,29 +706,65 @@ func (s *Server) handleGetBotGroupAttachment(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusNotFound, "group not found")
 		return
 	}
-	msgID := r.PathValue("msgID")
-	for _, m := range g.Messages {
-		if m.ID != msgID {
-			continue
-		}
-		idx, ok := parseAttachmentIndex(r.PathValue("idx"), len(botMessageAttachmentCandidates(m)))
-		if !ok {
-			writeJSONError(w, http.StatusNotFound, "attachment not found")
-			return
-		}
+	if m, ok := findBotMessage(g.Messages, r.PathValue("msgID")); ok {
 		baseDir, roots := botGroupAllowedRoots(bh.mgr, g.ID, m.BotID)
-		for _, att := range resolveBotAttachmentList(m, baseDir, roots, func(i int) string {
+		if s.serveBotAttachmentFromMessage(w, r, m, baseDir, roots, func(i int) string {
 			return botGroupAttachmentURL(g.ID, m.ID, i)
 		}) {
-			if att.Index == idx {
-				s.serveBotAttachment(w, r, att.File, att.Meta)
-				return
-			}
+			return
 		}
-		writeJSONError(w, http.StatusNotFound, "attachment not found")
-		return
 	}
 	writeJSONError(w, http.StatusNotFound, "attachment not found")
+}
+
+type stagedAttachmentGuard struct {
+	accepted bool
+	cleanup  func()
+}
+
+func newStagedAttachmentGuard(cleanup func()) *stagedAttachmentGuard {
+	return &stagedAttachmentGuard{cleanup: cleanup}
+}
+
+func (g *stagedAttachmentGuard) accept() { g.accepted = true }
+
+func (g *stagedAttachmentGuard) close() {
+	if !g.accepted && g.cleanup != nil {
+		g.cleanup()
+	}
+}
+
+// botRemoteOwnerLabel resolves the remote sender label, falling back when the
+// paired device has no display name.
+func botRemoteOwnerLabel(dev PairedDevice, fallback string) string {
+	if name := strings.TrimSpace(dev.Name); name != "" {
+		return "Owner · " + name
+	}
+	return fallback
+}
+
+// botRemoteUserMessage validates common remote Bot message input and builds
+// the persisted user message payload.
+func botRemoteUserMessage(w http.ResponseWriter, text string, staged []core.StagedAttachment, sender string) (bots.BotMessage, bool) {
+	if text == "" && len(staged) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "text is required")
+		return bots.BotMessage{}, false
+	}
+	return bots.BotMessage{
+		Kind:        "user",
+		Sender:      sender,
+		Text:        text,
+		Attachments: stagedPaths(staged),
+	}, true
+}
+
+// writeAcceptedBotResponse assembles optional attachment metadata onto an
+// accepted remote Bot message response.
+func writeAcceptedBotResponse(w http.ResponseWriter, resp map[string]any, attachments []WireBotAttachment) {
+	if len(attachments) > 0 {
+		resp["attachments"] = attachments
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }
 
 func (s *Server) dispatchBotChatMessage(
@@ -733,12 +778,8 @@ func (s *Server) dispatchBotChatMessage(
 	staged []core.StagedAttachment,
 	cleanup func(),
 ) {
-	accepted := false
-	defer func() {
-		if !accepted && cleanup != nil {
-			cleanup()
-		}
-	}()
+	guard := newStagedAttachmentGuard(cleanup)
+	defer guard.close()
 	if chatID == "" && len(b.Chats) > 0 {
 		chatID = b.Chats[0].ID
 	}
@@ -754,29 +795,20 @@ func (s *Server) dispatchBotChatMessage(
 		return
 	}
 	text := strings.TrimSpace(in.Text)
-	if text == "" && len(staged) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "text is required")
-		return
-	}
 	sender := strings.TrimSpace(in.Sender)
 	if sender == "" {
-		if strings.TrimSpace(dev.Name) != "" {
-			sender = "Owner · " + dev.Name
-		} else {
-			sender = "Owner · Remote"
-		}
+		sender = botRemoteOwnerLabel(dev, "Owner · Remote")
 	}
-	userMsg, err := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:        "user",
-		Sender:      sender,
-		Text:        text,
-		Attachments: stagedPaths(staged),
-	})
+	userInput, ok := botRemoteUserMessage(w, text, staged, sender)
+	if !ok {
+		return
+	}
+	userMsg, err := bh.mgr.AppendChatMessage(b.ID, chatID, userInput)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	accepted = true
+	guard.accept()
 	store := bh.mgr.Store()
 	wireUser := wireBotChatMessage(store, b, chatID, userMsg)
 	attachments := wireUser.AttachmentMeta
@@ -790,11 +822,7 @@ func (s *Server) dispatchBotChatMessage(
 				writeJSONError(w, http.StatusInternalServerError, wErr.Error())
 				return
 			}
-			resp := map[string]any{"worker": wk, "user_message": wireUser}
-			if len(attachments) > 0 {
-				resp["attachments"] = attachments
-			}
-			writeJSON(w, http.StatusAccepted, resp)
+			writeAcceptedBotResponse(w, map[string]any{"worker": wk, "user_message": wireUser}, attachments)
 			return
 		}
 	}
@@ -806,14 +834,10 @@ func (s *Server) dispatchBotChatMessage(
 			BotID: b.ID,
 			Text:  fmt.Sprintf("%s received your message on remote host.", b.Name),
 		})
-		resp := map[string]any{
+		writeAcceptedBotResponse(w, map[string]any{
 			"message":      wireBotChatMessage(store, b, chatID, rep),
 			"user_message": wireUser,
-		}
-		if len(attachments) > 0 {
-			resp["attachments"] = attachments
-		}
-		writeJSON(w, http.StatusAccepted, resp)
+		}, attachments)
 		return
 	}
 
@@ -870,14 +894,10 @@ func (s *Server) dispatchBotChatMessage(
 		},
 		nil,
 	)
-	resp := map[string]any{
+	writeAcceptedBotResponse(w, map[string]any{
 		"message":      wireBotChatMessage(store, b, chatID, assistantMsg),
 		"user_message": wireUser,
-	}
-	if len(attachments) > 0 {
-		resp["attachments"] = attachments
-	}
-	writeJSON(w, http.StatusAccepted, resp)
+	}, attachments)
 }
 
 func (s *Server) dispatchBotWorkerMessage(
@@ -892,37 +912,24 @@ func (s *Server) dispatchBotWorkerMessage(
 	staged []core.StagedAttachment,
 	cleanup func(),
 ) {
-	accepted := false
-	defer func() {
-		if !accepted && cleanup != nil {
-			cleanup()
-		}
-	}()
+	guard := newStagedAttachmentGuard(cleanup)
+	defer guard.close()
 	text := strings.TrimSpace(in.Text)
-	if text == "" && len(staged) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "text is required")
+	userInput, ok := botRemoteUserMessage(w, text, staged, "Owner · Step in")
+	if !ok {
 		return
 	}
-	userMsg, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:        "user",
-		Sender:      "Owner · Step in",
-		Text:        text,
-		Attachments: stagedPaths(staged),
-	})
+	userMsg, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, userInput)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	accepted = true
+	guard.accept()
 	store := bh.mgr.Store()
 	wireUser := wireBotWorkerMessage(store, b, wk, userMsg)
 	attachments := wireUser.AttachmentMeta
 	if bh.runner == nil {
-		resp := map[string]any{"ok": true, "user_message": wireUser}
-		if len(attachments) > 0 {
-			resp["attachments"] = attachments
-		}
-		writeJSON(w, http.StatusAccepted, resp)
+		writeAcceptedBotResponse(w, map[string]any{"ok": true, "user_message": wireUser}, attachments)
 		return
 	}
 	assistantMsg, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
@@ -969,14 +976,10 @@ func (s *Server) dispatchBotWorkerMessage(
 			bh.finalizeWorkerStatus(b.ID, workerID, wk.WorktreePath, failed)
 		},
 	)
-	resp := map[string]any{
+	writeAcceptedBotResponse(w, map[string]any{
 		"message":      wireBotWorkerMessage(store, b, wk, assistantMsg),
 		"user_message": wireUser,
-	}
-	if len(attachments) > 0 {
-		resp["attachments"] = attachments
-	}
-	writeJSON(w, http.StatusAccepted, resp)
+	}, attachments)
 }
 
 func (s *Server) dispatchBotGroupMessage(
@@ -989,55 +992,38 @@ func (s *Server) dispatchBotGroupMessage(
 	staged []core.StagedAttachment,
 	cleanup func(),
 ) {
-	accepted := false
-	defer func() {
-		if !accepted && cleanup != nil {
-			cleanup()
-		}
-	}()
+	guard := newStagedAttachmentGuard(cleanup)
+	defer guard.close()
 	if bh.mgr.GroupByID(groupID) == nil {
 		writeJSONError(w, http.StatusNotFound, "group not found")
 		return
 	}
 	text := strings.TrimSpace(in.Text)
-	if text == "" && len(staged) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "text is required")
-		return
-	}
 	sender := strings.TrimSpace(in.Sender)
 	if sender == "" {
-		if strings.TrimSpace(dev.Name) != "" {
-			sender = "Owner · " + dev.Name
-		} else {
-			sender = "Owner"
-		}
+		sender = botRemoteOwnerLabel(dev, "Owner")
+	}
+	userInput, ok := botRemoteUserMessage(w, text, staged, sender)
+	if !ok {
+		return
 	}
 	if bh.runner == nil {
-		userMsg, _, err := bh.mgr.RouteGroupMessageWithAttachments(groupID, sender, text, stagedPaths(staged))
+		userMsg, _, err := bh.mgr.RouteGroupMessageWithAttachments(groupID, userInput.Sender, userInput.Text, userInput.Attachments)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		accepted = true
+		guard.accept()
 		wireUser := wireBotGroupMessage(bh.mgr, groupID, userMsg)
-		resp := map[string]any{"ok": true, "user_message": wireUser}
-		if len(wireUser.AttachmentMeta) > 0 {
-			resp["attachments"] = wireUser.AttachmentMeta
-		}
-		writeJSON(w, http.StatusAccepted, resp)
+		writeAcceptedBotResponse(w, map[string]any{"ok": true, "user_message": wireUser}, wireUser.AttachmentMeta)
 		return
 	}
-	userMsg, err := bh.mgr.AppendGroupMessage(groupID, bots.BotMessage{
-		Kind:        "user",
-		Sender:      sender,
-		Text:        text,
-		Attachments: stagedPaths(staged),
-	})
+	userMsg, err := bh.mgr.AppendGroupMessage(groupID, userInput)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	accepted = true
+	guard.accept()
 	wireUser := wireBotGroupMessage(bh.mgr, groupID, userMsg)
 	responders := bh.mgr.ResolveGroupResponders(groupID, text)
 	prompt, images, files := core.AttachmentPrompt(text, staged)
@@ -1083,12 +1069,8 @@ func (s *Server) dispatchBotGroupMessage(
 			nil,
 		)
 	}
-	resp := map[string]any{
+	writeAcceptedBotResponse(w, map[string]any{
 		"responders":   len(responders),
 		"user_message": wireUser,
-	}
-	if len(wireUser.AttachmentMeta) > 0 {
-		resp["attachments"] = wireUser.AttachmentMeta
-	}
-	writeJSON(w, http.StatusAccepted, resp)
+	}, wireUser.AttachmentMeta)
 }

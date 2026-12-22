@@ -637,7 +637,13 @@ class LiveCoveServeClient(
 
     override suspend fun commitThreadChanges(threadID: String, message: String): GitCommitResult = withContext(Dispatchers.IO) {
         val payload = buildJsonObject { put("message", message) }
-        val body = send("POST", listOf("api", "v1", "threads", threadID, "git", "commit"), emptyMap(), payload)
+        val body = send(
+            "POST",
+            listOf("api", "v1", "threads", threadID, "git", "commit"),
+            emptyMap(),
+            payload,
+            softControlHeaders()
+        )
         val dto = json.decodeFromString(GitActionResultDTO.serializer(), body)
         GitCommitResult(ok = dto.ok, output = dto.output)
     }
@@ -647,7 +653,13 @@ class LiveCoveServeClient(
             put("title", title)
             put("body", body)
         }
-        val resp = send("POST", listOf("api", "v1", "threads", threadID, "git", "pr"), emptyMap(), payload)
+        val resp = send(
+            "POST",
+            listOf("api", "v1", "threads", threadID, "git", "pr"),
+            emptyMap(),
+            payload,
+            softControlHeaders()
+        )
         val dto = json.decodeFromString(GitPRResultDTO.serializer(), resp)
         GitPRResult(number = dto.number, url = dto.url)
     }

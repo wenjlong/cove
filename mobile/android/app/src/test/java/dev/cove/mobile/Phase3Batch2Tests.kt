@@ -376,6 +376,7 @@ class Phase3Batch2Tests {
             assertEquals("/api/v1/threads/t%201/git/commit", commitRequest.path)
             val commitBody = Json.parseToJsonElement(commitRequest.body.readUtf8()).jsonObject
             assertEquals("Fix batch 2", commitBody.stringField("message"))
+            assertEquals("soft", commitRequest.getHeader("X-Cove-Control-Mode"))
             assertEquals(GitCommitResult(true, "pushed to origin"), commitResult)
 
             server.enqueueJson(201, """{"number": "77", "url": "https://github.com/o/r/pull/77"}""")
@@ -386,6 +387,7 @@ class Phase3Batch2Tests {
             val createBody = Json.parseToJsonElement(createRequest.body.readUtf8()).jsonObject
             assertEquals("My PR", createBody.stringField("title"))
             assertEquals("PR body", createBody.stringField("body"))
+            assertEquals("soft", createRequest.getHeader("X-Cove-Control-Mode"))
             assertEquals("77", prResult.number)
             assertEquals("https://github.com/o/r/pull/77", prResult.url)
 
@@ -447,6 +449,26 @@ class Phase3Batch2Tests {
             assertEquals("fast", patchBody.stringField("service_tier"))
             assertEquals("fast", updated.serviceTier)
             assertEquals("fast", updated.effectiveServiceTier)
+
+            server.enqueueJson(
+                200,
+                """
+                {
+                  "id": "t1",
+                  "status": "ready",
+                  "service_tier": "",
+                  "current_tier": "fast",
+                  "service_tiers": [{"id": "fast", "name": "Fast"}]
+                }
+                """.trimIndent()
+            )
+            val cleared = client.updateThreadServiceTier("t1", "")
+            val clearRequest = server.takeRequest()
+            assertEquals("PATCH", clearRequest.method)
+            val clearBody = Json.parseToJsonElement(clearRequest.body.readUtf8()).jsonObject
+            assertEquals("", clearBody.stringField("service_tier"))
+            assertEquals("", cleared.serviceTier)
+            assertEquals("fast", cleared.effectiveServiceTier)
         } finally {
             server.shutdown()
         }
@@ -462,6 +484,12 @@ class Phase3Batch2Tests {
         assertEquals("fast", store.state.value.thread("t1")?.effectiveServiceTier)
         assertEquals(store.l10n.t("toast.serviceTierSwitched"), store.state.value.toast?.title)
         assertEquals("Fast", store.state.value.toast?.subtitle)
+
+        store.updateThreadServiceTier("t1", "")
+        assertEquals(listOf("t1" to "fast", "t1" to ""), backend.serviceTierCalls)
+        assertEquals("", store.state.value.thread("t1")?.serviceTier)
+        assertEquals(store.l10n.t("toast.serviceTierSwitched"), store.state.value.toast?.title)
+        assertEquals(store.l10n.t("tier.default"), store.state.value.toast?.subtitle)
 
         val failingBackend = object : CoveBackendClient by backend {
             override suspend fun updateThreadServiceTier(threadID: String, serviceTier: String): AgentThread {

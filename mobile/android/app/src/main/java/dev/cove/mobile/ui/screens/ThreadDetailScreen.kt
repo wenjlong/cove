@@ -1228,6 +1228,24 @@ private fun ComposerDock(
                                 onDismissRequest = { tierMenuOpen = false },
                                 containerColor = pal.surface
                             ) {
+                                val defaultSelected = activeTier.isEmpty()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            l10n.t("tier.default"),
+                                            color = pal.text,
+                                            fontWeight = if (defaultSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = if (defaultSelected) {
+                                        { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        tierMenuOpen = false
+                                        scope.launch { store.updateThreadServiceTier(thread.id, "") }
+                                    }
+                                )
+                                HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
                                 thread.serviceTiers.forEach { tier ->
                                     val sel = activeTier == tier.id
                                     DropdownMenuItem(

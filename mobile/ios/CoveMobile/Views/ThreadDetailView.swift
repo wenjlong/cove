@@ -116,6 +116,13 @@ public struct ThreadDetailView: View {
                     .presentationCornerRadius(24)
             }
         }
+        .onChange(of: store.supportsPRGitActions) { _, allowed in
+            if !allowed {
+                showPRSheet = false
+                showCreatePRSheet = false
+                pendingCreatePR = false
+            }
+        }
         .sheet(isPresented: $showFileBrowser) {
             ThreadFileBrowserSheet(store: store, threadID: threadID)
                 .presentationDetents([.large])
@@ -233,7 +240,7 @@ public struct ThreadDetailView: View {
                     .accessibilityLabel(l10n.t("detail.moreActions"))
                 }
 
-                if store.host?.supportsPR != false, thread.workspace != "quick" {
+                if store.supportsPRGitActions, thread.workspace != "quick" {
                     if thread.prNumber != nil {
                         Button {
                             showPRSheet = true
@@ -1252,7 +1259,7 @@ public struct ThreadDetailView: View {
 
     @ViewBuilder
     private func serviceTierPickerMenu(thread: AgentThread, tiers: [ServiceTierOption]) -> some View {
-        let selectedTier = thread.serviceTier
+        let selectedTier = thread.effectiveServiceTier
         let activeLabel = selectedTier.isEmpty
             ? l10n.t("tier.default")
             : (tiers.first(where: { $0.id == selectedTier })?.displayName ?? selectedTier)

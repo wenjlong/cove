@@ -445,6 +445,7 @@ struct ThreadPRGitTests {
         let thread = try await client.fetchThread(id: "t1")
         #expect(thread.serviceTier == "fast")
         #expect(thread.currentTier == "normal")
+        #expect(thread.effectiveServiceTier == "fast")
         #expect(thread.serviceTiers?.map(\.id) == ["normal", "fast"])
         #expect(thread.serviceTiers?.map(\.displayName) == ["Normal", "Fast"])
         #expect(thread.availableCommands?.map(\.name) == ["review", "/compact"])
@@ -690,8 +691,22 @@ struct ThreadPRGitTests {
         #expect(store.composerText(for: "t1").isEmpty)
     }
 
+    @Test func agentThreadEffectiveServiceTierFallsBackToHostCurrentTier() {
+        let backend = PRGitTestBackend()
+        var thread = backend.snapshot.threads[0]
+        #expect(thread.serviceTier.isEmpty)
+        #expect(thread.currentTier == "normal")
+        #expect(thread.effectiveServiceTier == "normal")
+
+        thread.serviceTier = "fast"
+        #expect(thread.effectiveServiceTier == "fast")
+
+        thread.serviceTier = ""
+        #expect(thread.effectiveServiceTier == "normal")
+    }
+
     @MainActor
-    @Test func updateThreadServiceTierAppliesAndRollsBackOnFailure() async {
+    @Test func updateThreadServiceTierAppliesClearsAndRollsBackOnFailure() async {
         let backend = PRGitTestBackend()
         let store = await makeStore(backend)
 
@@ -700,14 +715,23 @@ struct ThreadPRGitTests {
         #expect(backend.tierUpdates.first?.threadID == "t1")
         #expect(backend.tierUpdates.first?.serviceTier == "fast")
         #expect(store.thread(id: "t1")?.serviceTier == "fast")
+        #expect(store.thread(id: "t1")?.effectiveServiceTier == "fast")
         #expect(store.thread(id: "t1")?.messages.count == 1)
         #expect(store.toast?.title == store.l10n.t("toast.tierSwitched"))
 
+        // Selecting Default clears the explicit tier and falls back to host current tier.
+        await store.updateThreadServiceTier(threadID: "t1", serviceTier: "")
+        #expect(backend.tierUpdates.count == 2)
+        #expect(backend.tierUpdates.last?.serviceTier == "")
+        #expect(store.thread(id: "t1")?.serviceTier == "")
+        #expect(store.thread(id: "t1")?.effectiveServiceTier == "normal")
+        #expect(store.toast?.subtitle == store.l10n.t("tier.default"))
+
         backend.failTierUpdate = true
         await store.updateThreadServiceTier(threadID: "t1", serviceTier: "normal")
-        #expect(backend.tierUpdates.count == 2)
+        #expect(backend.tierUpdates.count == 3)
         #expect(backend.tierUpdates.last?.serviceTier == "normal")
-        #expect(store.thread(id: "t1")?.serviceTier == "fast")
+        #expect(store.thread(id: "t1")?.serviceTier == "")
         #expect(store.toast?.title == store.l10n.t("toast.tierSwitchFail"))
     }
 

@@ -893,16 +893,18 @@ struct BotsStoreTests {
         let suite = UserDefaults(suiteName: "bots.connstatus.\(UUID().uuidString)")!
         let store = CoveStore(client: SyntheticBotsBackend(), defaults: suite)
         store.botConnectorStatus = [
-            "b1:mcp:mcp_2": "auth expired",
+            "b1:mcp_2": "auth expired",
+            "b1:tg-main": "connected",
+            "b1:telegram": "retrying",
             "b1:mcp": "legacy status",
-            "b1:telegram": "connected",
             "b1:slack": "   "
         ]
 
         #expect(store.connectorStatusMessage(botID: "b1", kind: "mcp", connectorID: "mcp_2") == "auth expired")
         #expect(store.connectorStatusMessage(botID: "b1", kind: "mcp", connectorID: "mcp_missing") == "legacy status")
         #expect(store.connectorStatusMessage(botID: "b1", kind: "mcp") == "legacy status")
-        #expect(store.connectorStatusMessage(botID: "b1", kind: "telegram") == "connected")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "telegram", connectorID: "tg-main") == "connected")
+        #expect(store.connectorStatusMessage(botID: "b1", kind: "telegram") == "retrying")
         #expect(store.connectorStatusMessage(botID: "b1", kind: "slack") == nil)
         #expect(store.connectorStatusMessage(botID: "b1", kind: "github") == nil)
     }

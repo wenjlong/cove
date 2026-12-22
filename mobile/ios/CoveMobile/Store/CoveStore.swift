@@ -142,6 +142,11 @@ public final class CoveStore {
     var knownPendingBotItemIDs: Set<String> = []
     var hasLoadedBotsSnapshotOnce: Bool = false
 
+    /// PR/Commit/Create-PR actions are only offered on a live host that supports PR APIs.
+    public var supportsPRGitActions: Bool {
+        isLiveMode && host?.supportsPR != false
+    }
+
     public var isConnectedOverPlainHTTP: Bool {
         guard let live = liveClient else {
             guard let addr = host?.tailscaleHost else { return false }

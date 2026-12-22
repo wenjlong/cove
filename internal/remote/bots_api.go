@@ -310,16 +310,24 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 				kindCounts[c.Kind]++
 			}
 			for _, c := range b.Connectors {
-				if st := cs.State(b, c); st != "" {
-					if connStatus == nil {
-						connStatus = map[string]string{}
-					}
-					key := b.ID + ":" + c.Key()
-					connStatus[key] = st
-					// Keep legacy botID:kind key only when unambiguous for single-instance kinds.
-					if kindCounts[c.Kind] == 1 && !bots.IsMultiInstanceConnectorKind(c.Kind) && c.Key() != string(c.Kind) {
-						connStatus[b.ID+":"+string(c.Kind)] = st
-					}
+				key := bots.ConnectorStatusKey(b.ID, c)
+				st := cs.State(b, c)
+				if st == "" {
+					// Non-live-transport connectors (e.g. MCP) may still carry
+					// resident-reported state under their keyed entry.
+					st = connStatus[key]
+				}
+				if st == "" {
+					continue
+				}
+				if connStatus == nil {
+					connStatus = map[string]string{}
+				}
+				connStatus[key] = st
+				// Keep the legacy botID:kind key only when a single connector of this
+				// kind exists, so it is unambiguous (including one explicit MCP instance).
+				if kindCounts[c.Kind] == 1 && c.Key() != string(c.Kind) {
+					connStatus[bots.LegacyConnectorStatusKey(b.ID, c.Kind)] = st
 				}
 			}
 		}

@@ -582,7 +582,8 @@ fun BotDetailScreen(
 
                     items(board.goals, key = { it.id }) { goal ->
                         val cardShape = RoundedCornerShape(16.dp)
-                        val isClosed = goal.status == "stopped" || goal.status == "done"
+                        val isClosed = goal.isClosed
+                        val awaitsAnswer = goal.awaitsAnswer
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -640,10 +641,10 @@ fun BotDetailScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (goal.ask.isNotEmpty() && goal.answer.isEmpty()) pal.warningBg else pal.surfaceMuted)
+                                        .background(if (awaitsAnswer) pal.warningBg else pal.surfaceMuted)
                                         .border(
                                             1.dp,
-                                            if (goal.ask.isNotEmpty() && goal.answer.isEmpty()) pal.warningBorder else pal.borderSubtle,
+                                            if (awaitsAnswer) pal.warningBorder else pal.borderSubtle,
                                             RoundedCornerShape(10.dp)
                                         )
                                         .padding(10.dp),
@@ -654,7 +655,7 @@ fun BotDetailScreen(
                                             l10n.t("bots.goalAskTitle"),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (goal.answer.isEmpty()) pal.warning else pal.text
+                                            color = if (awaitsAnswer) pal.warning else pal.text
                                         )
                                         Text(goal.ask, fontSize = 12.sp, color = pal.text)
                                     }
@@ -667,7 +668,7 @@ fun BotDetailScreen(
                                         )
                                         Text(goal.answer, fontSize = 12.sp, color = pal.textSecondary)
                                     }
-                                    if (goal.ask.isNotEmpty()) {
+                                    if (awaitsAnswer) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)

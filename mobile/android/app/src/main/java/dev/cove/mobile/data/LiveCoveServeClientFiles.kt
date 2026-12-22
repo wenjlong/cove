@@ -101,7 +101,7 @@ internal fun reviewNoteToJson(note: ReviewNote) = buildJsonObject {
     put("resolved", note.resolved)
 }
 
-private fun softControlHeaders(force: Boolean = false): Map<String, String> = buildMap {
+internal fun softControlHeaders(force: Boolean = false): Map<String, String> = buildMap {
     put("X-Cove-Control-Mode", "soft")
     if (force) put("X-Cove-Force-Control", "1")
 }

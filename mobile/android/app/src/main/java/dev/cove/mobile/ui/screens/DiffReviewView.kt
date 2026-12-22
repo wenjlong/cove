@@ -80,7 +80,7 @@ fun DiffReviewView(
                         .clip(CircleShape)
                         .background(pal.surface)
                         .border(1.dp, pal.border, CircleShape)
-                        .clickable { store.quoteFileInChat(activeFile) }
+                        .clickable { store.quoteFileInChat(activeFile, thread.id) }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 )
                 Text(

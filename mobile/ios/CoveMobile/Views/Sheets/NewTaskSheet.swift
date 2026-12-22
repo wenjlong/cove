@@ -21,6 +21,24 @@ public struct NewTaskSheet: View {
         store.enabledAgents
     }
 
+    private var selectedRepo: HostRepo? {
+        if !draft.repoPath.isEmpty, let matched = store.repos.first(where: { $0.path == draft.repoPath }) {
+            return matched
+        }
+        if !draft.repoName.isEmpty, let matched = store.repos.first(where: { $0.name == draft.repoName }) {
+            return matched
+        }
+        return nil
+    }
+
+    private var availableBranches: [String] {
+        var list = selectedRepo?.branches ?? []
+        if !draft.baseBranch.isEmpty && !list.contains(draft.baseBranch) {
+            list.insert(draft.baseBranch, at: 0)
+        }
+        return list
+    }
+
     private var hasPrompt: Bool {
         !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -144,6 +162,20 @@ public struct NewTaskSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        if !availableBranches.isEmpty {
+                            VStack(alignment: .leading, spacing: 7) {
+                                fieldLabel(l10n.t("newTask.baseBranch"))
+                                Picker(l10n.t("newTask.baseBranch"), selection: $draft.baseBranch) {
+                                    ForEach(availableBranches, id: \.self) { branch in
+                                        Text(branch).tag(branch)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden()
+                                .tint(pal.text)
+                            }
+                        }
                     }
 
                     // Agent selector synced with desktop Cove's enabled agents
@@ -154,7 +186,10 @@ public struct NewTaskSheet: View {
                                 let selected = draft.provider == agent.provider
                                 Button {
                                     withAnimation(CoveMotion.fast) {
-                                        if !selected { draft.model = nil }
+                                        if !selected {
+                                            draft.model = nil
+                                            draft.effort = ""
+                                        }
                                         store.rememberTaskAgent(agent.provider)
                                         draft.provider = agent.provider
                                         draft.permissionMode = store.permissionSelection(for: agent.provider)
@@ -214,7 +249,24 @@ public struct NewTaskSheet: View {
                     if !models.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
                             fieldLabel(l10n.t("model.pickerTitle"))
-                            Picker(l10n.t("model.pickerTitle"), selection: $draft.model) {
+                            Picker(
+                                l10n.t("model.pickerTitle"),
+                                selection: Binding(
+                                    get: { draft.model },
+                                    set: { newModel in
+                                        draft.model = newModel
+                                        if let newModel, !newModel.efforts.isEmpty {
+                                            if !newModel.defaultEffort.isEmpty, newModel.efforts.contains(newModel.defaultEffort) {
+                                                draft.effort = newModel.defaultEffort
+                                            } else {
+                                                draft.effort = newModel.efforts[0]
+                                            }
+                                        } else {
+                                            draft.effort = newModel?.defaultEffort ?? ""
+                                        }
+                                    }
+                                )
+                            ) {
                                 Text(l10n.t("model.default")).tag(nil as HostModelOption?)
                                 ForEach(models) { model in
                                     Text(model.label).tag(Optional(model))
@@ -223,6 +275,30 @@ public struct NewTaskSheet: View {
                             .pickerStyle(.menu)
                             .labelsHidden()
                             .tint(pal.text)
+                        }
+
+                        if let selectedModel = draft.model, !selectedModel.efforts.isEmpty {
+                            VStack(alignment: .leading, spacing: 7) {
+                                fieldLabel(l10n.t("newTask.effort"))
+                                Picker(
+                                    l10n.t("newTask.effort"),
+                                    selection: Binding(
+                                        get: {
+                                            selectedModel.efforts.contains(draft.effort)
+                                                ? draft.effort
+                                                : (selectedModel.defaultEffort.isEmpty ? selectedModel.efforts[0] : selectedModel.defaultEffort)
+                                        },
+                                        set: { draft.effort = $0 }
+                                    )
+                                ) {
+                                    ForEach(selectedModel.efforts, id: \.self) { level in
+                                        Text(coveEffortDisplayLabel(level, l10n: l10n)).tag(level)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden()
+                                .tint(pal.text)
+                            }
                         }
                     }
 

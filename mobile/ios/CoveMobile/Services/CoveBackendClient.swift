@@ -34,6 +34,13 @@ public protocol CoveBackendClient: Sendable {
     func cancelThread(threadID: String) async throws
     func createThread(draft: NewTaskDraft) async throws -> AgentThread
     func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread
+    func updateThreadServiceTier(threadID: String, serviceTier: String) async throws -> AgentThread
+    func fetchThreadPR(threadID: String) async throws -> PRDetails
+    func refreshThreadPR(threadID: String) async throws -> PRDetails
+    func fetchPRRunLogs(threadID: String, runID: String) async throws -> String
+    func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult
+    func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult
+    func createThreadPR(threadID: String, title: String, body: String) async throws -> CreatePRResult
     func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws
     func fetchDevices() async throws -> [PairedDeviceInfo]
     func revokeDevice(id: String) async throws
@@ -79,6 +86,17 @@ public protocol CoveBackendClient: Sendable {
 
 public extension CoveBackendClient {
     func cancelThread(threadID: String) async throws {}
+    func updateThreadServiceTier(threadID: String, serviceTier: String) async throws -> AgentThread {
+        throw CoveRemoteError.httpError(501, "Service tier switching unsupported")
+    }
+    func fetchThreadPR(threadID: String) async throws -> PRDetails { PRDetails() }
+    func refreshThreadPR(threadID: String) async throws -> PRDetails { PRDetails() }
+    func fetchPRRunLogs(threadID: String, runID: String) async throws -> String { "" }
+    func rerunPRRun(threadID: String, runID: String) async throws -> PRRunRerunResult { PRRunRerunResult() }
+    func commitThreadChanges(threadID: String, message: String) async throws -> GitCommitResult { GitCommitResult() }
+    func createThreadPR(threadID: String, title: String, body: String) async throws -> CreatePRResult {
+        CreatePRResult(number: "")
+    }
     func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
     func revokeDevice(id: String) async throws {}
 

@@ -222,10 +222,16 @@ func cancelPendingQuestions(questions []Questionnaire) {
 	}
 }
 
-func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.Event) {
+func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.Event) (Questionnaire, bool) {
 	if len(ev.Questions) > 0 && message.IsStreaming && ev.AsyncQuestionID != "" {
-		message.AddAsyncQuestion(fmt.Sprintf("%s-%s-async", message.ID, randomHex(8)), ev.Questions, ev.Text, len(message.Text))
-		return
+		id := fmt.Sprintf("%s-%s-async", message.ID, randomHex(8))
+		message.AddAsyncQuestion(id, ev.Questions, ev.Text, len(message.Text))
+		for i := len(message.Questions) - 1; i >= 0; i-- {
+			if message.Questions[i].ID == id {
+				return cloneNotificationQuestion(message.Questions[i]), true
+			}
+		}
+		return Questionnaire{}, false
 	}
 	if len(ev.Questions) != 0 && message.IsStreaming && (ev.QuestionRequest != nil && ev.QuestionRequest.Pending() ||
 		ev.QuestionRequest == nil && ev.QuestionID != "") {
@@ -236,7 +242,7 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		}
 		message.Questions = append(message.Questions, question)
 		thread.Status = "waiting"
-		return
+		return cloneNotificationQuestion(question), true
 	}
 	// Decline any unaccepted blocking responder (empty questions or a late
 	// question arriving after EventError stopped streaming) so the provider RPC
@@ -254,6 +260,7 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 	if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
 		thread.Status = "running"
 	}
+	return Questionnaire{}, false
 }
 
 func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, error) {

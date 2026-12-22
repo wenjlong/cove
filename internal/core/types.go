@@ -52,19 +52,24 @@ type PlanStep struct {
 
 // ToolCall represents one tool invocation inside an assistant turn.
 type ToolCall struct {
-	ID           string `json:"id"`
-	Kind         string `json:"kind"` // "read", "edit", "command", etc.
-	Label        string `json:"label"`
-	HookName     string `json:"hook_name,omitempty"`
-	Command      string `json:"command,omitempty"`
-	DurationText string `json:"duration_text"`
-	IsRunning    bool   `json:"is_running"`
-	Failed       bool   `json:"failed,omitempty"`
-	Output       string `json:"output"`
+	ID           string   `json:"id"`
+	ParentID     string   `json:"parent_id,omitempty"`
+	Kind         string   `json:"kind"` // "read", "edit", "command", etc.
+	Target       string   `json:"target,omitempty"`
+	Summary      string   `json:"summary,omitempty"`
+	Approval     string   `json:"approval,omitempty"`
+	Label        string   `json:"label"`
+	HookName     string   `json:"hook_name,omitempty"`
+	Command      string   `json:"command,omitempty"`
+	DurationText string   `json:"duration_text"`
+	IsRunning    bool     `json:"is_running"`
+	Failed       bool     `json:"failed,omitempty"`
+	Output       string   `json:"output"`
+	Images       []string `json:"images,omitempty"`
+	ExitCode     *int     `json:"exit_code,omitempty"`
 
 	TextOffset int              `json:"-"`
 	Action     agent.ToolAction `json:"-"`
-	parentID   string
 	blockID    string
 	afterBlock string
 }
@@ -94,30 +99,37 @@ type MessageFile struct {
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
 	saved             *config.SavedMessage
-	ID                string               `json:"id"`
-	Role              string               `json:"role"` // "user", "assistant"
-	Text              string               `json:"text"`
-	AttachedSummary   string               `json:"attached_summary,omitempty"`
-	ReasoningDuration string               `json:"reasoning_duration,omitempty"`
-	ReasoningSteps    []string             `json:"reasoning_steps,omitempty"`
-	PlanSteps         []PlanStep           `json:"plan_steps,omitempty"`
-	Tools             []ToolCall           `json:"tools,omitempty"`
-	Timeline          []TimelineEntry      `json:"timeline,omitempty"`
-	IsStreaming       bool                 `json:"is_streaming,omitempty"`
-	Questions         []Questionnaire      `json:"questions,omitempty"`
-	ChangedFiles      []DiffFile           `json:"changed_files,omitempty"`
-	CI                []config.SavedCI     `json:"ci,omitempty"`
-	Images            []MessageImage       `json:"images,omitempty"`
-	ImageFiles        []string             `json:"-"` // Host-only attachment paths.
-	Files             []MessageFile        `json:"files,omitempty"`
-	AttachmentFiles   []string             `json:"-"` // Host-only non-image attachment paths.
-	HandoffFrom       string               `json:"handoff_from,omitempty"`
-	HandoffTo         string               `json:"handoff_to,omitempty"`
-	Usage             *config.SavedUsage   `json:"usage,omitempty"`
-	Suggestions       []string             `json:"suggestions,omitempty"`
-	CreatedPR         *config.SavedPRBadge `json:"created_pr,omitempty"`
+	ID                string                 `json:"id"`
+	Role              string                 `json:"role"` // "user", "assistant"
+	Text              string                 `json:"text"`
+	AttachedSummary   string                 `json:"attached_summary,omitempty"`
+	AutoHandoff       bool                   `json:"auto_handoff,omitempty"`
+	Outcome           string                 `json:"outcome,omitempty"`
+	WorkDuration      string                 `json:"work_duration,omitempty"`
+	ReasoningDuration string                 `json:"reasoning_duration,omitempty"`
+	ReasoningSteps    []string               `json:"reasoning_steps,omitempty"`
+	PlanSteps         []PlanStep             `json:"plan_steps,omitempty"`
+	Tools             []ToolCall             `json:"tools,omitempty"`
+	Timeline          []TimelineEntry        `json:"timeline,omitempty"`
+	IsStreaming       bool                   `json:"is_streaming,omitempty"`
+	Questions         []Questionnaire        `json:"questions,omitempty"`
+	ChangedFiles      []DiffFile             `json:"changed_files,omitempty"`
+	CI                []config.SavedCI       `json:"ci,omitempty"`
+	Images            []MessageImage         `json:"images,omitempty"`
+	ImageFiles        []string               `json:"-"` // Host-only attachment paths.
+	Files             []MessageFile          `json:"files,omitempty"`
+	AttachmentFiles   []string               `json:"-"` // Host-only non-image attachment paths.
+	HandoffFrom       string                 `json:"handoff_from,omitempty"`
+	HandoffTo         string                 `json:"handoff_to,omitempty"`
+	Usage             *config.SavedUsage     `json:"usage,omitempty"`
+	Suggestions       []string               `json:"suggestions,omitempty"`
+	CreatedPR         *config.SavedPRBadge   `json:"created_pr,omitempty"`
+	Approvals         []config.SavedApproval `json:"approvals,omitempty"`
+	BackgroundRun     *config.SavedAgentRun  `json:"-"`
+	QuotedFiles       []string               `json:"-"`
+	StagedAttachments []StagedAttachment     `json:"-"`
 
-	savedQuestions   []byte // Preserve desktop history without reviving its RPC actions.
+	SavedQuestions   []byte // Preserve desktop question history without reviving its RPC actions.
 	activities       []ToolCall
 	timelineRecorded bool
 	PermissionMode   agent.PermissionMode `json:"-"` // Preserved on queued messages for UI projection.
@@ -185,6 +197,7 @@ type Thread struct {
 	ExternalUpdatedAt string                     `json:"external_updated_at,omitempty"`
 	ExternalMsgCount  int                        `json:"external_msg_count,omitempty"`
 	SessionID         string                     `json:"session_id,omitempty"`
+	TUIStartedAt      string                     `json:"tui_started_at,omitempty"`
 	Unread            bool                       `json:"unread,omitempty"`
 	Status            string                     `json:"status"` // "waiting", "running", "ready"
 	UpdatedAt         time.Time                  `json:"updated_at"`

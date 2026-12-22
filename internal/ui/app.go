@@ -2,8 +2,6 @@ package coveui
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -281,7 +279,6 @@ type App struct {
 	diffRefreshWG   sync.WaitGroup
 	tuiSyncWG       sync.WaitGroup
 	persistJobs     []persistJob
-	threadsPrune    bool
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -761,15 +758,10 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					th.tuiUsed = true
 				}
 			}
-			if len(restoredMsgs) > 0 {
-				if config.HasThreadMessagesFile(path, thID) {
-					th.savedMsgFP = threadMessagesFingerprint(th)
-					th.savedMsgQuickSig = threadMessagesQuickSig(th)
-				} else {
-					// Legacy monolithic preferences.json still held inline messages;
-					// trigger a one-time split migration into threads/<id>.json.
-					repairedIDs = true
-				}
+			if len(restoredMsgs) > 0 && !config.HasThreadMessagesFile(path, thID) {
+				// Legacy monolithic preferences.json still held inline messages;
+				// the Engine's first save migrates them into threads/<id>.json.
+				repairedIDs = true
 			}
 			a.Threads = append(a.Threads, th)
 		}
@@ -796,8 +788,7 @@ func modelLabelFor(p Provider) string {
 }
 
 type persistJob struct {
-	indexOnly bool
-	fn        func()
+	fn func()
 }
 
 func (a *App) lifecycleContext() context.Context {
@@ -833,14 +824,6 @@ func (a *App) enqueuePersistJob(job persistJob) {
 	}
 	a.persistMu.Lock()
 	defer a.persistMu.Unlock()
-	// Coalesce consecutive index-only writes waiting behind an active write so
-	// rapid UI mutations (pinning, zoom, settings) do not trigger N full disk
-	// saves back-to-back. Jobs with dirty thread writes or onSaved callbacks
-	// are never dropped.
-	if job.indexOnly && len(a.persistJobs) > 1 && a.persistJobs[len(a.persistJobs)-1].indexOnly {
-		a.persistJobs[len(a.persistJobs)-1] = job
-		return
-	}
 	a.persistWG.Add(1)
 	a.persistJobs = append(a.persistJobs, job)
 	if len(a.persistJobs) == 1 {
@@ -862,342 +845,13 @@ func (a *App) drainPersistence() {
 	}
 }
 
-func savedMessagesStart(th *Thread) int {
-	// An imported transcript must remain readable even after the source disappears.
-	if th.ImportedDir != nil {
-		return 0
-	}
-	start := max(0, len(th.Messages)-60)
-	for i, message := range th.Messages[:start] {
-		if message.backgroundRun != nil {
-			return max(0, i-1)
-		}
-	}
-	if start > 0 && th.Messages[start].backgroundRun != nil {
-		return start - 1
-	}
-	return start
-}
-
-func buildSavedMessages(th *Thread) []config.SavedMessage {
-	if th == nil || len(th.Messages) == 0 {
-		return nil
-	}
-	start := savedMessagesStart(th)
-	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
-	for _, m := range th.Messages[start:] {
-		sm := config.SavedMessage{
-			ID:               m.ID,
-			HandoffFrom:      string(m.HandoffFrom),
-			HandoffTo:        string(m.HandoffTo),
-			AutoHandoff:      m.autoHandoff,
-			Outcome:          string(m.outcome),
-			IsUser:           m.IsUser,
-			Text:             m.Text,
-			WorkDuration:     m.WorkDuration,
-			BackgroundRun:    m.backgroundRun,
-			Questions:        m.savedQuestions(),
-			Usage:            (*config.SavedUsage)(m.Usage),
-			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
-			CI:               slices.Clone(m.CI),
-			TimelineRecorded: m.timelineRecorded,
-		}
-		if m.InlineDiff != nil {
-			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
-				sm.ChangedFiles = append(sm.ChangedFiles, config.SavedChangedFile{
-					Name:       f.Name,
-					Path:       f.Path,
-					ChangeKind: f.ChangeKind,
-					Added:      f.Added,
-					Deleted:    f.Deleted,
-				})
-			}
-		}
-		for _, step := range m.PlanSteps {
-			sm.Plan = append(sm.Plan, config.SavedPlanStep(step))
-		}
-		for _, ap := range m.Approvals {
-			var decision string
-			switch ap.State {
-			case ApprovalApproved:
-				decision = "approved"
-			case ApprovalDenied:
-				decision = "denied"
-			case ApprovalCancelled:
-				decision = "cancelled"
-			default:
-				continue
-			}
-			sm.Approvals = append(sm.Approvals, config.SavedApproval{
-				ToolID: ap.ToolID, Headline: ap.Headline, Decision: decision,
-			})
-		}
-		if m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
-			sm.ReasoningDuration = m.Reasoning.Duration
-			sm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
-		}
-		if m.Tools != nil && len(m.Tools.Items) > 0 {
-			for _, it := range m.Tools.Items {
-				sm.Tools = append(sm.Tools, config.SavedToolItem{
-					ID:         it.ID,
-					ParentID:   it.ParentID,
-					Kind:       it.Kind,
-					Action:     string(it.Action),
-					Target:     it.Target,
-					Summary:    it.Summary,
-					Command:    it.command,
-					Failed:     it.Failed,
-					Approval:   it.Approval,
-					Label:      it.Label,
-					HookName:   it.HookName,
-					Meta:       it.Meta,
-					Detail:     truncateRunes(it.Detail, 6000),
-					Images:     it.Images,
-					ExitCode:   it.ExitCode,
-					TextOffset: it.textOffset,
-				})
-			}
-		}
-		savedMsgs = append(savedMsgs, sm)
-	}
-	return savedMsgs
-}
-
-func fnvMix64(h, v uint64) uint64 {
-	return (h ^ v) * 1099511628211
-}
-
-func fnvMixStr(h uint64, s string) uint64 {
-	h = fnvMix64(h, uint64(len(s)))
-	for i := 0; i < len(s); i++ {
-		h = fnvMix64(h, uint64(s[i]))
-	}
-	return h
-}
-
-func mixQuestionCardSig(h uint64, q *QuestionCardState) uint64 {
-	if q == nil {
-		return fnvMix64(h, 0)
-	}
-	h = fnvMixStr(h, q.ID)
-	h = fnvMix64(h, uint64(len(q.Questions))<<8|uint64(len(q.Answers)))
-	var flags uint64
-	if q.Submitted {
-		flags |= 1
-	}
-	if q.Skipped {
-		flags |= 2
-	}
-	if q.Collapsed {
-		flags |= 4
-	}
-	if q.ReplyAsMessage {
-		flags |= 8
-	}
-	h = fnvMix64(h, flags)
-	if q.rev != nil {
-		h = fnvMix64(h, uint64(q.rev.Peek()))
-	}
-	return h
-}
-
-// threadMessagesQuickSig computes a fast, allocation-free structural summary
-// of th.Messages so savePreferences() skips full SHA-256 + json.Marshal + rune
-// truncation on untouched threads.
-func threadMessagesQuickSig(th *Thread) uint64 {
-	if th == nil || len(th.Messages) == 0 {
-		return 0
-	}
-	var h uint64 = 14695981039346656037
-	start := savedMessagesStart(th)
-	h = fnvMix64(h, uint64(len(th.Messages)))
-	h = fnvMix64(h, uint64(start))
-	for _, m := range th.Messages[start:] {
-		if m == nil {
-			h = fnvMix64(h, 0xff)
-			continue
-		}
-		h = fnvMixStr(h, m.ID)
-		h = fnvMixStr(h, m.Text)
-		h = fnvMixStr(h, string(m.HandoffFrom))
-		h = fnvMixStr(h, string(m.HandoffTo))
-		if m.autoHandoff {
-			h = fnvMix64(h, 1)
-		}
-		if m.timelineRecorded {
-			h = fnvMix64(h, 2)
-		}
-		h = fnvMixStr(h, string(m.outcome))
-		h = fnvMixStr(h, m.WorkDuration)
-		if m.backgroundRun != nil {
-			h = fnvMixStr(h, m.backgroundRun.ID)
-		}
-		if m.Usage != nil {
-			h = fnvMix64(h, uint64(m.Usage.TotalTokens))
-			h = fnvMix64(h, uint64(m.Usage.OutputTokens))
-		}
-		h = fnvMix64(h, uint64(len(m.CI)))
-		for _, check := range m.CI {
-			h = fnvMixStr(h, check.Result)
-			h = fnvMixStr(h, check.URL)
-			h = fnvMixStr(h, check.Head)
-			h = fnvMixStr(h, check.Branch)
-		}
-		h = fnvMix64(h, uint64(len(m.PlanSteps)))
-		for _, step := range m.PlanSteps {
-			h = fnvMixStr(h, step.Status)
-			h = fnvMixStr(h, step.Title)
-		}
-		h = mixQuestionCardSig(h, m.Questions)
-		h = fnvMix64(h, uint64(len(m.LiveQuestions)))
-		for _, q := range m.LiveQuestions {
-			h = mixQuestionCardSig(h, q)
-		}
-		h = fnvMix64(h, uint64(len(m.Approvals)))
-		for _, ap := range m.Approvals {
-			if ap != nil {
-				h = fnvMix64(h, uint64(ap.State))
-			}
-		}
-		if m.Tools != nil {
-			h = fnvMix64(h, uint64(len(m.Tools.Items)))
-			for _, it := range m.Tools.Items {
-				if it != nil {
-					h = fnvMix64(h, uint64(len(it.Images))<<8|uint64(it.textOffset))
-					if it.ExitCode != nil {
-						h = fnvMix64(h, uint64(*it.ExitCode)+1)
-					}
-					if it.Failed {
-						h = fnvMix64(h, 1)
-					}
-					h = fnvMixStr(h, it.Label)
-					h = fnvMixStr(h, it.Target)
-					h = fnvMixStr(h, it.Summary)
-					h = fnvMixStr(h, it.Meta)
-					h = fnvMixStr(h, it.command)
-					h = fnvMixStr(h, it.Detail)
-					h = fnvMixStr(h, it.Approval)
-				}
-			}
-		}
-		if m.Reasoning != nil {
-			h = fnvMix64(h, uint64(len(m.Reasoning.Steps)))
-			for _, step := range m.Reasoning.Steps {
-				h = fnvMixStr(h, step)
-			}
-			h = fnvMixStr(h, m.Reasoning.Duration)
-		}
-		if m.InlineDiff != nil {
-			h = fnvMix64(h, uint64(len(m.InlineDiff.Files))<<16|uint64(len(m.InlineDiff.Paths)))
-			for _, f := range m.InlineDiff.Files {
-				h = fnvMixStr(h, f.Path)
-				h = fnvMixStr(h, f.ChangeKind)
-				h = fnvMix64(h, uint64(f.Added)<<32|uint64(f.Deleted))
-			}
-		}
-		if m.CreatedPR != nil {
-			h = fnvMixStr(h, m.CreatedPR.Number)
-			h = fnvMixStr(h, m.CreatedPR.URL)
-			h = fnvMixStr(h, m.CreatedPR.Title)
-		}
-	}
-	return h
-}
-
-func (th *Thread) turnRevValue() int {
-	if th == nil || th.turnRev == nil {
-		return 0
-	}
-	return th.turnRev.Peek()
-}
-
-func threadMessagesFingerprint(th *Thread) string {
-	if th == nil || len(th.Messages) == 0 {
-		return ""
-	}
-	h := sha256.New()
-	writeSep := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write([]byte{0})
-	}
-	start := savedMessagesStart(th)
-	for _, m := range th.Messages[start:] {
-		writeSep(m.ID)
-		if m.IsUser {
-			writeSep("u")
-		} else {
-			writeSep("a")
-		}
-		writeSep(m.Text)
-		writeSep(string(m.HandoffFrom))
-		writeSep(string(m.HandoffTo))
-		if m.autoHandoff {
-			writeSep("auto-handoff")
-		}
-		writeSep(string(m.outcome))
-		if data := m.savedQuestions(); len(data) > 0 {
-			writeSep(string(data))
-		}
-		if m.timelineRecorded {
-			writeSep("timeline")
-		}
-		writeSep(m.WorkDuration)
-		if m.backgroundRun != nil {
-			writeSep(m.backgroundRun.ID)
-		}
-		if m.Usage != nil {
-			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
-				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
-		}
-		for _, check := range m.CI {
-			writeSep(strconv.FormatInt(check.Started, 10))
-			writeSep(check.Branch)
-			writeSep(check.Head)
-			writeSep(check.URL)
-			writeSep(check.Result)
-		}
-		if m.CreatedPR != nil {
-			writeSep(m.CreatedPR.Repo + "#" + m.CreatedPR.Number + ":" + m.CreatedPR.Title + ":" + m.CreatedPR.URL)
-		}
-		if m.InlineDiff != nil {
-			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
-				writeSep(fmt.Sprintf("cf:%s:%s:%d:%d", f.Path, f.ChangeKind, f.Added, f.Deleted))
-			}
-		}
-		for _, step := range m.PlanSteps {
-			writeSep("pl:" + step.Title + ":" + step.Status)
-		}
-		for _, ap := range m.Approvals {
-			writeSep(fmt.Sprintf("ap:%s:%s:%d", ap.ToolID, ap.Headline, ap.State))
-		}
-		if m.Reasoning != nil {
-			writeSep(m.Reasoning.Duration)
-			for _, st := range m.Reasoning.Steps {
-				writeSep(st)
-			}
-		}
-		if m.Tools != nil {
-			for _, it := range m.Tools.Items {
-				code := ""
-				if it.ExitCode != nil {
-					code = strconv.Itoa(*it.ExitCode)
-				}
-				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s:%d",
-					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000), it.textOffset))
-				writeSep(it.HookName)
-				for _, path := range it.Images {
-					writeSep("img:" + path)
-				}
-			}
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 func (a *App) savePreferences() {
 	a.savePreferencesAfter(nil)
 }
 
+// savePreferencesAfter snapshots UI presentation state and the current UI
+// projection, mirrors them into the Workspace Engine, and lets the Engine write
+// the complete workspace as the single writer.
 func (a *App) savePreferencesAfter(onSaved func(error)) {
 	if a.PrefsPath == "" {
 		if onSaved != nil {
@@ -1205,6 +859,69 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		}
 		return
 	}
+	eng := a.ensureEngine()
+	if eng == nil {
+		if onSaved != nil {
+			onSaved(errors.New("Cove engine is unavailable"))
+		}
+		return
+	}
+	a.configureEnginePersistence(eng)
+	presentation := a.workspacePresentation()
+	a.syncEngineForPersistence(eng, presentation)
+	a.enqueuePersistJob(persistJob{
+		fn: func() {
+			err := eng.UpdatePresentation(presentation)
+			if err != nil {
+				log.Printf("save workspace: %v", err)
+			}
+			if onSaved != nil {
+				onSaved(err)
+			}
+		},
+	})
+}
+
+func (a *App) configureEnginePersistence(eng *core.Engine) {
+	if a == nil || eng == nil {
+		return
+	}
+	eng.SetRunner(a.Runner)
+	eng.SetAttachmentCacheDir(a.attachmentDir)
+	eng.SetPrefsPath(a.PrefsPath)
+	var delegate func(config.WorkspaceUpdate) error
+	if a.resident != nil {
+		delegate = a.resident.save
+	}
+	eng.SetSaveDelegate(delegate)
+}
+
+// syncEngineForPersistence mirrors the current UI projection into Engine memory.
+// Engine.UpdatePresentation then writes the complete index and every synced
+// thread transcript; no desktop-side dirty fingerprint can skip fields.
+func (a *App) syncEngineForPersistence(eng *core.Engine, presentation config.Presentation) {
+	if a == nil || eng == nil {
+		return
+	}
+	eng.SyncPresentation(presentation)
+	eng.SyncRepos(a.realReposForEngine())
+	eng.SyncThreadMeta(a.realThreadMetaForEngine())
+	for _, th := range a.Threads {
+		if th == nil || th.IsDemo {
+			continue
+		}
+		qm := make([]core.Message, 0, len(th.Queue))
+		for _, q := range th.Queue {
+			qm = append(qm, syncQueuedMessageForEngine(q))
+		}
+		eng.SyncThreadQueue(th.ID, qm)
+		if len(th.Messages) > 0 {
+			eng.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+		}
+	}
+}
+
+func (a *App) workspacePresentation() config.Presentation {
 	var enabled, quotaAgents []string
 	for _, m := range availableModels {
 		if a.EnabledAgents[m.Provider] {
@@ -1220,8 +937,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		ProjectsCollapsed: a.ProjectsSectionCollapsed,
 		ChatsCollapsed:    a.ChatsSectionCollapsed,
 	}
-	// Snapshot only live groups. The background writer must not share mutable UI maps.
-	var savedRepos []config.SavedRepo
+	activeIDs := make(map[string]bool, len(a.Threads))
 	for _, r := range a.Repos {
 		if r.IsDemo {
 			continue
@@ -1232,95 +948,28 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			}
 			sidebar.CollapsedRepos[r.ID] = true
 		}
-		savedRepos = append(savedRepos, config.SavedRepo{
-			ID:             r.ID,
-			Name:           r.Name,
-			Path:           r.Path,
-			BaseBranch:     r.BaseBranch,
-			NonGit:         r.NonGit,
-			SubRepos:       slices.Clone(r.SubRepos),
-			RemoteHost:     r.RemoteHost,
-			RemoteSlug:     r.RemoteSlug,
-			AvatarPath:     r.AvatarPath,
-			Pinned:         r.Pinned,
-			ExternalSource: r.ExternalSource,
-			ExternalID:     r.ExternalID,
-		})
 	}
-
-	var (
-		savedThreads []config.SavedThread
-		dirtyWrites  = map[string][]config.SavedMessage{}
-		activeIDs    = make(map[string]bool, len(a.Threads))
-	)
 	for _, th := range a.Threads {
-		if th.IsDemo {
+		if th == nil || th.IsDemo {
 			continue
 		}
 		activeIDs[th.ID] = true
-		if !th.isQuickChat() && (len(a.WorktreeCardCollapsed) > 0 || len(a.WorktreeNames) > 0) {
-			key := worktreeGroupKey(th)
-			if name := a.WorktreeNames[key]; name != "" {
-				if sidebar.WorktreeNames == nil {
-					sidebar.WorktreeNames = make(map[string]string)
-				}
-				sidebar.WorktreeNames[key] = name
-			}
-			if a.WorktreeCardCollapsed[key] {
-				if sidebar.CollapsedWorktrees == nil {
-					sidebar.CollapsedWorktrees = make(map[string]bool)
-				}
-				sidebar.CollapsedWorktrees[key] = true
-			}
+		if th.isQuickChat() {
+			continue
 		}
-		quickSig := threadMessagesQuickSig(th)
-		turnRev := th.turnRevValue()
-		if th.savedMsgFP == "" || quickSig != th.savedMsgQuickSig || turnRev != th.savedMsgTurnRev {
-			fp := threadMessagesFingerprint(th)
-			th.savedMsgQuickSig = quickSig
-			th.savedMsgTurnRev = turnRev
-			if fp != th.savedMsgFP {
-				th.savedMsgFP = fp
-				th.updatedAt = time.Now().UTC()
-				dirtyWrites[th.ID] = buildSavedMessages(th)
+		key := worktreeGroupKey(th)
+		if name := a.WorktreeNames[key]; name != "" {
+			if sidebar.WorktreeNames == nil {
+				sidebar.WorktreeNames = make(map[string]string)
 			}
+			sidebar.WorktreeNames[key] = name
 		}
-		tuiStartedAt := ""
-		if !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
-			tuiStartedAt = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
+		if a.WorktreeCardCollapsed[key] {
+			if sidebar.CollapsedWorktrees == nil {
+				sidebar.CollapsedWorktrees = make(map[string]bool)
+			}
+			sidebar.CollapsedWorktrees[key] = true
 		}
-		savedThreads = append(savedThreads, config.SavedThread{
-			ID:           th.ID,
-			RepoID:       th.RepoID,
-			Title:        th.Title,
-			CustomTitle:  th.CustomTitle,
-			Branch:       th.Branch,
-			BaseBranch:   th.BaseBranch,
-			WorktreePath: th.WorktreePath,
-			Workspace:    string(th.workspaceMode()),
-			Provider:     string(th.Provider),
-			ModelID:      th.ModelID,
-			Effort:       th.Effort,
-			ServiceTier:  th.ServiceTier,
-			ModelLabel:   th.ModelLabel,
-			ImportedDir:  th.ImportedDir,
-			SessionID:    th.SessionID,
-			TUIStartedAt: tuiStartedAt,
-			Goal:         (*config.SavedGoal)(th.goal),
-			Queue:        saveQueue(th.Queue),
-			Unread:       th.Unread,
-			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
-			Pinned:       th.Pinned,
-			ReviewNotes:  slices.Clone(th.ReviewNotes),
-
-			HandoffSource:     th.HandoffSource,
-			HandoffGoal:       th.HandoffGoal,
-			ContextWindowID:   th.ContextWindowID,
-			ExternalSource:    th.ExternalSource,
-			ExternalID:        th.ExternalID,
-			ExternalUpdatedAt: th.ExternalUpdatedAt,
-			ExternalMsgCount:  th.ExternalMsgCount,
-		})
 	}
 	var defaultModels map[string]string
 	for k, v := range a.DefaultModels {
@@ -1358,10 +1007,10 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			}
 		}
 	}
-	prefsPath := a.PrefsPath
 	backgroundRuns := a.BackgroundRuns
 	mobileSyncOn := a.MobileSyncEnabled
-	indexPrefs := config.Preferences{
+	layout := a.savePaneLayout(a.chatLayout, activeIDs)
+	return config.Presentation{
 		Onboarded:                   !a.ShowOnboarding,
 		Locale:                      a.LocaleOverride,
 		HistoryChecked:              maps.Clone(a.historyChecked),
@@ -1372,9 +1021,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		DefaultEfforts:              defaultEfforts,
 		DefaultModes:                defaultModes,
 		LastBaseBranches:            lastBaseBranches,
-		Repos:                       savedRepos,
-		Threads:                     savedThreads,
-		ChatLayout:                  a.savePaneLayout(a.chatLayout, activeIDs),
+		ChatLayout:                  layout,
 		Sidebar:                     sidebar,
 		WorkspaceName:               a.WorkspaceName,
 		ExternalEditor:              a.ExternalEditor,
@@ -1412,34 +1059,6 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		BotsDefaultPermission:       a.BotsDefaultPermission,
 		BotsAutoScanOrca:            a.BotsAutoScanOrca,
 	}
-
-	pruneOrphans := a.threadsPrune
-	a.threadsPrune = false
-	indexOnly := len(dirtyWrites) == 0 && !pruneOrphans && onSaved == nil
-	batch := config.WorkspaceUpdate{Index: indexPrefs, Messages: dirtyWrites, Prune: pruneOrphans}
-	eng := a.Engine
-	save := func(u config.WorkspaceUpdate) error { return u.Save(prefsPath) }
-	if a.resident != nil {
-		save = a.resident.save
-	}
-	if eng != nil {
-		baseSave := save
-		save = func(u config.WorkspaceUpdate) error {
-			return eng.SaveWorkspaceUpdate(u, baseSave)
-		}
-	}
-	a.enqueuePersistJob(persistJob{
-		indexOnly: indexOnly,
-		fn: func() {
-			err := save(batch)
-			if err != nil {
-				log.Printf("save workspace: %v", err)
-			}
-			if onSaved != nil {
-				onSaved(err)
-			}
-		},
-	})
 }
 
 // SavePreferences persists the current user preferences to disk when configured.
@@ -2001,6 +1620,10 @@ func (a *App) closeLocked() {
 	a.closeQuotaPolling()
 	a.stopPRPolling()
 	a.stopOverlapPolling()
+	var eng *core.Engine
+	if a.PrefsPath != "" || a.Engine != nil {
+		eng = a.ensureEngine()
+	}
 	for _, t := range a.Threads {
 		if t.background == nil {
 			t.cancelTurn()
@@ -2013,14 +1636,17 @@ func (a *App) closeLocked() {
 			tuiReleases = append(tuiReleases, rel)
 		}
 	}
+	var engHS *agent.HookServer
+	if eng != nil {
+		engHS = eng.HookServer()
+		// Stop in-flight Engine runs and persist their finalized transcripts
+		// before the final workspace save. Keep the closed Engine available so
+		// presentation/TUI sync still writes through the single writer.
+		_ = eng.Close()
+	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
 	}
-	var engHS *agent.HookServer
-	if a.Engine != nil {
-		engHS = a.Engine.HookServer()
-	}
-	a.closeEngine()
 	if a.HookServer != nil {
 		if a.HookServer != engHS {
 			_ = a.HookServer.Close()
@@ -2040,6 +1666,11 @@ func (a *App) closeLocked() {
 	a.persistWG.Wait()
 	a.savePreferences()
 	a.persistWG.Wait()
+	a.engineMu.Lock()
+	if a.Engine == eng {
+		a.Engine = nil
+	}
+	a.engineMu.Unlock()
 }
 
 func (a *App) activeThread() *Thread {
@@ -3325,7 +2956,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
 		if a.Engine != nil && !a.Engine.HasActiveRun(t.ID) {
-			a.Engine.SyncThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
+			a.Engine.MirrorThreadMessages(t.ID, convertDesktopMessagesWithQuestions(t))
 			a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
 		}
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
@@ -4376,7 +4007,6 @@ func (a *App) deleteSessionOnly(id string) {
 	}
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
-		a.threadsPrune = true
 		a.savePreferences()
 		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
@@ -4441,7 +4071,6 @@ func (a *App) forgetWorktree(id string) {
 	}
 	a.ActiveFileIdx = 0
 	if !isDemo {
-		a.threadsPrune = true
 		a.savePreferences()
 		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
@@ -4492,9 +4121,6 @@ func (a *App) removeRepo(repoID string) {
 	a.cleanupRepoState(repoID)
 	if a.Engine != nil {
 		a.syncEngineReposAndPrefs(a.Engine)
-	}
-	if !isDemo {
-		a.threadsPrune = true
 	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID

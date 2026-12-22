@@ -301,7 +301,6 @@ func (a *App) finishBackgroundRun(th *Thread, msg *Message, run *backgroundRun, 
 	}
 	a.applyAgentEventWithBaseline(th, th.runningMessage, event, baseline)
 	// Retain the journal until the completed reply and cleared run ID are on disk.
-	th.savedMsgFP = ""
 	a.savePreferencesAfter(func(err error) {
 		if err == nil {
 			go a.background.client.Acknowledge(run.id)

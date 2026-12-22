@@ -764,6 +764,9 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 		}
 		return
 	}
+	if !th.IsDemo && a.updateEngineThreadUnread(th, unread, unread) {
+		return
+	}
 	th.Unread = unread
 	th.manualUnread = unread
 	// Bump only the thread's turn signal so fine-grained unread watchers update
@@ -771,9 +774,6 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 	bumpSig(th.turnRev)
 	if !th.IsDemo {
 		a.savePreferences()
-		if a.Engine != nil {
-			a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
-		}
 	}
 	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 }
@@ -785,6 +785,9 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 		return
 	}
 	if th.Unread {
+		return
+	}
+	if !th.IsDemo && a.updateEngineThreadUnread(th, true, false) {
 		return
 	}
 	th.Unread = true

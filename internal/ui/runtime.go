@@ -494,6 +494,12 @@ func (a *App) postOnUI(fn func()) {
 		a.Win.Update(fn)
 		return
 	}
+	// Nested posts from an Engine observer triggered inside a headless callback
+	// run inline on the same goroutine instead of deadlocking on testMu.
+	if a.deferSignalSync.Load() {
+		fn()
+		return
+	}
 	a.testMu.Lock()
 	defer a.testMu.Unlock()
 	if a.uiCtx != nil {
@@ -1310,7 +1316,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if th != nil {
 			if !th.IsDemo && a.Engine != nil && !a.Engine.HasActiveRun(th.ID) &&
 				(ev.Kind == agent.EventDone || ev.Kind == agent.EventQuestions || ev.Kind == agent.EventApproval || ev.Kind == agent.EventError) {
-				a.Engine.SyncThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
+				a.Engine.MirrorThreadMessages(th.ID, convertDesktopMessagesWithQuestions(th))
 				a.Engine.SyncThreadMeta(a.realThreadMetaForEngine())
 			}
 			switch ev.Kind {
@@ -1762,7 +1768,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			if !th.IsDemo && a.Engine != nil && !a.Engine.HasActiveRun(th.ID) {
 				qm := make([]core.Message, 0, len(th.Queue))
 				for _, q := range th.Queue {
-					qm = append(qm, remoteQueuedMessage(q))
+					qm = append(qm, syncQueuedMessageForEngine(q))
 				}
 				a.Engine.SyncThreadQueue(th.ID, qm)
 			}

@@ -147,7 +147,7 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	}
 }
 
-func TestSavePreferencesQuickSigPersistsMessageEdits(t *testing.T) {
+func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	app := NewApp()
 	app.DisableLiveTerminal()
@@ -162,24 +162,18 @@ func TestSavePreferencesQuickSigPersistsMessageEdits(t *testing.T) {
 	app.Threads = []*Thread{th}
 
 	app.savePreferences()
-	if th.savedMsgFP == "" {
-		t.Fatal("expected initial savedMsgFP")
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
 	}
-	firstFP := th.savedMsgFP
-
-	// Saving again without changes keeps the exact fingerprint.
-	app.savePreferences()
-	if th.savedMsgFP != firstFP {
-		t.Fatalf("expected unchanged fingerprint on idle save")
+	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 || loaded.Threads[0].Messages[0].Text != "initial" {
+		t.Fatalf("unexpected initial persisted messages: %+v", loaded.Threads)
 	}
 
-	// Mutating message text updates the persisted thread file.
+	// Mutating message text is persisted without any desktop dirty fingerprint.
 	th.Messages[0].Text = "updated reply text"
 	app.savePreferences()
-	if th.savedMsgFP == firstFP {
-		t.Fatal("expected savedMsgFP to update after message text mutation")
-	}
-	loaded, err := config.Load(prefsPath)
+	loaded, err = config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}

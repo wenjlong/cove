@@ -21,15 +21,39 @@ import (
 
 // Server exposes Cove's workspace backend over authenticated REST and SSE endpoints.
 type Server struct {
-	host      core.HostInfo
-	workspace http.Handler
-	engine    WorkspaceBackend
-	auth      *AuthStore
-	bots      *botsHub
-	terminals *TerminalManager
-	control   *controlTracker
-	thumbs    *imageThumbnailCache
-	handler   http.Handler
+	host         core.HostInfo
+	workspace    http.Handler
+	engine       WorkspaceBackend
+	auth         *AuthStore
+	bots         *botsHub
+	terminals    *TerminalManager
+	control      *controlTracker
+	pairLimiter  *pairRateLimiter
+	thumbs       *imageThumbnailCache
+	apnsEnabled  bool
+	eventSeq     func() uint64
+	publishEvent func(kind string, payload any)
+	handler      http.Handler
+}
+
+// SetAPNSEnabled records whether direct APNs push delivery is configured on this host.
+func (s *Server) SetAPNSEnabled(enabled bool) {
+	s.apnsEnabled = enabled
+}
+
+func (s *Server) capabilities() []string {
+	var caps []string
+	if s.bots != nil && s.bots.mgr != nil {
+		caps = append(caps, "bots")
+	}
+	if s.terminals != nil {
+		caps = append(caps, "terminals")
+	}
+	if s.apnsEnabled {
+		caps = append(caps, "push_apns")
+	}
+	slices.Sort(caps)
+	return caps
 }
 
 // SetTerminals attaches a host-level TerminalManager (typically owned by resident
@@ -66,10 +90,11 @@ func (s *Server) setBotsHub(h *botsHub) {
 // NewServer constructs an HTTP handler wiring /api/v1/* to backend and auth.
 func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	s := &Server{
-		engine:  engine,
-		auth:    auth,
-		control: newControlTracker(),
-		thumbs:  newImageThumbnailCache(thumbnailCacheMaxBytes, thumbnailCacheMaxEntries),
+		engine:      engine,
+		auth:        auth,
+		control:     newControlTracker(),
+		pairLimiter: newPairRateLimiter(),
+		thumbs:      newImageThumbnailCache(thumbnailCacheMaxBytes, thumbnailCacheMaxEntries),
 	}
 	tm := NewTerminalManager()
 	tm.ResolveCommand = s.resolveTerminalCommand
@@ -181,19 +206,53 @@ func extractBearerToken(r *http.Request) string {
 	if strings.HasPrefix(strings.ToLower(hdr), "bearer ") {
 		return strings.TrimSpace(hdr[7:])
 	}
-	// Allow EventSource clients that cannot set custom headers to pass token in query.
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
-		return q
+	// Restrict query-string tokens strictly to SSE and WebSocket upgrade routes
+	// where custom Authorization headers are unavailable in browser/EventSource clients.
+	if allowsQueryToken(r) {
+		if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+			return q
+		}
 	}
 	return ""
 }
 
-func (s *Server) identity() (core.HostInfo, uint64) {
-	if s.workspace != nil || s.engine == nil {
-		return s.host, 0
+func allowsQueryToken(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet || r.URL == nil {
+		return false
 	}
-	snap := s.engine.Snapshot()
-	return snap.Host, snap.EventSeq
+	p := r.URL.Path
+	if p == "/api/v1/events" || p == "/api/v1/bots/events" {
+		return true
+	}
+	return strings.HasPrefix(p, "/api/v1/terminals/") && strings.HasSuffix(p, "/ws")
+}
+
+func (s *Server) identity() (core.HostInfo, uint64) {
+	var host core.HostInfo
+	var seq uint64
+	if s.workspace != nil || s.engine == nil {
+		host = s.host
+		if s.eventSeq != nil {
+			seq = s.eventSeq()
+		}
+	} else {
+		snap := s.engine.Snapshot()
+		host = snap.Host
+		seq = snap.EventSeq
+	}
+	host.Capabilities = s.capabilities()
+	return host, seq
+}
+
+func (s *Server) publishControlChanged(threadID string) {
+	payload := map[string]string{"thread_id": threadID}
+	if s.engine != nil && s.engine.Bus() != nil {
+		s.engine.Bus().Publish("control.changed", payload)
+		return
+	}
+	if s.publishEvent != nil {
+		s.publishEvent("control.changed", payload)
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -204,11 +263,25 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"tailscale_host": host.TailscaleHost,
 		"version":        host.Version,
 		"event_seq":      seq,
+		"capabilities":   host.Capabilities,
 		"time":           time.Now().UTC(),
 	})
 }
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
+	clientKey := pairClientKey(r)
+	if s.pairLimiter != nil {
+		if ok, retryAfter := s.pairLimiter.allow(clientKey); !ok {
+			secs := max(1, int(retryAfter.Round(time.Second)/time.Second))
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":       "too many pairing attempts",
+				"code":        "rate_limited",
+				"retry_after": secs,
+			})
+			return
+		}
+	}
 	var body struct {
 		Code       string `json:"code"`
 		DeviceName string `json:"device_name"`
@@ -216,11 +289,17 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		Kind       string `json:"kind"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
+		if s.pairLimiter != nil {
+			s.pairLimiter.recordFailure(clientKey)
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	dev, token, err := s.auth.ExchangePairingCodeWithKind(body.Code, body.DeviceName, body.ClientID, body.Kind)
 	if err == ErrInvalidPairCode {
+		if s.pairLimiter != nil {
+			s.pairLimiter.recordFailure(clientKey)
+		}
 		writeJSONError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
@@ -355,6 +434,9 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request, _ Pa
 		}
 		writeJSONError(w, status, err.Error())
 		return
+	}
+	if s.control != nil {
+		s.control.ClearThread(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -646,10 +728,7 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request, dev 
 	id := r.PathValue("id")
 	// A non-admin device may only revoke itself; revoking another device requires admin scope.
 	if id != dev.ID && !dev.HasScope(ScopeAdmin) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error":          "missing required scope: " + ScopeAdmin,
-			"required_scope": ScopeAdmin,
-		})
+		writeScopeForbidden(w, ScopeAdmin)
 		return
 	}
 	revoked, err := s.auth.revokeDevice(id)

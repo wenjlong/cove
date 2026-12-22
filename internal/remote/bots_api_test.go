@@ -63,7 +63,7 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := auth.CreatePairingCode(5 * time.Minute)
+	code := auth.CreatePairingCodeWithScopes(5*time.Minute, []string{ScopeAdmin})
 	srv := NewServer(nil, auth)
 	srv.SetBots(mgr, stubRunner{})
 	ts := httptest.NewServer(srv)
@@ -1033,7 +1033,7 @@ func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := auth.CreatePairingCode(5 * time.Minute)
+	code := auth.CreatePairingCodeWithScopes(5*time.Minute, []string{ScopeAdmin})
 	srv := NewServer(eng, auth)
 	srv.SetBots(mgr, nil)
 	ts := httptest.NewServer(srv)
@@ -1521,7 +1521,7 @@ func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := auth.CreatePairingCode(5 * time.Minute)
+	code := auth.CreatePairingCodeWithScopes(5*time.Minute, []string{ScopeAdmin})
 	srv := NewServer(eng, auth)
 	srv.SetBots(mgr, nil)
 	ts := httptest.NewServer(srv)

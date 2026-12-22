@@ -56,6 +56,7 @@ type wireBotsSnapshot struct {
 	ActiveRuns      []string                            `json:"active_runs,omitempty"`
 	HostName        string                              `json:"host_name,omitempty"`
 	Version         string                              `json:"version,omitempty"`
+	EventSeq        uint64                              `json:"event_seq,omitempty"`
 	Repos           []string                            `json:"repos,omitempty"`
 	Agents          []core.AgentInfo                    `json:"agents,omitempty"`
 }
@@ -151,6 +152,7 @@ func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 		ActiveRuns:      s.ActiveRuns,
 		HostName:        s.HostName,
 		Version:         s.Version,
+		EventSeq:        s.EventSeq,
 		Repos:           s.Repos,
 		Agents:          s.Agents,
 	}
@@ -182,6 +184,7 @@ func (s *BotsSnapshot) UnmarshalJSON(data []byte) error {
 		ActiveRuns:      ws.ActiveRuns,
 		HostName:        ws.HostName,
 		Version:         ws.Version,
+		EventSeq:        ws.EventSeq,
 		Agents:          ws.Agents,
 	}
 	// Older servers only send names, so two identical entries cannot be distinguished.

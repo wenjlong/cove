@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider} がコマンド実行の承認を要求しています",
+  "apns.approval.headline": "{provider} が承認待ち: {command}",
   "hosts.path": "ホスト上のフォルダパス",
   "hosts.title": "リモートデバイス",
   "hosts.add": "デバイスを追加",

@@ -16,13 +16,17 @@ import (
 	"cove/internal/pty"
 )
 
+func writeScopeForbidden(w http.ResponseWriter, scope string) {
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error":          "missing required scope: " + scope,
+		"required_scope": scope,
+	})
+}
+
 func (s *Server) requireScope(scope string, next authedHandler) http.HandlerFunc {
 	return s.requireAuth(func(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
 		if !dev.HasScope(scope) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":          "missing required scope: " + scope,
-				"required_scope": scope,
-			})
+			writeScopeForbidden(w, scope)
 			return
 		}
 		next(w, r, dev)
@@ -32,40 +36,82 @@ func (s *Server) requireScope(scope string, next authedHandler) http.HandlerFunc
 func (s *Server) checkRouteScope(w http.ResponseWriter, r *http.Request, dev PairedDevice) bool {
 	if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/host/settings" {
 		if !dev.HasScope(ScopeAdmin) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":          "missing required scope: " + ScopeAdmin,
-				"required_scope": ScopeAdmin,
-			})
+			writeScopeForbidden(w, ScopeAdmin)
 			return false
 		}
 	}
 	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/host/agents/") && strings.HasSuffix(r.URL.Path, "/action") {
 		if !dev.HasScope(ScopeAdmin) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":          "missing required scope: " + ScopeAdmin,
-				"required_scope": ScopeAdmin,
-			})
+			writeScopeForbidden(w, ScopeAdmin)
 			return false
 		}
 	}
 	return true
 }
 
+func (s *Server) threadIDForControlCheck(r *http.Request) string {
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/api/v1/threads/") {
+		threadID := r.PathValue("id")
+		if threadID == "" {
+			return ""
+		}
+		isThreadRoot := (r.Method == http.MethodDelete || r.Method == http.MethodPatch) &&
+			(path == "/api/v1/threads/"+threadID || path == "/api/v1/threads/"+url.PathEscape(threadID))
+		if isThreadRoot ||
+			strings.HasSuffix(path, "/unread") ||
+			strings.HasSuffix(path, "/messages") ||
+			strings.HasSuffix(path, "/messages/attachments") ||
+			strings.Contains(path, "/queue/") ||
+			strings.HasSuffix(path, "/cancel") ||
+			strings.Contains(path, "/questions/") ||
+			strings.HasSuffix(path, "/review-notes") ||
+			strings.Contains(path, "/review-notes/") ||
+			strings.HasSuffix(path, "/git/commit") ||
+			strings.HasSuffix(path, "/git/pr") ||
+			strings.HasSuffix(path, "/file") {
+			return threadID
+		}
+		return ""
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v1/approvals/") {
+		approvalID := r.PathValue("id")
+		if approvalID != "" {
+			return s.lookupApprovalThreadID(approvalID)
+		}
+	}
+	return ""
+}
+
+func (s *Server) lookupApprovalThreadID(approvalID string) string {
+	var approvals []core.Approval
+	if s.engine != nil {
+		approvals = s.engine.Snapshot().Approvals
+	} else if s.workspace != nil {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshot", nil)
+		rec := httptest.NewRecorder()
+		s.workspace.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			var snap core.Snapshot
+			if json.Unmarshal(rec.Body.Bytes(), &snap) == nil {
+				approvals = snap.Approvals
+			}
+		}
+	}
+	for _, ap := range approvals {
+		if ap.ID == approvalID {
+			return ap.ThreadID
+		}
+	}
+	return ""
+}
+
 func (s *Server) checkThreadControl(w http.ResponseWriter, r *http.Request, dev PairedDevice) bool {
 	if s.control == nil || r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
 	}
-	threadID := r.PathValue("id")
-	if threadID == "" || !strings.HasPrefix(r.URL.Path, "/api/v1/threads/") {
-		return true
-	}
-	// Only check soft control on active conversation / git mutation endpoints.
-	if !(strings.HasSuffix(r.URL.Path, "/messages") ||
-		strings.HasSuffix(r.URL.Path, "/messages/attachments") ||
-		strings.HasSuffix(r.URL.Path, "/cancel") ||
-		strings.HasSuffix(r.URL.Path, "/git/commit") ||
-		strings.HasSuffix(r.URL.Path, "/git/pr") ||
-		strings.HasSuffix(r.URL.Path, "/file")) {
+	threadID := s.threadIDForControlCheck(r)
+	if threadID == "" {
 		return true
 	}
 	soft := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Cove-Control-Mode")), "soft")
@@ -79,8 +125,8 @@ func (s *Server) checkThreadControl(w http.ResponseWriter, r *http.Request, dev 
 		})
 		return false
 	}
-	if changed && s.engine != nil && s.engine.Bus() != nil {
-		s.engine.Bus().Publish("control.changed", map[string]string{"thread_id": threadID})
+	if changed {
+		s.publishControlChanged(threadID)
 	}
 	return true
 }
@@ -209,8 +255,8 @@ func (s *Server) handleTakeThreadControl(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctrl, changed := s.control.TakeControl(id, dev.ID, dev.Name)
-	if changed && s.engine != nil && s.engine.Bus() != nil {
-		s.engine.Bus().Publish("control.changed", map[string]string{"thread_id": id})
+	if changed {
+		s.publishControlChanged(id)
 	}
 	writeJSON(w, http.StatusOK, ctrl)
 }
@@ -218,9 +264,7 @@ func (s *Server) handleTakeThreadControl(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleReleaseThreadControl(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
 	id := r.PathValue("id")
 	if s.control != nil && s.control.Release(id, dev.ID) {
-		if s.engine != nil && s.engine.Bus() != nil {
-			s.engine.Bus().Publish("control.changed", map[string]string{"thread_id": id})
-		}
+		s.publishControlChanged(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

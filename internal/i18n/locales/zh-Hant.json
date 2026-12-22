@@ -1,4 +1,6 @@
 {
+  "apns.approval.title": "{provider} 請求執行命令",
+  "apns.approval.headline": "{provider} 等待核准：{command}",
   "hosts.path": "主機上的目錄路徑",
   "hosts.title": "遠端裝置",
   "hosts.add": "新增裝置",

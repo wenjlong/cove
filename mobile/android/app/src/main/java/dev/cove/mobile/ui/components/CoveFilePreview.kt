@@ -456,9 +456,14 @@ internal suspend fun saveFileToDownloads(
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@withContext false
         try {
-            resolver.openOutputStream(uri)?.use { out ->
-                source.inputStream().use { input -> input.copyTo(out) }
-            } ?: return@withContext false
+            val out = resolver.openOutputStream(uri)
+            if (out == null) {
+                runCatching { resolver.delete(uri, null, null) }
+                return@withContext false
+            }
+            out.use { stream ->
+                source.inputStream().use { input -> input.copyTo(stream) }
+            }
             val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
             true

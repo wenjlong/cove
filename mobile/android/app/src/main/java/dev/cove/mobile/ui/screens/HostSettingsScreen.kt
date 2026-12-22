@@ -1,9 +1,11 @@
 package dev.cove.mobile.ui.screens
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,14 +50,20 @@ fun HostSettingsScreen(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingRevoke by remember { mutableStateOf<PairedDeviceInfo?>(null) }
     var langMenuOpen by remember { mutableStateOf(false) }
+    var pendingTestNotification by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted) {
+        val runTest = pendingTestNotification
+        pendingTestNotification = false
+        if (granted) {
+            if (runTest) store.triggerTestNotification()
+        } else {
             store.showToast(l10n.t("toast.notifDeniedTitle"), l10n.t("toast.notifDeniedDesc"))
         }
     }
@@ -115,6 +123,7 @@ fun HostSettingsScreen(
                     onCheckedChange = { on ->
                         store.setNotifyApprovals(on)
                         if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pendingTestNotification = false
                             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
@@ -125,9 +134,19 @@ fun HostSettingsScreen(
                         .fillMaxWidth()
                         .clickable {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    store.triggerTestNotification()
+                                } else {
+                                    pendingTestNotification = true
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            } else {
+                                store.triggerTestNotification()
                             }
-                            store.triggerTestNotification()
                         }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically

@@ -31,6 +31,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.time.Instant
 import java.util.Locale
 
 private class SyntheticBackend(
@@ -611,19 +612,64 @@ class CoveMobileUnitTests {
     fun l10nCatalogsHaveFullParityAcrossAllEightLocales() {
         val dir = localesDir()
         val enRaw = File(dir, "cove-locale-en.json").readText(Charsets.UTF_8)
-        val enKeys = CoveL10n.parseCatalog(enRaw).keys
+        val enCatalog = CoveL10n.parseCatalog(enRaw)
+        val enKeys = enCatalog.keys
         assertTrue(enKeys.size >= 220)
+        val placeholderRegex = Regex("\\{([a-zA-Z0-9_]+)\\}")
 
         for (lang in AppLanguage.bundledLocales) {
             val raw = File(dir, "cove-locale-${lang.tag}.json").readText(Charsets.UTF_8)
-            val keys = CoveL10n.parseCatalog(raw).keys
-            assertEquals("Key mismatch for ${lang.tag}", enKeys, keys)
+            val catalog = CoveL10n.parseCatalog(raw)
+            assertEquals("Key mismatch for ${lang.tag}", enKeys, catalog.keys)
+            for ((key, enValue) in enCatalog) {
+                val enPlaceholders = placeholderRegex.findAll(enValue).map { it.groupValues[1] }.toSet()
+                val localePlaceholders = placeholderRegex.findAll(catalog.getValue(key)).map { it.groupValues[1] }.toSet()
+                assertEquals("Placeholder mismatch for ${lang.tag} key $key", enPlaceholders, localePlaceholders)
+            }
         }
 
         assertEquals(AppLanguage.ZH_HANS, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("zh-CN")))
         assertEquals(AppLanguage.ZH_HANT, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("zh-TW")))
         assertEquals(AppLanguage.JA, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.JAPAN))
         assertEquals(AppLanguage.EN, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("pt-BR")))
+    }
+
+    @Test
+    fun relativeTimeFormatterUsesLocalizedCatalogAndEnglishFallback() {
+        val dir = localesDir()
+        val en = CoveL10n.fromDirectory(dir, AppLanguage.EN)
+        val zh = CoveL10n.fromDirectory(dir, AppLanguage.ZH_HANS)
+        val now = Instant.parse("2026-04-01T12:00:00Z")
+
+        assertEquals("just now", RelativeTimeFormatter.format("2026-04-01T11:59:30Z", null, now))
+        assertEquals("5m ago", RelativeTimeFormatter.format("2026-04-01T11:55:00Z", en, now))
+        assertEquals("2h ago", RelativeTimeFormatter.format("2026-04-01T10:00:00Z", en, now))
+        assertEquals("Yesterday", RelativeTimeFormatter.format("2026-03-31T10:00:00Z", en, now))
+        assertEquals("3d ago", RelativeTimeFormatter.format("2026-03-29T10:00:00Z", en, now))
+
+        assertEquals(zh.t("common.justNow"), RelativeTimeFormatter.format("2026-04-01T11:59:30Z", zh, now))
+        assertEquals(zh.tf("common.minAgo", mapOf("n" to "5")), RelativeTimeFormatter.format("2026-04-01T11:55:00Z", zh, now))
+        assertEquals(zh.tf("common.hourAgo", mapOf("n" to "2")), RelativeTimeFormatter.format("2026-04-01T10:00:00Z", zh, now))
+        assertEquals(zh.t("common.yesterday"), RelativeTimeFormatter.format("2026-03-31T10:00:00Z", zh, now))
+        assertEquals(zh.tf("common.daysAgo", mapOf("n" to "3")), RelativeTimeFormatter.format("2026-03-29T10:00:00Z", zh, now))
+        assertEquals("", RelativeTimeFormatter.format("not-a-timestamp", zh, now))
+    }
+
+    @Test
+    fun coveRemoteExceptionLocalizedMessageUsesCatalog() {
+        val dir = localesDir()
+        val zh = CoveL10n.fromDirectory(dir, AppLanguage.ZH_HANS)
+
+        assertEquals(zh.t("error.invalidUrl"), formatRemoteError(CoveRemoteException.InvalidUrl(), zh))
+        assertEquals(zh.t("error.invalidPairingInput"), formatRemoteError(CoveRemoteException.InvalidPairingInput(), zh))
+        assertEquals(zh.t("error.notConnected"), formatRemoteError(CoveRemoteException.NotConnected(), zh))
+        assertEquals(zh.t("error.unauthorized"), formatRemoteError(CoveRemoteException.Unauthorized(), zh))
+        assertEquals(zh.t("error.botsUnsupported"), formatRemoteError(CoveRemoteException.BotsUnsupported(), zh))
+        assertEquals(
+            zh.tf("error.httpError", mapOf("code" to "502", "body" to "Bad gateway")),
+            formatRemoteError(CoveRemoteException.HttpError(502, "Bad gateway"), zh)
+        )
+        assertEquals("Host rejected", formatRemoteError(CoveRemoteException.WorktreeIgnored(2, "Host rejected"), zh))
     }
 
     @Test
@@ -1320,5 +1366,48 @@ class CoveMobileUnitTests {
         assertEquals(PermissionMode.HOST, prefs.permissionMode)
         assertEquals("", prefs.taskPermission(AgentProvider.CLAUDE))
         assertEquals(store.l10n.t("toast.disconnectedTitle"), s.toast?.title)
+    }
+
+    @Test
+    fun bootstrapSurfacesCredentialLoadFailureWithoutCrashing() = runTest {
+        val delegate = InMemoryPrefsStore()
+        val failingPrefs = object : CovePrefsStore by delegate {
+            override fun loadCredentials(): PairedHostCredentials? {
+                throw IllegalStateException("Keystore key invalidated")
+            }
+        }
+        val store = makeStore(client = null, prefs = failingPrefs)
+        store.bootstrap()
+
+        assertFalse(store.state.value.isLiveMode)
+        assertEquals(store.l10n.t("error.storageReadFailed"), store.state.value.toast?.title)
+    }
+
+    @Test
+    fun pairWithLanHostDoesNotSucceedWhenCredentialSaveFails() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"device_id":"d1","device_name":"Pixel","token":"tok-1","host":{"id":"h1","name":"Mac","tailscale_host":"","version":"0.1.0","online":true}}""")
+        )
+        server.start()
+        try {
+            val delegate = InMemoryPrefsStore()
+            val failingPrefs = object : CovePrefsStore by delegate {
+                override fun saveCredentials(creds: PairedHostCredentials) {
+                    throw IllegalStateException("Keystore write failed")
+                }
+            }
+            val store = makeStore(client = null, prefs = failingPrefs)
+            store.pairWithLANHost(server.url("/").toString(), "123456")
+
+            assertFalse(store.state.value.isLiveMode)
+            assertFalse(store.state.value.isPairingInProgress)
+            assertEquals("Keystore write failed", store.state.value.pairingErrorMessage)
+        } finally {
+            server.shutdown()
+        }
     }
 }

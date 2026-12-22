@@ -123,7 +123,7 @@ fun BotWorkerDetailScreen(
             val totalDeleted = if (diffFiles.isEmpty()) worker.removed else diffFiles.sumOf { it.deleted }
 
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

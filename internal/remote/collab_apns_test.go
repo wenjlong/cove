@@ -119,7 +119,7 @@ func TestCapabilitiesAndAttachedEventSeqAndControlChanged(t *testing.T) {
 	if health.EventSeq != 42 {
 		t.Fatalf("attached health event_seq = %d, want 42", health.EventSeq)
 	}
-	wantCaps := []string{"bots", "files", "pr", "push_apns", "review_notes", "service_tier", "terminals"}
+	wantCaps := []string{"bot_attachments", "bots", "files", "pr", "push_apns", "review_notes", "service_tier", "terminals"}
 	if !slices.Equal(health.Capabilities, wantCaps) {
 		t.Fatalf("health capabilities = %v, want %v", health.Capabilities, wantCaps)
 	}

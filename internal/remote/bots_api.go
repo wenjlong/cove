@@ -229,11 +229,15 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/chats/{chatID}", s.requireAuth(s.handleDeleteBotChat))
 	mux.HandleFunc("POST /api/v1/bots/{id}/chats/{chatID}/reset", s.requireAuth(s.handleResetBotChat))
 	mux.HandleFunc("POST /api/v1/bots/{id}/chats/{chatID}/messages", s.requireAuth(s.handleSendBotChatMessage))
+	mux.HandleFunc("POST /api/v1/bots/{id}/chats/{chatID}/messages/attachments", s.requireAuth(s.handleSendBotChatAttachments))
+	mux.HandleFunc("GET /api/v1/bots/{id}/chats/{chatID}/messages/{msgID}/attachments/{idx}", s.requireAuth(s.handleGetBotChatAttachment))
 	mux.HandleFunc("POST /api/v1/bots/{id}/chats/{chatID}/cancel", s.requireAuth(s.handleCancelBotChat))
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers", s.requireAuth(s.handleDispatchBotWorker))
 	mux.HandleFunc("GET /api/v1/bots/{id}/workers/{workerID}/diff", s.requireAuth(s.handleBotWorkerDiff))
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/messages", s.requireAuth(s.handleSendBotWorkerMessage))
+	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/messages/attachments", s.requireAuth(s.handleSendBotWorkerAttachments))
+	mux.HandleFunc("GET /api/v1/bots/{id}/workers/{workerID}/messages/{msgID}/attachments/{idx}", s.requireAuth(s.handleGetBotWorkerAttachment))
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/cancel", s.requireAuth(s.handleCancelBotWorker))
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/items/{itemID}/resolve", s.requireAuth(s.handleResolveBotItem))
@@ -260,6 +264,8 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bots/groups", s.requireAuth(s.handleCreateBotGroup))
 	mux.HandleFunc("DELETE /api/v1/bots/groups/{id}", s.requireAuth(s.handleDeleteBotGroup))
 	mux.HandleFunc("POST /api/v1/bots/groups/{id}/messages", s.requireAuth(s.handleSendBotGroupMessage))
+	mux.HandleFunc("POST /api/v1/bots/groups/{id}/messages/attachments", s.requireAuth(s.handleSendBotGroupAttachments))
+	mux.HandleFunc("GET /api/v1/bots/groups/{id}/messages/{msgID}/attachments/{idx}", s.requireAuth(s.handleGetBotGroupAttachment))
 }
 
 func (s *Server) requireBots(w http.ResponseWriter) *botsHub {
@@ -318,7 +324,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, BotsSnapshot{
+	writeJSON(w, http.StatusOK, buildWireBotsSnapshot(bh.mgr, BotsSnapshot{
 		Modes:           modes,
 		Bots:            botsList,
 		Goals:           bh.mgr.GoalBoards(),
@@ -331,7 +337,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 		EventSeq:        bh.currentSeq(),
 		Repos:           repoNames,
 		Agents:          agents,
-	})
+	}))
 }
 
 func (s *Server) handleBotsEventsSSE(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -595,104 +601,7 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	sender := strings.TrimSpace(in.Sender)
-	if sender == "" {
-		if strings.TrimSpace(dev.Name) != "" {
-			sender = "Owner · " + dev.Name
-		} else {
-			sender = "Owner · Remote"
-		}
-	}
-	if chatID == "" && len(b.Chats) > 0 {
-		chatID = b.Chats[0].ID
-	}
-	_, err := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:   "user",
-		Sender: sender,
-		Text:   strings.TrimSpace(in.Text),
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Support `/worker <prompt>` shorthand remotely as well.
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.Text)), "/worker ") {
-		task := strings.TrimSpace(strings.TrimSpace(in.Text)[len("/worker "):])
-		if task != "" {
-			wk, wErr := s.launchRemoteBotWorker(r.Context(), bh, b, chatID, "", task)
-			if wErr != nil {
-				writeJSONError(w, http.StatusInternalServerError, wErr.Error())
-				return
-			}
-			writeJSON(w, http.StatusAccepted, map[string]any{"worker": wk})
-			return
-		}
-	}
-
-	if bh.runner == nil {
-		// Deterministic offline/test reply when no CLI runner is configured.
-		rep, _ := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-			Kind:  "assistant",
-			BotID: b.ID,
-			Text:  fmt.Sprintf("%s received your message on remote host.", b.Name),
-		})
-		writeJSON(w, http.StatusAccepted, map[string]any{"message": rep})
-		return
-	}
-
-	sessionID := ""
-	for _, ch := range b.Chats {
-		if ch.ID == chatID {
-			sessionID = ch.SessionID
-			break
-		}
-	}
-	assistantMsg, err := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:      "assistant",
-		BotID:     b.ID,
-		Streaming: true,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	workDir := bh.mgr.Store().BotDir(b.Slug)
-	_ = os.MkdirAll(workDir, 0o700)
-	prov := agent.ParseProvider(b.Provider)
-	prompt := strings.TrimSpace(in.Text)
-	if sessionID == "" {
-		prompt = bots.BuildTurnPrompt(b, prompt, bots.TurnPromptOptions{
-			IsFirstTurn: true,
-			InputLabel:  "User message:",
-		})
-	}
-	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       prompt,
-		SessionID:    sessionID,
-		Model:        strings.TrimSpace(b.Model),
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot::" + b.ID + "::" + chatID,
-		Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
-	}
-	runKey := "chat:" + b.ID + ":" + chatID
-	bh.streamRemoteBotTurn(
-		runKey,
-		req,
-		b.ID,
-		chatID,
-		"",
-		func(sid string) { _ = bh.mgr.SetChatSessionID(b.ID, chatID, sid) },
-		func(mutate func(*bots.BotMessage), persist bool) {
-			_ = bh.mgr.UpdateChatMessage(b.ID, chatID, assistantMsg.ID, mutate, persist)
-		},
-		nil,
-	)
-	writeJSON(w, http.StatusAccepted, map[string]any{"message": assistantMsg})
+	s.dispatchBotChatMessage(w, r, dev, bh, b, chatID, in, nil, nil)
 }
 
 func (s *Server) handleCancelBotChat(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -923,7 +832,7 @@ func (s *Server) handleBotWorkerDiff(w http.ResponseWriter, r *http.Request, _ P
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
-func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
 		return
@@ -940,19 +849,6 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	_, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:   "user",
-		Sender: "Owner · Step in",
-		Text:   strings.TrimSpace(in.Text),
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if bh.runner == nil {
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
-		return
-	}
 	var wk *bots.BotWorker
 	for i := range b.Workers {
 		if b.Workers[i].ID == workerID {
@@ -965,48 +861,7 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusNotFound, "worker not found")
 		return
 	}
-	assistantMsg, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:      "assistant",
-		BotID:     b.ID,
-		Streaming: true,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	workDir := wk.WorktreePath
-	if workDir == "" {
-		workDir = bh.mgr.Store().BotDir(b.Slug)
-	}
-	_ = os.MkdirAll(workDir, 0o700)
-	prov := agent.ParseProvider(b.Provider)
-	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       strings.TrimSpace(in.Text),
-		SessionID:    wk.SessionID,
-		Model:        strings.TrimSpace(b.Model),
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
-		Environment:  bh.mgr.ControlEnv(b.ID, wk.ChatID, nil),
-	}
-	bh.streamRemoteBotTurn(
-		"wk:"+workerID,
-		req,
-		b.ID,
-		"",
-		workerID,
-		func(sid string) { _ = bh.mgr.SetWorkerSessionID(b.ID, workerID, sid) },
-		func(mutate func(*bots.BotMessage), persist bool) {
-			_ = bh.mgr.UpdateWorkerMessage(b.ID, workerID, assistantMsg.ID, mutate, persist)
-		},
-		func(failed bool) {
-			bh.finalizeWorkerStatus(b.ID, workerID, wk.WorktreePath, failed)
-		},
-	)
-	writeJSON(w, http.StatusAccepted, map[string]any{"message": assistantMsg})
+	s.dispatchBotWorkerMessage(w, r, dev, bh, b, *wk, workerID, in, nil, nil)
 }
 
 func (s *Server) handleCancelBotWorker(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -1387,73 +1242,7 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	sender := strings.TrimSpace(in.Sender)
-	if sender == "" {
-		if strings.TrimSpace(dev.Name) != "" {
-			sender = "Owner · " + dev.Name
-		} else {
-			sender = "Owner"
-		}
-	}
-	if bh.runner == nil {
-		_, err := bh.mgr.RouteGroupMessage(groupID, sender, strings.TrimSpace(in.Text))
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
-		return
-	}
-	if _, err := bh.mgr.AppendGroupMessage(groupID, bots.BotMessage{
-		Kind:   "user",
-		Sender: sender,
-		Text:   strings.TrimSpace(in.Text),
-	}); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	responders := bh.mgr.ResolveGroupResponders(groupID, strings.TrimSpace(in.Text))
-	for _, responder := range responders {
-		b := responder
-		msg, err := bh.mgr.AppendGroupMessage(groupID, bots.BotMessage{
-			Kind:      "assistant",
-			BotID:     b.ID,
-			Streaming: true,
-		})
-		if err != nil {
-			continue
-		}
-		workDir := bh.mgr.Store().BotDir(b.Slug)
-		_ = os.MkdirAll(workDir, 0o700)
-		prov := agent.ParseProvider(b.Provider)
-		req := agent.RunRequest{
-			Provider:     prov,
-			WorktreePath: workDir,
-			Prompt: bots.BuildTurnPrompt(b, strings.TrimSpace(in.Text), bots.TurnPromptOptions{
-				IsFirstTurn: true,
-				InputLabel:  "User message:",
-			}),
-			Model:       strings.TrimSpace(b.Model),
-			Effort:      strings.TrimSpace(b.Effort),
-			ServiceTier: strings.TrimSpace(b.ServiceTier),
-			Mode:        bots.ParsePermissionMode(prov, b.PermissionMode),
-			ThreadID:    "bot-grp::" + groupID + "::" + b.ID,
-			Environment: bh.mgr.ControlEnv(b.ID, "", nil),
-		}
-		bh.streamRemoteBotTurn(
-			"grp:"+groupID+":"+b.ID,
-			req,
-			b.ID,
-			"",
-			"",
-			nil,
-			func(mutate func(*bots.BotMessage), persist bool) {
-				_ = bh.mgr.UpdateGroupMessage(groupID, msg.ID, mutate, persist)
-			},
-			nil,
-		)
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"responders": len(responders)})
+	s.dispatchBotGroupMessage(w, r, dev, bh, groupID, in, nil, nil)
 }
 
 // formatRemoteBotApprovalCard builds the Needs-You card title and detail from

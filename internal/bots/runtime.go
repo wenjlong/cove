@@ -3485,12 +3485,20 @@ func (m *Manager) CreateGroup(name string, memberBotIDs []string, replyMode stri
 // based on @mentions or coordinator replyMode, appends user + responder messages,
 // and persists the group.
 func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string, error) {
+	_, responderIDs, err := m.RouteGroupMessageWithAttachments(groupID, senderName, text, nil)
+	return responderIDs, err
+}
+
+// RouteGroupMessageWithAttachments is RouteGroupMessage with optional persisted
+// attachment paths on the appended user message. Empty text is permitted when
+// at least one attachment is attached.
+func (m *Manager) RouteGroupMessageWithAttachments(groupID, senderName, text string, attachments []string) (BotMessage, []string, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil, errors.New("empty group message")
+	if text == "" && len(attachments) == 0 {
+		return BotMessage{}, nil, errors.New("empty group message")
 	}
 	if err := m.beginEdit(); err != nil {
-		return nil, err
+		return BotMessage{}, nil, err
 	}
 	idx := -1
 	for i := range m.groups {
@@ -3501,17 +3509,19 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 	}
 	if idx < 0 {
 		m.endEdit()
-		return nil, errors.New("group not found")
+		return BotMessage{}, nil, errors.New("group not found")
 	}
 	g := &m.groups[idx]
 	now := time.Now().UTC()
-	g.Messages = append(g.Messages, BotMessage{
-		ID:        "gu-" + newID(),
-		Kind:      "user",
-		Sender:    senderName,
-		Text:      text,
-		CreatedAt: now,
-	})
+	userMsg := BotMessage{
+		ID:          "gu-" + newID(),
+		Kind:        "user",
+		Sender:      senderName,
+		Text:        text,
+		Attachments: slices.Clone(attachments),
+		CreatedAt:   now,
+	}
+	g.Messages = append(g.Messages, userMsg)
 
 	var members []*Bot
 	for _, mid := range g.MemberBotIDs {
@@ -3547,7 +3557,7 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 	if err == nil {
 		m.notifyChange()
 	}
-	return responderIDs, err
+	return userMsg, responderIDs, err
 }
 
 // SetGroupReplyMode switches a group between "mention" and a coordinator bot ID.

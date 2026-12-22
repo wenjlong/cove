@@ -87,10 +87,13 @@ func StageAttachments(root string, uploads []AttachmentUpload) ([]StagedAttachme
 func AttachmentPrompt(prompt string, attachments []StagedAttachment) (string, []string, []string) {
 	var lines, images, files []string
 	for _, attachment := range attachments {
-		if attachment.IsImage {
+		switch {
+		case attachment.IsDir:
+			lines = append(lines, fmt.Sprintf("[Attached folder: %s]", attachment.Path))
+		case attachment.IsImage:
 			images = append(images, attachment.Path)
 			lines = append(lines, fmt.Sprintf("[Attached image: %s]", attachment.Path))
-		} else {
+		default:
 			files = append(files, attachment.Path)
 			lines = append(lines, fmt.Sprintf("[Attached file: %s]", attachment.Path))
 		}

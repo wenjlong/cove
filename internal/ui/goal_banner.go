@@ -18,7 +18,7 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 		return
 	}
 	status := g.Status
-	if status == "active" && t.RunHandle == nil {
+	if status == "active" && !engineTurnActiveAt(t) {
 		status = "idle"
 	}
 	key := "goal-" + pane.ID + "-" + tab.ID + "-"
@@ -71,7 +71,7 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 			// On restore, allow the CLI to rediscover its commands. An explicitly
 			// empty list means this session no longer accepts goal commands.
 			if t.supportsGoal() || t.AvailableCommands == nil && t.Provider != ProviderCodex {
-				if status == "usageLimited" && t.Provider == ProviderCodex && a.quota.tracked[ProviderCodex] && t.RunHandle == nil {
+				if status == "usageLimited" && t.Provider == ProviderCodex && a.quota.tracked[ProviderCodex] && !engineTurnActiveAt(t) {
 					name := "autoResume"
 					if t.resumeOnQuota {
 						name = "cancelAutoResume"

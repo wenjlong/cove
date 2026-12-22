@@ -1910,6 +1910,11 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 		a.syncThreadTurn(th)
 		return
 	}
+	if a.engineThread(th) != nil && !a.usingBackgroundClient() {
+		if a.engineCancelThread(th) {
+			return
+		}
+	}
 	if !th.IsDemo && a.Engine != nil && a.Engine.HasActiveRun(th.ID) {
 		_ = a.Engine.CancelThread(th.ID)
 	}

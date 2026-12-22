@@ -23,6 +23,13 @@ type Questionnaire struct {
 	CanCancel  bool                 `json:"can_cancel"`
 	BeforeText *string              `json:"before_text,omitempty"`
 	AfterText  string               `json:"after_text,omitempty"`
+	// Echo and SourceEnd preserve the provider's masked question echo for host UI.
+	Echo      string `json:"-"`
+	SourceEnd int    `json:"-"`
+	// RunnerID is the provider-specific request id used for live reverse RPCs.
+	RunnerID string `json:"-"`
+	// HasResponder reports whether the question is backed by a live responder.
+	HasResponder bool `json:"-"`
 
 	// Optional responder lets host-owned live questions unblock through Engine.AnswerQuestion.
 	runnerID  string
@@ -33,12 +40,16 @@ type Questionnaire struct {
 // NewQuestionnaire builds a pending Questionnaire backed by an existing
 // interactive QuestionResponder (for example, a desktop-owned turn).
 func NewQuestionnaire(id string, items []agent.QuestionItem, responder agent.QuestionResponder) Questionnaire {
-	return Questionnaire{
+	q := Questionnaire{
 		ID:        id,
 		Items:     items,
 		CanCancel: responder != nil,
 		response:  responder,
 	}
+	if responder != nil {
+		q.HasResponder = true
+	}
+	return q
 }
 
 // PresentTextQuestion adds presentation metadata without hiding the original
@@ -46,7 +57,7 @@ func NewQuestionnaire(id string, items []agent.QuestionItem, responder agent.Que
 func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
 	m.Questions = []Questionnaire{{
 		ID: m.ID + "-text", Items: prompt.Questions, BeforeText: &prompt.BeforeText,
-		AfterText: prompt.AfterText, sourceEnd: prompt.EndOffset,
+		AfterText: prompt.AfterText, sourceEnd: prompt.EndOffset, SourceEnd: prompt.EndOffset,
 	}}
 }
 
@@ -220,7 +231,8 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		ev.QuestionRequest == nil && ev.QuestionID != "") {
 		question := Questionnaire{
 			ID: fmt.Sprintf("%s-%s", message.ID, randomHex(8)), Items: ev.Questions,
-			CanCancel: ev.QuestionRequest != nil, runnerID: ev.QuestionID, response: ev.QuestionRequest,
+			CanCancel: ev.QuestionRequest != nil, runnerID: ev.QuestionID, RunnerID: ev.QuestionID,
+			response: ev.QuestionRequest, HasResponder: ev.QuestionRequest != nil,
 		}
 		message.Questions = append(message.Questions, question)
 		thread.Status = "waiting"
@@ -270,6 +282,8 @@ func (m *Message) AddAsyncQuestion(id string, items []agent.QuestionItem, echo s
 		before := strings.TrimRight(m.Text[:end-len(echo)], "\r\n")
 		q.BeforeText = &before
 		q.sourceEnd = end
+		q.SourceEnd = end
+		q.Echo = echo
 		q.AfterText = strings.TrimLeft(m.Text[end:], "\r\n")
 	}
 	m.Questions = append(m.Questions, q)

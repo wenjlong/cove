@@ -415,6 +415,16 @@ func (e *Engine) SessionCacheGeneration() string {
 	return e.sessionCacheGeneration
 }
 
+// SetThreadCacheGeneration rotates a thread's warm-worker generation (for
+// example after desktop TUI close) without touching canonical transcript state.
+func (e *Engine) SetThreadCacheGeneration(threadID, generation string) {
+	e.mu.Lock()
+	if th := e.findThreadLocked(threadID); th != nil {
+		th.CacheGeneration = strings.TrimSpace(generation)
+	}
+	e.mu.Unlock()
+}
+
 // SetSessionCacheGeneration rotates the host generation prefix for subsequent turns.
 func (e *Engine) SetSessionCacheGeneration(generation string) {
 	generation = strings.TrimSpace(generation)
@@ -1028,9 +1038,27 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		root = filepath.Join(filepath.Dir(e.prefsPath), "attachments")
 	}
 	e.mu.RUnlock()
-	attachments, cleanup, err := StageAttachments(root, in.Attachments)
-	if err != nil {
-		return Message{}, err
+	var (
+		attachments []StagedAttachment
+		cleanup     = func() {}
+		err         error
+	)
+	if len(in.LocalAttachments) > 0 {
+		attachments = append(attachments, in.LocalAttachments...)
+	}
+	if len(in.Attachments) > 0 {
+		staged, stagedCleanup, stageErr := StageAttachments(root, in.Attachments)
+		if stageErr != nil {
+			return Message{}, stageErr
+		}
+		attachments = append(attachments, staged...)
+		prevCleanup := cleanup
+		cleanup = func() {
+			prevCleanup()
+			if stagedCleanup != nil {
+				stagedCleanup()
+			}
+		}
 	}
 	accepted := false
 	defer func() {
@@ -1256,11 +1284,26 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 			hook(threadID, assistantID, cloneRunRequest(req))
 		}
 		handle, err := runner.Start(runCtx, req, func(ev agent.Event) {
-			e.applyAgentEvent(threadID, assistantID, ev)
+			e.mu.RLock()
+			messageID := ""
+			if cur := e.activeRuns[threadID]; cur == run {
+				messageID = cur.messageID
+			}
+			e.mu.RUnlock()
+			if messageID != "" {
+				e.applyAgentEvent(threadID, messageID, ev)
+			}
 		})
 		if err != nil {
 			defer e.bgWG.Done()
 			defer cancel()
+			if forkSession {
+				e.mu.Lock()
+				if cur := e.findThreadLocked(threadID); cur != nil && e.activeRuns[threadID] == run {
+					cur.ForkPending = true
+				}
+				e.mu.Unlock()
+			}
 			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
 			e.finishTurn(threadID, run)
 			return err
@@ -1367,10 +1410,12 @@ func (e *Engine) CancelThread(threadID string) error {
 	delete(e.activeRuns, threadID)
 	th.Status = "ready"
 	th.Snippet = "已取消运行"
+	th.Tasks = nil
 	th.UpdatedAt = time.Now().UTC()
 	if len(th.Messages) > 0 {
 		message := &th.Messages[len(th.Messages)-1]
 		message.IsStreaming = false
+		cancelPendingQuestions(message.Questions)
 		message.Questions = nil
 	}
 	e.persistThreadMessagesLocked(th)
@@ -1873,8 +1918,9 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 	case strings.EqualFold(ev.EventName, "Stop"):
 		e.mu.Lock()
 		hasThread := e.findThreadLocked(ev.ThreadID) != nil
+		activeRun := e.activeRuns[ev.ThreadID] != nil
 		fb := e.hookFallback
-		if hasThread {
+		if hasThread && !activeRun {
 			th := e.findThreadLocked(ev.ThreadID)
 			th.Status = "ready"
 			if ev.Message != "" {
@@ -1886,8 +1932,20 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 		notifier := e.notifier
 		thSnap := e.findThreadSnapshotLocked(ev.ThreadID)
 		e.mu.Unlock()
-		if !hasThread && fb != nil && fb(ev) {
+		if activeRun {
+			// The stream runner owns completion while it still has a live turn,
+			// but desktop TUI session tokens still need their sidecar sync.
+			if ev.SessionToken != "" && fb != nil {
+				fb(ev)
+			}
 			return
+		}
+		if !hasThread {
+			if fb != nil && fb(ev) {
+				return
+			}
+		} else if ev.SessionToken != "" && fb != nil {
+			fb(ev)
 		}
 		if thSnap != nil {
 			e.publishEvent("thread.status", map[string]any{

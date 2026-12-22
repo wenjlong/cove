@@ -105,9 +105,18 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 		if active != nil {
 			handle = active.handle
 		}
+		// A queued prompt with a different permission mode must start a fresh turn.
+		allowSteer := true
+		if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
+			provider := NormalizeProvider(th.Provider)
+			want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+			if want != th.PermissionMode {
+				allowSteer = false
+			}
+		}
 		e.persistLocked()
 		// Try native live steering before cancelling the active turn.
-		if handle != nil {
+		if allowSteer && handle != nil {
 			prompt := item.message.Text
 			if len(item.input.QuotedFiles) > 0 {
 				prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
@@ -117,10 +126,29 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 			if handle.Steer(prompt, images) {
 				e.mu.Lock()
 				if th = e.findThreadLocked(threadID); th != nil {
-					th.Messages = append(th.Messages, item.message)
+					now := time.Now().UTC()
+					if n := len(th.Messages); n > 0 && th.Messages[n-1].Role == "assistant" {
+						th.Messages[n-1].IsStreaming = false
+					}
+					assistantID := "msg-" + randomHex(4)
+					th.Messages = append(th.Messages, item.message, Message{
+						ID: assistantID, Role: "assistant", IsStreaming: true,
+					})
+					th.Status = "running"
+					th.Snippet = "工作中…"
+					th.UpdatedAt = now
+					if cur := e.activeRuns[threadID]; cur == active {
+						cur.messageID = assistantID
+						cur.stream = agent.TurnStream{}
+						cur.userMsg = item.message
+						cur.input = item.input
+						cur.attachments = item.attachments
+					}
 					_ = e.persistThreadMessagesLocked(th)
+					e.persistLocked()
 				}
 				e.mu.Unlock()
+				e.deltas.flushThread(threadID)
 				e.publishEvent("message.created", map[string]any{"thread_id": threadID, "message": item.message})
 				e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 				return true, nil
@@ -139,6 +167,13 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 			if len(th.Messages) > 0 {
 				last := &th.Messages[len(th.Messages)-1]
 				last.IsStreaming = false
+				cancelPendingQuestions(last.Questions)
+				last.Questions = nil
+			}
+		} else if len(th.Messages) > 0 {
+			if last := &th.Messages[len(th.Messages)-1]; last.IsStreaming {
+				last.IsStreaming = false
+				cancelPendingQuestions(last.Questions)
 				last.Questions = nil
 			}
 		}
@@ -154,6 +189,59 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 		e.mu.Unlock()
 		return false, fmt.Errorf("unsupported queue action %q", action)
 	}
+}
+
+// MoveQueuedMessage reorders a queued follow-up to final position index.
+func (e *Engine) MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return false, ErrThreadNotFound
+	}
+	from := -1
+	for i, q := range th.queue {
+		if q.message.ID == messageID {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		e.mu.Unlock()
+		return false, nil
+	}
+	item := th.queue[from]
+	next := slices.Delete(slices.Clone(th.queue), from, from+1)
+	if index < 0 {
+		index = 0
+	}
+	if index > len(next) {
+		index = len(next)
+	}
+	th.queue = slices.Insert(next, index, item)
+	e.persistLocked()
+	e.mu.Unlock()
+	e.publishEvent("thread.queue", map[string]string{"thread_id": threadID})
+	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+	return true, nil
+}
+
+// StopTask asks the active run on threadID to stop one background task.
+func (e *Engine) StopTask(threadID, taskID string) bool {
+	e.mu.RLock()
+	run := e.activeRuns[threadID]
+	var handle *agent.RunHandle
+	if run != nil {
+		handle = run.handle
+	}
+	e.mu.RUnlock()
+	if handle == nil {
+		return false
+	}
+	return handle.StopTask(taskID)
 }
 
 // RemoveRepo unregisters a repository from the workspace without deleting files on disk.

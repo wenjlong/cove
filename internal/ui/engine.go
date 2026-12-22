@@ -12,6 +12,7 @@ import (
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/i18n"
 	"cove/internal/remote"
 )
 
@@ -222,7 +223,6 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		EventObserver:          a.onEngineAgentEvent,
 		BeforeTurn:             a.prepareEngineTurn,
 		HookFallback:           a.handleEngineHookFallback,
-		OnQueueSteer:           a.steerQueuedMessageForEngine,
 		DiffObserver:           a.onEngineDiffChanges,
 		DiffThrottle:           throttleDiffWorkerForEngine,
 		SessionCacheGeneration: a.background.sessionCacheGeneration,
@@ -397,10 +397,20 @@ func (a *App) onEngineEvent(ev core.Event) {
 	case "approval.requested":
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
+				th := a.threadByID(ap.ThreadID)
 				a.syncThreadFromEngine(ap.ThreadID)
-				if th := a.threadByID(ap.ThreadID); th != nil && !th.IsDemo {
+				th = a.threadByID(ap.ThreadID)
+				if th != nil && !th.IsDemo {
 					projectCoreApprovalRequested(th, ap)
-					a.markThreadUnreadAuto(th, true, false)
+					th.touchActivity()
+					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
+					if a.NotifyApproval {
+						approvalID := ap.HookApprovalID
+						if approvalID == "" {
+							approvalID = ap.ID
+						}
+						a.notifyThreadApproval(th, approvalID, ap.Command, "", nil)
+					}
 				}
 				a.markChat()
 				a.markSidebar()
@@ -431,31 +441,35 @@ func (a *App) onEngineEvent(ev core.Event) {
 		tid := engineEventThreadID(ev.Payload)
 		a.postOnUI(func() {
 			if tid != "" {
+				a.syncThreadFromEngine(tid)
 				if th := a.threadByID(tid); th != nil && !th.IsDemo {
-					for _, m := range th.Messages {
-						if m == nil {
-							continue
-						}
-						for _, card := range m.LiveQuestions {
-							if card != nil && card.Responder != nil && !card.Responder.Pending() && !card.Submitted {
-								card.Submitted = true
-							}
-						}
-					}
+					a.markLegacyEngineQuestionsResolved(th)
 					th.refreshRequestStatus()
 				}
+			}
+			a.markChat()
+			a.markSidebar()
+		})
+	case "question.updated":
+		tid := engineEventThreadID(ev.Payload)
+		a.postOnUI(func() {
+			if tid != "" {
 				a.syncThreadFromEngine(tid)
+				a.notifyPendingEngineQuestions(tid)
 			}
 			a.markChat()
 			a.markSidebar()
 		})
 	case "thread.updated", "thread.status", "thread.finished", "thread.deleted", "thread.error", "thread.queue",
 		"message.added", "message.created", "message.delta", "message.thinking", "message.plan",
-		"tool.started", "tool.updated", "tool.finished", "question.updated":
+		"tool.started", "tool.updated", "tool.finished":
 		tid := engineEventThreadID(ev.Payload)
 		a.postOnUI(func() {
 			if tid != "" {
 				a.syncThreadFromEngine(tid)
+				if ev.Kind == "thread.finished" {
+					a.notifyPendingEngineQuestions(tid)
+				}
 			}
 			a.markChat()
 			a.markSidebar()
@@ -483,12 +497,25 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		startedAt     = time.Now()
 		prompt        = req.Prompt
 	)
+	// Prefer the canonical raw user prompt so hidden handoff context never
+	// leaks into the desktop terminal log.
+	if eng := a.Engine; eng != nil {
+		if canonical, err := eng.ThreadByID(threadID); err == nil {
+			for i := len(canonical.Messages) - 1; i >= 0; i-- {
+				if m := canonical.Messages[i]; m.Role == "user" && strings.TrimSpace(m.Text) != "" {
+					prompt = m.Text
+					break
+				}
+			}
+		}
+	}
 	_ = a.runOnUISync(ctx, true, func() {
 		th := a.threadByID(threadID)
 		if th == nil {
 			return
 		}
 		isDemo = th.IsDemo
+		cacheGeneration := th.cacheGeneration
 		terminalDone = th.closeAgentTUI()
 		th.AgentTermCmd = ""
 		th.AgentTermErr = ""
@@ -497,10 +524,12 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		th.lastActivity = startedAt
 		th.resumeOnQuota = false
 		logPrompt := prompt
-		for i := len(th.Messages) - 1; i >= 0; i-- {
-			if m := th.Messages[i]; m != nil && m.IsUser && strings.TrimSpace(m.Text) != "" {
-				logPrompt = m.Text
-				break
+		if logPrompt == "" {
+			for i := len(th.Messages) - 1; i >= 0; i-- {
+				if m := th.Messages[i]; m != nil && m.IsUser && strings.TrimSpace(m.Text) != "" {
+					logPrompt = m.Text
+					break
+				}
 			}
 		}
 		th.pendingGoal = th.goalControlKey(logPrompt)
@@ -509,6 +538,13 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		hasGitDiffs = a.threadHasGitDiffs(th)
 		isMultiRepo, multiSubRepos = a.threadMultiSubRepos(th)
 		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), logPrompt))
+		// Only TUI close rotates the warm-worker generation; expose that side
+		// effect to the Engine before it rebuilds the outgoing request.
+		if th.cacheGeneration != cacheGeneration {
+			if eng := a.Engine; eng != nil && !th.IsDemo {
+				eng.SetThreadCacheGeneration(threadID, th.cacheGeneration)
+			}
+		}
 	})
 	if terminalDone != nil {
 		select {
@@ -552,7 +588,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 	}
 }
 
-func (a *App) onEngineAgentEvent(threadID, _ string, ev agent.Event) {
+func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	if a == nil {
 		return
 	}
@@ -576,6 +612,134 @@ func (a *App) onEngineAgentEvent(threadID, _ string, ev agent.Event) {
 				a.markChat()
 			}
 		})
+	case agent.EventSession:
+		sessionID := strings.TrimSpace(ev.SessionID)
+		a.postOnUI(func() {
+			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+				a.syncThreadFromEngine(threadID)
+				if sessionID != "" {
+					th.SessionID = sessionID
+				}
+				bumpSig(th.terminalRev)
+				bumpSig(th.sessionRev)
+				a.markChat()
+			}
+		})
+	case agent.EventTurnCompleted:
+		a.postOnUI(func() {
+			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+				if msg := threadMessageByID(th, messageID); msg != nil {
+					msg.completeActivity()
+				}
+				a.invalidateLocalImageChecks()
+				a.markChat()
+			}
+		})
+	case agent.EventError:
+		errText := strings.TrimSpace(ev.Err)
+		a.postOnUI(func() {
+			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+				msg := threadMessageByID(th, messageID)
+				if msg == nil && len(th.Messages) > 0 {
+					msg = th.Messages[len(th.Messages)-1]
+				}
+				if msg != nil {
+					if ev.Outcome == agent.TurnInterrupted {
+						if msg.outcome == "" {
+							msg.outcome = agent.TurnInterrupted
+						}
+					} else {
+						msg.outcome = agent.TurnFailed
+					}
+					if errText != "" {
+						msg.lastError = errText
+						th.appendTerminalLog("✕ " + errText)
+						a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": errText})
+					}
+				}
+				a.markChat()
+			}
+		})
+	case agent.EventDone:
+		outcome := ev.Outcome
+		a.postOnUI(func() {
+			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+				if msg := threadMessageByID(th, messageID); msg != nil {
+					if msg.outcome == "" {
+						msg.outcome = outcome
+					}
+				}
+				a.markChat()
+			}
+		})
+	case agent.EventApproval:
+		a.postOnUI(func() {
+			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+				th.touchActivity()
+				a.markChat()
+			}
+		})
+	case agent.EventQuestions:
+		a.postOnUI(func() {
+			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+				th.touchActivity()
+				a.markChat()
+			}
+		})
+	}
+}
+
+func (a *App) notifyPendingEngineQuestions(threadID string) {
+	th := a.threadByID(threadID)
+	if th == nil || th.IsDemo || len(th.Messages) == 0 {
+		return
+	}
+	msg := th.Messages[len(th.Messages)-1]
+	for _, card := range msg.questionCards() {
+		if card == nil || card.engineQuestionID == "" || card.notified || card.Submitted || card.Skipped {
+			continue
+		}
+		if !card.ReplyAsMessage && !(msg.ThinkingLive && th.Status == StatusWaiting || strings.HasSuffix(card.engineQuestionID, "-text")) {
+			continue
+		}
+		if card.ReplyAsMessage || card.blocking(msg) || strings.HasSuffix(card.engineQuestionID, "-text") {
+			card.notified = true
+			a.notifyThreadQuestion(th, msg, card)
+			break
+		}
+	}
+}
+
+// markLegacyEngineQuestionsResolved handles UI-built question cards that were
+// mirrored into Engine before the first Engine projection assigned IDs.
+func (a *App) markLegacyEngineQuestionsResolved(th *Thread) {
+	if a == nil || th == nil || a.Engine == nil {
+		return
+	}
+	canonical, err := a.Engine.ThreadByID(th.ID)
+	if err != nil {
+		return
+	}
+	pending := make(map[string]bool)
+	for _, m := range canonical.Messages {
+		for _, q := range m.Questions {
+			pending[q.ID] = true
+		}
+	}
+	for _, m := range th.Messages {
+		if m == nil {
+			continue
+		}
+		for _, card := range m.questionCards() {
+			if card == nil || card.engineQuestionID != "" || card.Submitted || card.Skipped {
+				continue
+			}
+			if !pending[questionCardID(m, card)] && !pending[card.QuestionID] {
+				if card.ReplyAsMessage || card.Responder != nil && !card.Responder.Pending() {
+					card.Submitted = true
+				}
+			}
+		}
 	}
 }
 
@@ -596,6 +760,7 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 		return
 	}
 	a.postOnUI(func() {
+		a.syncThreadFromEngine(threadID)
 		th := a.threadByID(threadID)
 		if th == nil || th.IsDemo {
 			return
@@ -608,7 +773,6 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 			th.StartedAt = time.Now()
 		}
 		th.touchActivity()
-		th.Status = StatusRunning
 		if th.pendingGoal == "" {
 			th.pendingGoal = th.goalControlKey(req.Prompt)
 		}
@@ -617,35 +781,106 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 	})
 }
 
-func (a *App) onEngineTurnFinish(threadID, _ string, outcome agent.TurnOutcome) {
+func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnOutcome) {
 	if a == nil {
 		return
 	}
 	a.postOnUI(func() {
+		if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			th.finishGoalTurn()
+		}
 		a.syncThreadFromEngine(threadID)
 		th := a.threadByID(threadID)
 		if th == nil || th.IsDemo {
 			return
 		}
-		th.finishGoalTurn()
+		msg := threadMessageByID(th, messageID)
+		if msg == nil && len(th.Messages) > 0 {
+			msg = th.Messages[len(th.Messages)-1]
+		}
+		if msg != nil {
+			if outcome != "" {
+				msg.outcome = outcome
+			}
+			msg.finishStream()
+			if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
+				sec := max(1, int(time.Since(th.StartedAt).Seconds()))
+				if sec >= 60 {
+					msg.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
+				} else {
+					msg.WorkDuration = fmt.Sprintf("%ds", sec)
+				}
+			}
+			if msg.outcome != agent.TurnFailed {
+				msg.handoff = nil
+			}
+			if len(msg.PlanSteps) > 0 {
+				allDone := true
+				for _, st := range msg.PlanSteps {
+					if st.Status != "done" && st.Status != "skipped" {
+						allDone = false
+						break
+					}
+				}
+				if allDone {
+					msg.PlanOpen = false
+				}
+			}
+		}
+		locale := a.currentLocaleTag()
+		switch outcome {
+		case agent.TurnCancelled:
+			th.appendTerminalLog("■ " + i18n.T(locale, "reply.turnCancelled"))
+		case agent.TurnFailed:
+			th.appendTerminalLog("✕ " + i18n.T(locale, "reply.turnFailed"))
+		case agent.TurnInterrupted:
+			th.appendTerminalLog("■ " + i18n.T(locale, "reply.turnInterrupted"))
+		default:
+			th.appendTerminalLog("✓ " + i18n.Tf(locale, "toast.agentFinished", map[string]any{
+				"model": th.ModelLabel, "title": th.displayTitle(),
+			}))
+		}
 		switch outcome {
 		case agent.TurnCancelled:
 		case agent.TurnFailed:
 			if a.NotifyComplete {
-				a.notifyThreadFailed(th, latestAssistantMessage(th), "")
+				a.notifyThreadFailed(th, latestAssistantMessage(th), msgLastError(msg))
 			}
 		case agent.TurnInterrupted:
 			if a.NotifyComplete {
 				a.notifyThreadInterrupted(th, latestAssistantMessage(th), "")
 			}
 		default:
-			if a.NotifyComplete {
+			questionPending := false
+			for _, card := range msgQuestionCards(msg) {
+				if card != nil && card.engineQuestionID != "" && !card.Submitted && !card.Skipped &&
+					(strings.HasSuffix(card.engineQuestionID, "-text") || card.ReplyAsMessage) {
+					questionPending = true
+					break
+				}
+			}
+			if a.NotifyComplete && !questionPending {
 				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
 		}
+		a.notifyPendingEngineQuestions(threadID)
 		a.markChat()
 		a.markSidebar()
 	})
+}
+
+func msgLastError(msg *Message) string {
+	if msg == nil {
+		return ""
+	}
+	return msg.lastError
+}
+
+func msgQuestionCards(msg *Message) []*QuestionCardState {
+	if msg == nil {
+		return nil
+	}
+	return msg.questionCards()
 }
 
 func (a *App) onEnginePlan(threadID, messageID string, steps []core.PlanStep) {
@@ -726,6 +961,7 @@ func (a *App) onEngineGoal(threadID, _ string, goal *agent.Goal, errText string)
 			th.pendingGoal = ""
 			th.resumeOnQuota = false
 		}
+		bumpSig(th.goalRev)
 		a.markChat()
 		a.markSidebar()
 	})

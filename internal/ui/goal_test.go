@@ -808,9 +808,9 @@ func TestGoalElapsedAndQuotaGuards(t *testing.T) {
 		t.Fatal("unsafe resume")
 	}
 	a.resumeLimitedGoals(available)
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	waitUntil(t, "Engine goal resume", func() bool {
+		return len(runner.reqs) == 1 && th.Status == StatusReady
+	})
 	a.resumeLimitedGoals(available)
 	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || th.resumeOnQuota {
 		t.Fatal("expected one explicit resume")

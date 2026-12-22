@@ -296,6 +296,28 @@ public struct HostSettingsView: View {
                         )
                 )
 
+                if store.isConnectedOverPlainHTTP {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.open.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(pal.warning)
+                        Text(l10n.t("security.plainHTTPWarning"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(pal.textSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(pal.warningBg)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(pal.warning.opacity(0.28), lineWidth: 1)
+                            )
+                    )
+                }
+
                 if store.requiresRePair {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")

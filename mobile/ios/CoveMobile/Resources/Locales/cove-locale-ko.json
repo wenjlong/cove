@@ -1,5 +1,8 @@
 {
   "approval.allow": "Allow",
+  "errors.forbiddenScope": "이 작업에는 {scope} 권한이 필요합니다. 호스트에서 {scope} 권한으로 다시 페어링하세요.",
+  "errors.insecurePublicHTTP": "공용 호스트는 HTTPS를 사용해야 합니다. 일반 HTTP는 localhost, 사설 LAN 및 Tailscale 주소에서만 허용됩니다.",
+  "security.plainHTTPWarning": "암호화되지 않은 HTTP로 연결되어 있습니다. 특히 시크릿을 입력하기 전에 HTTPS 사용을 권장합니다.",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

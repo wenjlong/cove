@@ -844,6 +844,7 @@ public struct BotsSnapshot: Sendable {
     public var connectorStatus: [String: String]
     public var activeRuns: [String]
     public var repos: [String]
+    public var eventSeq: UInt64
 
     public init(
         bots: [BotModel] = [],
@@ -852,7 +853,8 @@ public struct BotsSnapshot: Sendable {
         modes: [String: [BotPermissionOption]] = [:],
         connectorStatus: [String: String] = [:],
         activeRuns: [String] = [],
-        repos: [String] = []
+        repos: [String] = [],
+        eventSeq: UInt64 = 0
     ) {
         self.bots = bots
         self.groups = groups
@@ -861,6 +863,7 @@ public struct BotsSnapshot: Sendable {
         self.connectorStatus = connectorStatus
         self.activeRuns = activeRuns
         self.repos = repos
+        self.eventSeq = eventSeq
     }
 }
 

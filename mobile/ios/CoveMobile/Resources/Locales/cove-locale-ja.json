@@ -1,5 +1,8 @@
 {
   "approval.allow": "許可",
+  "errors.forbiddenScope": "この操作には {scope} 権限が必要です。ホストから {scope} アクセス付きで再ペアリングしてください。",
+  "errors.insecurePublicHTTP": "パブリックホストでは HTTPS が必須です。平文 HTTP は localhost・プライベート LAN・Tailscale アドレスのみ許可されます。",
+  "security.plainHTTPWarning": "暗号化されていない HTTP で接続中です。特にシークレット入力時は HTTPS の利用を推奨します。",
   "approval.always": "常に許可",
   "approval.badgeAllowed": "✓ 許可済み",
   "approval.badgeAlways": "✓ 常に許可済み",

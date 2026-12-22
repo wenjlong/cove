@@ -1,5 +1,8 @@
 {
   "approval.allow": "Allow",
+  "errors.forbiddenScope": "Für diese Aktion ist die Berechtigung {scope} erforderlich. Koppeln Sie dieses Gerät erneut mit {scope}-Zugriff vom Host.",
+  "errors.insecurePublicHTTP": "Öffentliche Hosts müssen HTTPS verwenden. Unverschlüsseltes HTTP ist nur für localhost, private LAN- und Tailscale-Adressen erlaubt.",
+  "security.plainHTTPWarning": "Über unverschlüsseltes HTTP verbunden. Verwenden Sie nach Möglichkeit HTTPS, besonders vor der Eingabe von Geheimnissen.",
   "approval.always": "Always",
   "approval.badgeAllowed": "✓ Allowed",
   "approval.badgeAlways": "✓ Always allowed",

@@ -163,6 +163,9 @@ extension CoveStore {
             botConnectorStatus = snap.connectorStatus
             botActiveRuns = snap.activeRuns
             botRepos = snap.repos
+            if snap.eventSeq > lastBotsEventSeq {
+                lastBotsEventSeq = snap.eventSeq
+            }
             let currentPending = allPendingBotItems
             knownPendingBotItemIDs = Set(currentPending.map(\.id))
             hasLoadedBotsSnapshotOnce = true
@@ -193,6 +196,34 @@ extension CoveStore {
         }
     }
 
+    static func botsEventSeq(from frame: CoveSSEFrame) -> UInt64 {
+        if frame.seq > 0 { return frame.seq }
+        struct SeqPayload: Decodable { let seq: UInt64? }
+        if let decoded = try? JSONDecoder().decode(SeqPayload.self, from: frame.data),
+           let seq = decoded.seq {
+            return seq
+        }
+        return 0
+    }
+
+    func handleBotsSSEFrame(_ frame: CoveSSEFrame) {
+        guard frame.event == "bots.changed" || frame.event == "bots.ready" else { return }
+        let seq = Self.botsEventSeq(from: frame)
+        if frame.event == "bots.ready" && seq < lastBotsEventSeq {
+            // Host restarted and reset its monotonic sequence counter.
+            lastBotsEventSeq = seq
+            scheduleBotsSSESync()
+            return
+        }
+        if seq > 0 && hasLoadedBotsSnapshotOnce && seq <= lastBotsEventSeq {
+            return
+        }
+        if seq > lastBotsEventSeq {
+            lastBotsEventSeq = seq
+        }
+        scheduleBotsSSESync()
+    }
+
     func startBotsSSELoop(_ live: LiveCoveServeClient) {
         botsSSETask?.cancel()
         botsSSETask = Task { [weak self] in
@@ -204,9 +235,7 @@ extension CoveStore {
                     for try await frame in stream {
                         if Task.isCancelled { break }
                         backoffMs = 600
-                        if frame.event == "bots.changed" || frame.event == "bots.ready" {
-                            self.scheduleBotsSSESync()
-                        }
+                        self.handleBotsSSEFrame(frame)
                     }
                 } catch CoveRemoteError.botsUnsupported {
                     self.botsSupported = false

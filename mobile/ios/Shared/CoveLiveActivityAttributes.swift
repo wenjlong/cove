@@ -38,6 +38,19 @@ public struct CoveLiveActivityAttributes: ActivityAttributes, Equatable, Sendabl
             self.activeThreadID = activeThreadID
         }
 
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.runningCount = try container.decodeIfPresent(Int.self, forKey: .runningCount) ?? 0
+            self.pendingApprovalCount = try container.decodeIfPresent(Int.self, forKey: .pendingApprovalCount) ?? 0
+            self.headline = try container.decodeIfPresent(String.self, forKey: .headline) ?? ""
+            self.activeRepo = try container.decodeIfPresent(String.self, forKey: .activeRepo) ?? ""
+            self.activeBranch = try container.decodeIfPresent(String.self, forKey: .activeBranch) ?? ""
+            self.activeProvider = try container.decodeIfPresent(String.self, forKey: .activeProvider) ?? ""
+            self.latencyMs = try container.decodeIfPresent(Int.self, forKey: .latencyMs) ?? 0
+            self.progress = try container.decodeIfPresent(Double.self, forKey: .progress) ?? 0.0
+            self.activeThreadID = try container.decodeIfPresent(String.self, forKey: .activeThreadID)
+        }
+
         public var deepLinkURL: URL? {
             if let threadID = activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
                !threadID.isEmpty {

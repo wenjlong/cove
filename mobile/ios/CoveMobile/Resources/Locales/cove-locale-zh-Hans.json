@@ -1,5 +1,8 @@
 {
   "approval.allow": "允许",
+  "errors.forbiddenScope": "此操作需要 {scope} 权限。请从宿主机重新配对并授予 {scope} 访问权限。",
+  "errors.insecurePublicHTTP": "公网主机必须使用 HTTPS。明文 HTTP 仅允许用于 localhost、私有局域网和 Tailscale 地址。",
+  "security.plainHTTPWarning": "当前通过未加密的 HTTP 连接。建议尽量使用 HTTPS，尤其是在输入密钥前。",
   "approval.always": "始终允许",
   "approval.badgeAllowed": "✓ 已允许",
   "approval.badgeAlways": "✓ 已始终允许",

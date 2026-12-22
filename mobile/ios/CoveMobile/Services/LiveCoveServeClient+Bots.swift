@@ -781,6 +781,7 @@ private struct BotsSnapshotDTO: Decodable {
     let groups: [WireBotGroupDTO]?
     let active_runs: [String]?
     let repos: [String]?
+    let event_seq: UInt64?
 
     func toDomain() -> BotsSnapshot {
         var goalMap: [String: BotGoalBoard] = [:]
@@ -798,7 +799,8 @@ private struct BotsSnapshotDTO: Decodable {
             modes: modeMap,
             connectorStatus: connector_status ?? [:],
             activeRuns: active_runs ?? [],
-            repos: repos ?? []
+            repos: repos ?? [],
+            eventSeq: event_seq ?? 0
         )
     }
 }

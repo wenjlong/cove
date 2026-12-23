@@ -192,17 +192,21 @@ struct MultiHostVaultTests {
         #expect(state.activeHost?.credentials.token == "a-rotated")
 
         // Switching only changes the active pointer.
-        #expect(state.activate(id: savedB.id)?.credentials.token == "b")
+        let activatedB = state.activate(id: savedB.id)
+        #expect(activatedB?.credentials.token == "b")
         #expect(state.activeHostID == savedB.id)
-        #expect(state.activate(id: "missing") == nil)
+        let activatedMissing = state.activate(id: "missing")
+        #expect(activatedMissing == nil)
         #expect(state.activeHostID == savedB.id)
 
         // Removing the active host leaves other saved credentials untouched and clears active.
-        #expect(state.remove(id: savedB.id))
+        let removedActive = state.remove(id: savedB.id)
+        #expect(removedActive)
         #expect(state.hosts.map(\.id) == [savedA.id, savedC.id])
         #expect(state.activeHostID == nil)
         #expect(state.activeHost == nil)
-        #expect(!state.remove(id: savedB.id))
+        let removedAgain = state.remove(id: savedB.id)
+        #expect(!removedAgain)
 
         // Round-trip through the persisted account format.
         let encoded = try #require(HostVaultState.encodeHosts(state.hosts))

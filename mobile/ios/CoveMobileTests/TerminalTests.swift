@@ -259,7 +259,7 @@ struct TerminalTests {
         // Tab to next 8-column stop and backspace.
         buffer.feed("\u{1B}[2J\u{1B}[Hab\tcd")
         #expect(buffer.text == "ab      cd")
-        buffer.feed("\u{1B}[2J\u{1B}[Hab\bX")
+        buffer.feed("\u{1B}[2J\u{1B}[Hab\u{8}X")
         #expect(buffer.text == "aX")
 
         // OSC title sequences are consumed silently.
@@ -481,7 +481,7 @@ struct TerminalTests {
         // Rejected keystrokes roll control state back and show clear guidance.
         store.handleTerminalEvent(.frame(.control(TerminalControlFrame(
             type: "control", sessionID: "term-1", controllerID: "dev-other", controllerName: "Other Phone",
-            isController: false, rejected: true, viewers: 2, running: true
+            isController: false, viewers: 2, running: true, rejected: true
         ))))
         #expect(!store.terminalIsController)
         #expect(store.toast?.title == store.l10n.t("terminal.controlFailed"))

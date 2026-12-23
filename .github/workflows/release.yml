@@ -24,7 +24,7 @@ env:
 jobs:
   verify:
     name: Verify Before Release
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}

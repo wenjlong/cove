@@ -10,6 +10,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -681,6 +682,7 @@ func (a *App) InstallAgent(prov Provider) {
 				a.EnabledAgents = make(map[Provider]bool)
 			}
 			a.EnabledAgents[prov] = true
+			a.updateEngineHostSettings(core.HostSettingsUpdate{EnabledAgents: a.enabledAgentIDs()})
 			a.offerHistory(prov)
 			a.savePreferences()
 

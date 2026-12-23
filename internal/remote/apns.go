@@ -165,6 +165,11 @@ func (c *APNSClient) dispatchApproval(ctx context.Context, targets []PairedDevic
 	}
 }
 
+// OnThreadNotification implements core.Notifier. APNs approval alerts and Live
+// Activity updates are driven by OnApprovalRequested/OnThreadStatusChanged; no
+// additional user-facing push is sent from this callback.
+func (c *APNSClient) OnThreadNotification(core.ThreadNotification) {}
+
 // OnThreadStatusChanged implements core.Notifier by pushing Live Activity updates.
 func (c *APNSClient) OnThreadStatusChanged(th core.Thread, runningCount, pendingCount int) {
 	if c == nil || c.auth == nil {

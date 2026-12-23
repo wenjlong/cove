@@ -124,7 +124,6 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	}
 	app.Threads = append(app.Threads, th)
 	app.mdPreviewOverride = map[string]bool{th.ID + ":README.md": true, "other:README.md": true}
-	app.remote.lastDeltaAt = map[string]time.Time{th.ID: time.Now()}
 
 	app.deleteSessionOnly(th.ID)
 
@@ -142,12 +141,9 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	if !app.mdPreviewOverride["other:README.md"] {
 		t.Fatal("expected other thread mdPreviewOverride entry to remain intact")
 	}
-	if _, ok := app.remote.lastDeltaAt[th.ID]; ok {
-		t.Fatal("expected remote.lastDeltaAt entry for deleted thread to be cleaned up")
-	}
 }
 
-func TestSavePreferencesQuickSigPersistsMessageEdits(t *testing.T) {
+func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	app := NewApp()
 	app.DisableLiveTerminal()
@@ -162,24 +158,21 @@ func TestSavePreferencesQuickSigPersistsMessageEdits(t *testing.T) {
 	app.Threads = []*Thread{th}
 
 	app.savePreferences()
-	if th.savedMsgFP == "" {
-		t.Fatal("expected initial savedMsgFP")
-	}
-	firstFP := th.savedMsgFP
-
-	// Saving again without changes keeps the exact fingerprint.
-	app.savePreferences()
-	if th.savedMsgFP != firstFP {
-		t.Fatalf("expected unchanged fingerprint on idle save")
-	}
-
-	// Mutating message text updates the persisted thread file.
-	th.Messages[0].Text = "updated reply text"
-	app.savePreferences()
-	if th.savedMsgFP == firstFP {
-		t.Fatal("expected savedMsgFP to update after message text mutation")
-	}
 	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 || loaded.Threads[0].Messages[0].Text != "initial" {
+		t.Fatalf("unexpected initial persisted messages: %+v", loaded.Threads)
+	}
+
+	// Mutating message text is persisted through the Engine mutation path.
+	th.Messages[0].Text = "updated reply text"
+	if !app.persistEngineThreadTranscript(th) {
+		t.Fatal("transcript mutation was rejected by Engine")
+	}
+	app.savePreferences()
+	loaded, err = config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}

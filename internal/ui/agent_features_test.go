@@ -63,7 +63,7 @@ func TestSessionTitleFollowsThreadAcrossRenameAndRestore(t *testing.T) {
 	tester.SetLocale("en")
 	th := app.activeThread()
 	update := func(id, title string) {
-		app.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionID: id, SessionTitle: title}, nil, false)
+		app.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionID: id, SessionTitle: title}, nil, false)
 		tester.Frame()
 	}
 	check := func(want string) {
@@ -131,7 +131,7 @@ func TestSessionTitleOnRenamedBlankTab(t *testing.T) {
 	if th == nil || th.Title != "Sample prompt" {
 		t.Fatalf("missing single-line fallback for %q", tab.ThreadID)
 	}
-	app.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Suggested title"}, nil, false)
+	app.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Suggested title"}, nil, false)
 	if title, _ := sessionDisplayLabel(th, ""); title != "Chosen title" {
 		t.Fatalf("sidebar title = %q", title)
 	}
@@ -154,7 +154,7 @@ func TestSessionTitleRestoresExistingTabName(t *testing.T) {
 	}
 	app.ApplyPreferences(path, loaded)
 	th := app.threadByID("th-401")
-	app.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Agent choice"}, nil, false)
+	app.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Agent choice"}, nil, false)
 	if title, _ := sessionDisplayLabel(th, ""); title != "User choice" {
 		t.Fatalf("restored sidebar title = %q", title)
 	}
@@ -195,9 +195,9 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	app.dispatchPromptToThread(app.Panes[0].Tabs[0], th, "Check this file", nil, []Attachment{
 		{ID: "att-1", Name: "README.md", Path: "/tmp/synthetic-readme.md", IsImage: false},
 	})
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "first Engine feature turn", func() bool {
+		return len(runner.reqs) == 1 && th.Status == StatusReady && len(th.Messages) >= 2
+	})
 	tester.Frame()
 
 	if len(runner.reqs) != 1 || len(runner.reqs[0].Files) != 1 || runner.reqs[0].Files[0] != "/tmp/synthetic-readme.md" {
@@ -250,7 +250,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	tester.Advance(260 * time.Millisecond)
 
 	// A command update must refresh an already-open menu and preserve CLI spelling.
-	app.applyAgentEvent(th, lastMsg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "Mock:Check"}}}, nil, false)
+	app.applyDesktopEventForTest(th, lastMsg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "Mock:Check"}}}, nil, false)
 	tester.Frame()
 	if tester.HasText("/deploy") || !tester.HasText("/Mock:Check") {
 		t.Fatal("slash menu did not refresh with the updated command list")
@@ -266,14 +266,14 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	}
 	tab.ComposerInput += "sample arguments"
 	app.sendMessageInTab(app.Panes[0], tab)
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "slash command Engine turn", func() bool {
+		return len(runner.reqs) == 2 && th.Status == StatusReady && len(th.Messages) >= 4
+	})
 	tester.Frame()
 	if len(runner.reqs) != 2 || runner.reqs[1].Prompt != "/Mock:Check sample arguments" {
 		t.Fatalf("command did not reach the runner with its original spelling and arguments: %+v", runner.reqs)
 	}
-	app.applyAgentEvent(th, lastMsg, agent.Event{Kind: agent.EventCommands}, nil, false)
+	app.applyDesktopEventForTest(th, lastMsg, agent.Event{Kind: agent.EventCommands}, nil, false)
 	if len(th.AvailableCommands) != 0 {
 		t.Fatal("empty command update did not clear the old list")
 	}
@@ -285,18 +285,18 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	}
 	runner.failFork = true
 	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
-	if forked.RunHandle != nil {
-		<-forked.RunHandle.Done()
-	}
+	frameUntil(t, tester, "failed fork Engine turn", func() bool {
+		return len(runner.reqs) == 3 && forked.Status == StatusReady
+	})
 	tester.Frame()
 	if !forked.ForkPending {
 		t.Fatal("expected the failed fork to stay pending for retry")
 	}
 	runner.failFork = false
 	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
-	if forked.RunHandle != nil {
-		<-forked.RunHandle.Done()
-	}
+	frameUntil(t, tester, "forked Engine turn", func() bool {
+		return len(runner.reqs) == 4 && forked.Status == StatusReady
+	})
 	tester.Frame()
 
 	if len(runner.reqs) != 4 || !runner.reqs[3].ForkSession || runner.reqs[3].SessionID != "sess-captured-1" {
@@ -348,8 +348,11 @@ func TestSlashReviewDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			th := &Thread{ID: tc.name, Provider: tc.provider, Workspace: WorkspaceQuick, AvailableCommands: tc.commands}
 			app.Threads = []*Thread{th}
+			before := len(runner.reqs)
 			app.dispatchPromptToThread(nil, th, "/review example", nil, nil)
-			<-th.RunHandle.Done()
+			waitUntil(t, "Engine slash review turn", func() bool {
+				return len(runner.reqs) == before+1 && th.Status == StatusReady && len(th.Messages) >= 2
+			})
 			prompt := runner.reqs[len(runner.reqs)-1].Prompt
 			if !strings.HasPrefix(prompt, tc.want) || !strings.HasSuffix(prompt, "example") || th.Messages[0].Text != "/review example" {
 				t.Fatalf("review prompt = %q, visible command = %q, want prefix %q", prompt, th.Messages[0].Text, tc.want)

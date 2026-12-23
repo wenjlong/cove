@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/core"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
@@ -35,7 +36,7 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 		{Prompt: "**选择颜色**？", Options: []agent.QuestionOption{{Label: "红"}, {Label: "蓝"}}},
 		{Prompt: "选择形状？"},
 	}}
-	a.applyAgentEvent(th, m, ev, nil, false)
+	a.applyDesktopEventForTest(th, m, ev, nil, false)
 	if len(*got) != 1 || a.pendingToast != "Agent 有问题等你回答 · 示例任务" || th.Status != StatusWaiting {
 		t.Fatalf("expected one alert for the entire card, got %+v, toast %q, status %v", *got, a.pendingToast, th.Status)
 	}
@@ -45,17 +46,17 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 	}
 	request.pending = false
 	a.pendingToast = ""
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
+	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
 	if len(*got) != 1 || a.pendingToast != "" {
 		t.Fatal("withdrawal triggered another alert")
 	}
-	a.applyAgentEvent(th, m, mockAsyncQuestion(), nil, false)
+	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
 	if len(*got) != 2 || !strings.Contains((*got)[1].Title, "可稍后回答") || (*got)[1].ID == n.ID || th.Status != StatusRunning {
 		t.Fatalf("expected a separate optional question alert, got %+v, status %v", *got, th.Status)
 	}
 	a.NotifyApproval = false
 	ev.QuestionRequest = &captureQuestionReply{pending: true}
-	a.applyAgentEvent(th, m, ev, nil, false)
+	a.applyDesktopEventForTest(th, m, ev, nil, false)
 	if len(*got) != 2 {
 		t.Fatal("disabled question notifications still delivered")
 	}
@@ -65,7 +66,7 @@ func TestDesktopNotificationSecretQuestion(t *testing.T) {
 	a, got := newNotificationTestApp("en")
 	m := &Message{ID: "mock-reply", ThinkingLive: true}
 	th := &Thread{ID: "mock-thread", IsDemo: true, Messages: []*Message{m}}
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{
+	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{
 		{Prompt: "mock-private-prompt", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-prefill"}},
 	}}, nil, false)
 	if len(*got) != 1 || (*got)[0].Body != "Go to question" {
@@ -79,14 +80,14 @@ func TestDesktopNotificationQuestionAfterTurn(t *testing.T) {
 		m := &Message{ID: "mock-reply", ThinkingLive: true}
 		th := &Thread{ID: "mock-thread", Provider: ProviderAntigravity, IsDemo: true, Messages: []*Message{m}}
 		if structured {
-			a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions, Questions: mockAsyncQuestion().Questions}, nil, false)
+			a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, Questions: mockAsyncQuestion().Questions}, nil, false)
 		} else {
 			m.Text = "Which shape?\n\n- [1] Circle\n- [2] Square"
 		}
 		if len(*got) != 0 {
 			t.Fatal("question alerted before the card became interactive")
 		}
-		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+		a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 		if len(*got) != 1 || (*got)[0].Title != "Agent has a question" || (*got)[0].Body != "Which shape?" {
 			t.Fatalf("expected a question alert instead of task completion (structured %v), got %+v", structured, *got)
 		}
@@ -115,7 +116,7 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 	}
 	th.Messages = []*Message{msg}
 
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 
 	if len(*got) != 1 {
 		t.Fatalf("expected 1 notification, got %d", len(*got))
@@ -159,7 +160,7 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 
 	// Untitled thread whose Title duplicates shortBranch should omit duplicate title from Subtitle.
 	msg1 := &Message{ID: "m-1", Text: "已修复列表分页问题。", WorkDuration: "14s"}
-	a.applyAgentEvent(th, msg1, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg1, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 1 {
 		t.Fatalf("expected 1 notification, got %d", len(*got))
 	}
@@ -182,7 +183,7 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 	a.RenameTab.Draft = "分页修复"
 	a.commitRenameTab()
 	msg2 := &Message{ID: "m-2", Text: "补充了单元测试。", WorkDuration: "6s"}
-	a.applyAgentEvent(th, msg2, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg2, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("expected 2 notifications, got %d", len(*got))
 	}
@@ -212,7 +213,7 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 		CreatedPR: &PRBadge{Repo: "example/api", Number: "42", Title: "Add retry policy"},
 		Text:      "Opened pull request and verified checks.",
 	}
-	a.applyAgentEvent(th, msgPR, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msgPR, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 1 || !strings.HasPrefix((*got)[0].Body, "PR #42 · Add retry policy") {
 		t.Fatalf("expected PR summary in body, got %+v", *got)
 	}
@@ -226,20 +227,25 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 			{ID: "t2", Kind: "command", Label: "Run go test ./..."},
 		}},
 	}
-	a.applyAgentEvent(th, msgTools, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msgTools, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 || (*got)[1].Body != "Completed 2 actions · Run go test ./..." {
 		t.Fatalf("expected tool summary in body, got %+v", (*got)[1])
 	}
 
-	// Stop hook (no active RunHandle) reuses latest assistant reply preview.
+	// Engine Stop-hook notifications reuse the latest assistant reply preview.
 	th.Messages = []*Message{{ID: "m-last", Text: "Refactored cache invalidation logic."}}
-	a.handleHookEvent(agent.HookEvent{ThreadID: th.ID, EventName: "Stop"})
+	desktopNotifier{app: a}.OnThreadNotification(core.ThreadNotification{
+		Kind:    core.ThreadNotificationCompleted,
+		Thread:  core.Thread{ID: th.ID, Title: th.Title, Branch: th.Branch},
+		Message: core.Message{ID: "m-last", Role: "assistant", Text: "Refactored cache invalidation logic."},
+	})
 	if len(*got) != 3 {
 		t.Fatalf("expected 3 notifications, got %d", len(*got))
 	}
 	if (*got)[2].Title != "Task finished · example/api (ship)" || (*got)[2].Body != "Refactored cache invalidation logic." {
 		t.Fatalf("unexpected stop-hook notification: %+v", (*got)[2])
 	}
+
 }
 
 func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
@@ -259,8 +265,8 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 	// Failure notifies with the exact error instead of earlier partial text.
 	msgFail := &Message{ID: "m-fail", Text: "Started analyzing files..."}
-	a.applyAgentEvent(th, msgFail, agent.Event{Kind: agent.EventError, Err: "429 Too Many Requests: quota exceeded"}, nil, false)
-	a.applyAgentEvent(th, msgFail, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed}, nil, false)
+	a.applyDesktopEventForTest(th, msgFail, agent.Event{Kind: agent.EventError, Err: "429 Too Many Requests: quota exceeded"}, nil, false)
+	a.applyDesktopEventForTest(th, msgFail, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed}, nil, false)
 	if len(*got) != 1 {
 		t.Fatalf("expected 1 failure notification, got %d", len(*got))
 	}
@@ -273,7 +279,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 	// Interruption (max_tokens) notifies with exact reason.
 	msgInt := &Message{ID: "m-int"}
-	a.applyAgentEvent(th, msgInt, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnInterrupted, Text: "max_tokens"}, nil, false)
+	a.applyDesktopEventForTest(th, msgInt, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnInterrupted, Text: "max_tokens"}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("expected 2 notifications, got %d", len(*got))
 	}
@@ -286,7 +292,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 	// User-cancelled turn must NOT send a desktop notification.
 	msgCancel := &Message{ID: "m-cancel"}
-	a.applyAgentEvent(th, msgCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
+	a.applyDesktopEventForTest(th, msgCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("cancelled turn should not send notification, got %d", len(*got))
 	}
@@ -308,7 +314,7 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 	a.Threads = []*Thread{th}
 	msg := &Message{ID: "m-1"}
 
-	a.applyAgentEvent(th, msg, agent.Event{
+	a.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:             agent.EventApproval,
 		ApprovalID:       "ap-1",
 		ApprovalHeadline: "Run git push origin chore/deploy",
@@ -328,25 +334,25 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 		t.Fatalf("unexpected approval Body: %q", n.Body)
 	}
 
-	// Hook PreToolUse uses the same localized structure.
-	a.handleHookEvent(agent.HookEvent{
-		ThreadID:  th.ID,
-		EventName: "PreToolUse",
-		ToolName:  "Bash",
-		Command:   "rm -rf ./dist",
-	})
+	// Engine PreToolUse approvals use the same localized structure.
+	desktopNotifier{app: a}.OnApprovalRequested(core.Approval{
+		ID:       "ap-hook-2",
+		ThreadID: th.ID,
+		ToolName: "Bash",
+		Command:  "rm -rf ./dist",
+	}, 0, 0)
 	if len(*got) != 2 {
 		t.Fatalf("expected 2 approval notifications, got %d", len(*got))
 	}
-	if (*got)[1].Title != "需要审批 · example/core (deploy)" || (*got)[1].Body != "Run rm -rf ./dist" {
+	if (*got)[1].Title != "需要审批 · example/core (deploy)" || (*got)[1].Body != "rm -rf ./dist" {
 		t.Fatalf("unexpected PreToolUse notification: %+v", (*got)[1])
 	}
 
 	// Turning off settings suppresses notifications.
 	a.NotifyApproval = false
 	a.NotifyComplete = false
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalHeadline: "Run ls"}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalHeadline: "Run ls"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("disabled notification settings should suppress delivery, got %d", len(*got))
 	}

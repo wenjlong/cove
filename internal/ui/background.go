@@ -51,6 +51,9 @@ func (a *App) EnableBackgroundRuns(client backgroundClient) {
 		client: client, ctx: ctx, disconnect: disconnect,
 		sessionCacheGeneration: rand.Text(),
 	}
+	if a.Engine != nil {
+		a.Engine.SetSessionCacheGeneration(a.background.sessionCacheGeneration)
+	}
 }
 
 func (a *App) setPreventSleep(on bool) {
@@ -65,6 +68,9 @@ func (a *App) setBackgroundRuns(on bool) {
 	// Each runtime can retain an idle ACP process with this session ID. A
 	// subsequent turn after a switch must load the latest provider history.
 	a.background.sessionCacheGeneration = rand.Text()
+	if a.Engine != nil {
+		a.Engine.SetSessionCacheGeneration(a.background.sessionCacheGeneration)
+	}
 	a.savePreferences()
 }
 
@@ -147,6 +153,7 @@ func (a *App) launchBackgroundRun(th *Thread, msg *Message, req agent.RunRequest
 	}
 	run := a.attachBackgroundRun(th, msg)
 	saved := make(chan error, 1)
+	a.persistBackgroundThreadState(th)
 	// The service must not start until a fresh desktop can find the run ID.
 	a.savePreferencesAfter(func(err error) { saved <- err })
 	go func() {
@@ -246,7 +253,7 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 					return a.sendBackgroundAction(th, remote.DesktopAction{QuestionID: event.QuestionID, Answers: answers})
 				}}
 			}
-			a.applyAgentEventWithBaseline(th, target, event, baseline)
+			a.applyBackgroundClientEvent(th, target, event, baseline)
 
 		})
 	}
@@ -282,7 +289,7 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 			outcome = agent.TurnFailed
 			err = startErr
 		}
-		a.applyAgentEventWithBaseline(th, th.runningMessage, agent.Event{Kind: agent.EventError, Err: err.Error(), Outcome: outcome}, baseline)
+		a.applyBackgroundClientEvent(th, th.runningMessage, agent.Event{Kind: agent.EventError, Err: err.Error(), Outcome: outcome}, baseline)
 		a.finishBackgroundRun(th, msg, run, baseline, agent.Event{Kind: agent.EventDone, Outcome: outcome})
 	})
 }
@@ -293,9 +300,9 @@ func (a *App) finishBackgroundRun(th *Thread, msg *Message, run *backgroundRun, 
 	for _, reply := range backgroundReplies(th, msg) {
 		reply.clearAgentRequests()
 	}
-	a.applyAgentEventWithBaseline(th, th.runningMessage, event, baseline)
+	a.applyBackgroundClientEvent(th, th.runningMessage, event, baseline)
+	a.persistBackgroundThreadState(th)
 	// Retain the journal until the completed reply and cleared run ID are on disk.
-	th.savedMsgFP = ""
 	a.savePreferencesAfter(func(err error) {
 		if err == nil {
 			go a.background.client.Acknowledge(run.id)
@@ -424,8 +431,10 @@ func (a *App) applyBackgroundSteer(th *Thread, run *backgroundRun, steer remote.
 	th.Messages = append(th.Messages, user, reply)
 	th.runningMessage = reply
 	th.refreshRequestStatus()
+	if a.usingBackgroundClient() {
+		a.persistBackgroundThreadState(th)
+	}
 	a.savePreferences()
-	a.publishRemoteEvent("message.created", map[string]string{"thread_id": th.ID})
 }
 
 func backgroundReplies(th *Thread, first *Message) []*Message {

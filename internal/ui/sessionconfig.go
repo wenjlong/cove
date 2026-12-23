@@ -19,6 +19,7 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 		}
 	}
 	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
+		a.prepareEngineThreadForTurn(th)
 		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
 		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
 		catalog.modes = config.Modes
@@ -36,6 +37,7 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 			}
 		}
 	}
+	a.prepareEngineThreadForTurn(th)
 }
 
 func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
@@ -57,6 +59,7 @@ func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
 				components.GhostButton(pal, choice.Label, nil, pal.Text, choice.Value == selected).
 					Key("context-window-" + choice.Value).OnClick(func() {
 					th.ContextWindowID = choice.Value
+					a.prepareEngineThreadForTurn(th)
 					a.savePreferences()
 					a.closeModelPicker()
 					a.markChat()

@@ -1,7 +1,6 @@
 package coveui
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"path"
@@ -12,7 +11,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
-	"cove/internal/core"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -3915,33 +3913,17 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	if t.background != nil && ap.HookApprovalID != "" {
 		return a.sendBackgroundAction(t, remote.DesktopAction{ApprovalID: ap.HookApprovalID, Decision: decision})
 	}
-	if !t.IsDemo && a.Engine != nil && ap.HookApprovalID != "" {
-		decStr := "approved"
-		switch decision {
-		case agent.ApprovalAllowAlways:
-			decStr = "always_allowed"
-		case agent.ApprovalDeny:
-			decStr = "denied"
-		}
-		if _, err := a.Engine.ResolveApproval(ap.HookApprovalID, decStr); err == nil {
-			ap.State = ApprovalApproved
-			outcome := "approved"
-			if decision == agent.ApprovalDeny {
-				ap.State = ApprovalDenied
-				outcome = "denied"
-			}
-			if tool := approvalTool(m, ap); tool != nil {
-				tool.Approval = outcome
-			}
-			t.refreshRequestStatus()
-			return true
-		} else if errors.Is(err, core.ErrApprovalResolved) {
+	if handled, resolved := a.engineResolveApproval(t, ap, decision); handled {
+		if !resolved {
 			return false
 		}
+		a.applyApprovalDecision(t, m, ap, decision)
+		return true
 	}
 	approved := decision != agent.ApprovalDeny
-	if ap.HookApprovalID != "" && !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision) {
-		if a.HookServer == nil || !a.HookServer.ResolveApproval(ap.HookApprovalID, approved) {
+	if ap.HookApprovalID != "" && (t.RunHandle == nil || !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision)) {
+		hs := a.hookServer()
+		if hs == nil || !hs.ResolveApproval(ap.HookApprovalID, approved) {
 			return false
 		}
 	}
@@ -3959,9 +3941,8 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
-
+	a.persistEngineMessageSidecars(t, m)
 	t.refreshRequestStatus()
-	a.publishRemoteEvent("approval.resolved", map[string]string{"thread_id": t.ID, "id": ap.ID})
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {
@@ -4118,8 +4099,10 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 				components.GhostButton(pal, a.t("chat.queueClear"), nil, pal.TextMuted, false).
 					Key("qm-clear-" + t.ID).
 					OnClick(func() {
-						t.Queue = nil
-						a.publishQueue(t)
+						if !a.engineClearQueue(t) {
+							t.Queue = nil
+							a.publishQueue(t)
+						}
 						a.markChat()
 					})
 			}
@@ -4568,7 +4551,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)
 												}
-												a.stopThreadRun(t, liveMsg)
+												a.stopActiveThreadTurn(t, liveMsg)
 											})
 										return
 									}
@@ -4580,7 +4563,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)
 												}
-												a.stopThreadRun(t, liveMsg)
+												a.stopActiveThreadTurn(t, liveMsg)
 											})
 										return
 									}

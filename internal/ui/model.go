@@ -372,6 +372,7 @@ type Message struct {
 	retryNeedsResult   bool
 	PlanSteps          []PlanStep
 	PlanOpen           bool
+	planSeen           bool // Sidecar: first live plan opens automatically.
 	Questions          *QuestionCardState
 	LiveQuestions      []*QuestionCardState
 	Usage              *MessageUsage
@@ -539,9 +540,6 @@ type Thread struct {
 	outputRev         *ui.Signal[int]
 	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
-	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
-	savedMsgQuickSig  uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
-	savedMsgTurnRev   int
 	updatedAt         time.Time // Cached last-modified timestamp for mobile snapshots (avoids UI-thread os.Stat)
 	ExternalSource    string
 	ExternalID        string

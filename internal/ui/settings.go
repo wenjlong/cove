@@ -7,6 +7,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/extsync"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -1167,6 +1168,7 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 				return
 			}
 			a.EnabledAgents[prov] = next
+			a.updateEngineHostSettings(core.HostSettingsUpdate{EnabledAgents: a.enabledAgentIDs()})
 			if next {
 				a.offerHistory(prov)
 			}
@@ -1779,6 +1781,8 @@ func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
 				ui.Box().Style(s.Width(250)).Children(func() {
 					components.TextField(pal, "set-wt-root", a.sig.worktreeRoot, "~/.worktrees").OnSubmit(func() {
 						a.WorktreeRoot = a.sig.worktreeRoot.Peek()
+						root := a.WorktreeRoot
+						a.updateEngineHostSettings(core.HostSettingsUpdate{WorktreeRoot: &root})
 						a.savePreferences()
 					})
 				})
@@ -1798,6 +1802,8 @@ func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
 			components.SettingRow(pal, setupT, setupD, func() {
 				components.Switch(pal, "sw-setup", a.sig.runSetupScript, setupT, func(next bool) {
 					a.RunSetupScript = next
+					setup := next
+					a.updateEngineHostSettings(core.HostSettingsUpdate{RunSetupScript: &setup})
 					a.savePreferences()
 				})
 			})
@@ -1808,8 +1814,8 @@ func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
 
 func (a *App) claudeHookSnippet() string {
 	baseURL := "http://127.0.0.1:" + a.HookPort
-	if a.HookServer != nil {
-		baseURL = a.HookServer.BaseURL()
+	if hs := a.hookServer(); hs != nil {
+		baseURL = hs.BaseURL()
 	}
 	return `{
   "hooks": {
@@ -1902,8 +1908,8 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 		}
 		if sHk {
 			endpoint := "http://127.0.0.1:" + a.HookPort + "/hook/<thread-id>"
-			if a.HookServer != nil {
-				endpoint = a.HookServer.BaseURL() + "/hook/<thread-id>"
+			if hs := a.hookServer(); hs != nil {
+				endpoint = hs.BaseURL() + "/hook/<thread-id>"
 			}
 			components.SettingRow(pal, hkT, hkD+"\n"+endpoint, func() {
 				hookCopied := a.isCopied("copy-hook-json")

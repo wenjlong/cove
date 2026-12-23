@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"cove/internal/agent"
@@ -229,46 +230,57 @@ func TestHasImageCandidateIncludesSVG(t *testing.T) {
 	}
 }
 
-func TestThreadMessagesQuickSigTracksAllPersistedFields(t *testing.T) {
+func TestSavePreferencesPersistsAllMessageFieldsThroughEngine(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.PrefsPath = prefsPath
 	th := &Thread{
-		ID: "t-sig",
+		ID:        "t-sig",
+		Title:     "Persistence fields",
+		Workspace: WorkspaceQuick,
+		Provider:  ProviderClaude,
 		Messages: []*Message{{
-			ID:        "m-1",
-			Text:      "abc",
-			CI:        []config.SavedCI{{Branch: "main", Head: "111", Result: ""}},
-			CreatedPR: &PRBadge{Number: "42", URL: "https://example.com/pr/42", Title: "Init"},
+			ID:           "m-1",
+			Text:         "abc",
+			WorkDuration: "2s",
+			CI:           []config.SavedCI{{Branch: "main", Head: "111", Result: "", URL: "https://example.com/pr/42"}},
+			CreatedPR:    &PRBadge{Number: "42", URL: "https://example.com/pr/42", Title: "Init"},
 			Tools: &ToolCallGroup{
-				Items: []*ToolCallItem{{ID: "tool-1", Label: "Bash", Detail: "hello"}},
+				Items: []*ToolCallItem{{ID: "tool-1", Label: "Bash", Target: "sample", Summary: "run", Detail: "hello"}},
 			},
 		}},
 	}
-	base := threadMessagesQuickSig(th)
+	app.Threads = []*Thread{th}
+	app.savePreferences()
 
-	// Same-length interior text edit must change quickSig.
+	loaded, err := config.Load(prefsPath)
+	if err != nil || len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 {
+		t.Fatalf("unexpected persisted messages: %+v, %v", loaded.Threads, err)
+	}
+	msg := loaded.Threads[0].Messages[0]
+	if msg.Text != "abc" || msg.WorkDuration != "2s" || len(msg.CI) != 1 ||
+		msg.CI[0].URL != "https://example.com/pr/42" || msg.CreatedPR == nil || msg.CreatedPR.Title != "Init" ||
+		len(msg.Tools) != 1 || msg.Tools[0].Target != "sample" || msg.Tools[0].Summary != "run" || msg.Tools[0].Detail != "hello" {
+		t.Fatalf("desktop save skipped persisted fields: %+v", msg)
+	}
+
+	// Same-length interior text edits and field mutations are never skipped.
 	th.Messages[0].Text = "axc"
-	if got := threadMessagesQuickSig(th); got == base {
-		t.Fatalf("expected same-length interior Text edit to change quickSig")
-	}
-	base = threadMessagesQuickSig(th)
-
-	// Binding CI check URL without changing Result must change quickSig.
-	th.Messages[0].CI[0].URL = "https://example.com/pr/42"
-	if got := threadMessagesQuickSig(th); got == base {
-		t.Fatalf("expected CI check URL mutation to change quickSig")
-	}
-	base = threadMessagesQuickSig(th)
-
-	// Same-length tool Detail mutation must change quickSig.
+	th.Messages[0].CI[0].Result = "passed"
 	th.Messages[0].Tools.Items[0].Detail = "world"
-	if got := threadMessagesQuickSig(th); got == base {
-		t.Fatalf("expected same-length tool Detail mutation to change quickSig")
-	}
-	base = threadMessagesQuickSig(th)
-
-	// CreatedPR URL mutation must change quickSig.
 	th.Messages[0].CreatedPR.URL = "https://example.com/pr/43"
-	if got := threadMessagesQuickSig(th); got == base {
-		t.Fatalf("expected CreatedPR URL mutation to change quickSig")
+	if !app.persistEngineThreadTranscript(th) {
+		t.Fatal("transcript mutation was rejected by Engine")
+	}
+	app.savePreferences()
+	loaded, err = config.Load(prefsPath)
+	if err != nil || len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 {
+		t.Fatalf("unexpected persisted messages after edits: %+v, %v", loaded.Threads, err)
+	}
+	msg = loaded.Threads[0].Messages[0]
+	if msg.Text != "axc" || msg.CI[0].Result != "passed" || msg.Tools[0].Detail != "world" || msg.CreatedPR.URL != "https://example.com/pr/43" {
+		t.Fatalf("edited message fields were skipped: %+v", msg)
 	}
 }
 

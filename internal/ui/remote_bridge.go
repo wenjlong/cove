@@ -50,9 +50,6 @@ type remoteSyncState struct {
 	qrSVGURI     string
 	qrSVG        *ui.SVG
 	errMsg       string
-
-	lastDeltaMu sync.Mutex
-	lastDeltaAt map[string]time.Time
 }
 
 // StartRemoteServer starts Cove's embedded LAN HTTP + SSE server inside the
@@ -91,7 +88,6 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	pairCode := auth.CreatePairingCode(10 * time.Minute)
 
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
 	handler := remote.NewServer(eng, auth)
 	serverCtx, serverCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
@@ -255,7 +251,6 @@ func (a *App) RemoteQRSVG() *ui.SVG {
 // by this App's canonical core.Engine without opening a network socket.
 func (a *App) RemoteHandler(auth *remote.AuthStore) http.Handler {
 	eng := a.ensureEngine()
-	a.syncEngineReposAndPrefs(eng)
 	a.remote.mu.Lock()
 	a.remote.auth = auth
 	a.remote.mu.Unlock()
@@ -834,44 +829,6 @@ func (a *App) RemotePairingURL() string {
 	a.remote.mu.RLock()
 	defer a.remote.mu.RUnlock()
 	return a.remote.pairingURL
-}
-
-// publishRemoteEvent broadcasts an immediate real-time SSE update to all paired phones.
-func (a *App) publishRemoteEvent(kind string, payload any) {
-	a.remote.mu.RLock()
-	bus := a.remote.bus
-	a.remote.mu.RUnlock()
-	if bus == nil {
-		return
-	}
-	bus.Publish(kind, payload)
-}
-
-// publishRemoteDelta broadcasts streaming text/thinking deltas throttled to ~80ms
-// per thread so mobile UI stays live and smooth without saturating SSE.
-func (a *App) publishRemoteDelta(threadID string) {
-	a.remote.mu.RLock()
-	bus := a.remote.bus
-	a.remote.mu.RUnlock()
-	if bus == nil || threadID == "" {
-		return
-	}
-
-	now := time.Now()
-	a.remote.lastDeltaMu.Lock()
-	if a.remote.lastDeltaAt == nil {
-		a.remote.lastDeltaAt = make(map[string]time.Time)
-	}
-	if prev, ok := a.remote.lastDeltaAt[threadID]; ok && now.Sub(prev) < 80*time.Millisecond {
-		a.remote.lastDeltaMu.Unlock()
-		return
-	}
-	a.remote.lastDeltaAt[threadID] = now
-	a.remote.lastDeltaMu.Unlock()
-
-	bus.Publish("message.delta", map[string]any{
-		"thread_id": threadID,
-	})
 }
 
 // runOnUISync executes fn safely on the MyGo UI thread and waits for completion.

@@ -117,7 +117,7 @@ func TestCodexAsyncQuestionBackgroundFailure(t *testing.T) {
 			th.Messages = []*Message{msg}
 			run := app.attachBackgroundRun(th, msg)
 			close(run.ready)
-			app.applyAgentEvent(th, msg, mockAsyncQuestion(), nil, false)
+			app.applyDesktopEventForTest(th, msg, mockAsyncQuestion(), nil, false)
 			app.Sync()
 			tester.Frame()
 			card := msg.LiveQuestions[0]
@@ -160,7 +160,7 @@ func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
 	}
 	first := newApp(prefs)
 	thread := first.threadByID("th-1")
-	first.launchAgentTurnWithImages(thread, thread.Messages[1], "synthetic prompt", nil)
+	first.launchBackgroundClientTurn(thread, thread.Messages[1], "synthetic prompt", nil)
 	next(client.watchStarted)
 	id := <-client.started
 	first.Close()
@@ -255,11 +255,21 @@ func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 	local := &captureRunner{finished: finished}
 	reopened.Runner = local
 	thread := reopened.threadByID("th-1")
-	reopened.launchAgentTurnWithImages(thread, thread.Messages[1], "synthetic prompt", nil)
+	if thread == nil {
+		t.Fatal("restored thread missing")
+	}
+	reopened.dispatchQueuedMessage(reopened.activeTab(), thread, QueuedMessage{Text: "synthetic prompt"})
 	select {
 	case <-finished:
-		if got := thread.Messages[1].Text; got != "Synthetic reply for synthetic prompt" {
+		waitUntil(t, "local Engine reply projection", func() bool {
+			msgs := thread.Messages
+			return len(msgs) >= 2 && msgs[len(msgs)-1].Text == "Synthetic reply for synthetic prompt"
+		})
+		if got := thread.Messages[len(thread.Messages)-1].Text; got != "Synthetic reply for synthetic prompt" {
 			t.Fatalf("local reply = %q", got)
+		}
+		if len(local.requests) == 0 {
+			t.Fatal("local turn never reached Engine runner")
 		}
 		if got := local.requests[0].SessionCacheGeneration; got != reopened.background.sessionCacheGeneration ||
 			got == "" || got == app.background.sessionCacheGeneration {
@@ -320,7 +330,7 @@ func TestBackgroundChatResubmitsPendingStartAfterReopen(t *testing.T) {
 	first.ApplyPreferences(path, prefs)
 	first.EnableBackgroundRuns(firstClient)
 	thread := first.threadByID("th-1")
-	first.launchAgentTurnWithImages(thread, thread.Messages[1], "synthetic prompt", nil)
+	first.launchBackgroundClientTurn(thread, thread.Messages[1], "synthetic prompt", nil)
 	wait(firstClient.startRequests)
 	first.Close()
 	prefs, err := config.Load(path)

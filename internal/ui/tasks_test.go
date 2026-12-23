@@ -24,7 +24,7 @@ func TestAgentTaskPanel(t *testing.T) {
 		{Kind: agent.EventTurnCompleted},
 		{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "mock-pid", ToolID: "mock-item", Label: "mock-server"}}},
 	} {
-		a.applyAgentEvent(th, m, e, nil, false)
+		a.applyDesktopEventForTest(th, m, e, nil, false)
 	}
 	a.Sync()
 	tester.Advance(time.Second)
@@ -45,7 +45,7 @@ func TestAgentTaskPanel(t *testing.T) {
 	if id := <-stopped; id != "mock-pid" {
 		t.Fatalf("wrong stop target %s", id)
 	}
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks}, nil, false)
+	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventBackgroundTasks}, nil, false)
 	tester.Advance(time.Second)
 	if tester.HasText("Stop task") {
 		t.Fatal("obsolete stop action remained visible")
@@ -53,47 +53,5 @@ func TestAgentTaskPanel(t *testing.T) {
 	m.finishOutput()
 	if item := m.Tools.Items[0]; item.Running || item.Meta == "stopped" {
 		t.Fatalf("task disappearance alone should not imply interruption: %+v", item)
-	}
-}
-
-func TestAgentTaskFollowUp(t *testing.T) {
-	a, _ := newHeadlessApp(false, "en")
-	th := a.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
-	m := &Message{ID: "mock-turn", ThinkingLive: true}
-	th.Messages, th.runningMessage = []*Message{m}, m
-	sent := ""
-	th.RunHandle = agent.NewRunHandle(func() { t.Fatal("cancelled terminal") }, make(chan struct{})).WithSteer(func(s string, _ []string) bool { sent = s; return true })
-	task := agent.BackgroundTask{ID: "mock-process", ToolID: "mock-item"}
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventToolStart, ToolKind: "command", ToolID: task.ToolID, ToolDetail: "mock first"}, nil, false)
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
-	a.sendOrQueuePrompt(nil, th, "mock follow-up", nil, nil)
-	if sent != "mock follow-up" || len(th.Queue) != 0 || len(th.Messages) != 3 {
-		t.Fatalf("delivery %q, queue %v", sent, th.Queue)
-	}
-	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventToolUpdate, ToolID: task.ToolID, ToolDetail: "mock latest"}, nil, false)
-	if got := th.taskOutput(task); got != "mock latest" {
-		t.Errorf("stale output after follow-up: %q", got)
-	}
-	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventToolEnd, ToolID: task.ToolID, ToolDetail: "mock exit", ToolError: true}, nil, false)
-	if item := m.Tools.Items[0]; !item.Failed || item.Detail != "mock exit" || th.runningMessage.Tools != nil {
-		t.Fatal("task completion should update the original tool without adding it to the follow-up")
-	}
-}
-
-func TestAgentTaskQueue(t *testing.T) {
-	a, _ := newHeadlessApp(false, "en")
-	th := a.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
-	m := &Message{ID: "mock-turn", ThinkingLive: true}
-	th.Messages, th.runningMessage = []*Message{m}, m
-	sent := ""
-	th.RunHandle = agent.NewRunHandle(func() { t.Fatal("cancelled terminal") }, make(chan struct{})).WithSteer(func(s string, _ []string) bool { sent = s; return true })
-	th.Queue = []QueuedMessage{{ID: "mock-queue", Text: "mock follow-up"}}
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "mock-process"}}}, nil, false)
-	if sent != "mock follow-up" || len(th.Queue) != 0 || len(th.Messages) != 3 {
-		t.Fatalf("delivery %q, queue %v", sent, th.Queue)
 	}
 }

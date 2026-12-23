@@ -12,7 +12,7 @@ func (t *Thread) goalSeconds(now time.Time) int64 {
 	if t.StartedAt.After(since) {
 		since = t.StartedAt
 	}
-	if t.goal.Status == "active" && t.RunHandle != nil && !since.IsZero() {
+	if t.goal.Status == "active" && engineTurnActiveAt(t) && !since.IsZero() {
 		sec += max(0, int64(now.Sub(since)/time.Second))
 	}
 	return sec
@@ -20,7 +20,7 @@ func (t *Thread) goalSeconds(now time.Time) int64 {
 
 func (t *Thread) finishGoalTurn() {
 	t.pendingGoal = ""
-	if t.goal == nil || t.goal.Status != "active" || t.RunHandle == nil {
+	if t.goal == nil || t.goal.Status != "active" || !engineTurnActiveAt(t) {
 		return
 	}
 	snapshot := *t.goal
@@ -104,6 +104,7 @@ func (a *App) applyGoalReport(t *Thread, msg *Message, ev agent.Event) {
 	}
 	a.syncAgentEvent(t, msg, agent.EventGoal)
 	if !t.IsDemo {
+		a.persistBackgroundThreadState(t)
 		a.savePreferences()
 	}
 }

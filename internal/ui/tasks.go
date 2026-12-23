@@ -85,22 +85,32 @@ func (t *Thread) taskOutput(task agent.BackgroundTask) string {
 }
 
 func (a *App) stopAgentTask(t *Thread, id string) {
+	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+		go func() {
+			if !a.engineStopTask(t, id) {
+				a.runOnUI(func() { a.toast(a.t("chat.stopTaskFailed")) })
+			}
+		}()
+		return
+	}
 	handle := t.RunHandle
 	go func() {
-		if !handle.StopTask(id) {
-			a.runOnUI(func() {
-				if t.RunHandle == handle {
-					a.toast(a.t("chat.stopTaskFailed"))
-				}
-			})
+		if handle.StopTask(id) {
+			return
 		}
+		a.runOnUI(func() {
+			if t.RunHandle == handle {
+				a.toast(a.t("chat.stopTaskFailed"))
+			}
+		})
 	}()
 }
 
 // A completed reply can still own a live task monitor. A normal follow-up
 // must reach the same provider without waiting for a long-lived command.
 func (t *Thread) monitoringTasks() bool {
-	return len(t.tasks) > 0 && t.runningMessage != nil && t.runningMessage.activityComplete && t.Status == StatusRunning && t.RunHandle != nil
+	return len(t.tasks) > 0 && t.runningMessage != nil && t.runningMessage.activityComplete && t.Status == StatusRunning &&
+		(t.RunHandle != nil || engineTurnActiveAt(t))
 }
 
 func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool {
@@ -119,5 +129,11 @@ func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool
 		a.steerBackgroundRun(t, msg)
 		return true
 	}
-	return a.trySteerActiveRun(tab, t, t.runningMessage, msg)
+	if a.engineTurnEligible(t) {
+		if a.engineThreadActive(t) {
+			return a.engineContinueTaskPrompt(t, msg)
+		}
+		return false
+	}
+	return false
 }

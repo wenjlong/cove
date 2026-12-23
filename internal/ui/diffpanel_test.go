@@ -104,12 +104,8 @@ func TestTurnSummaryKeepsCountsAcrossLaterEdits(t *testing.T) {
 	if block.Files[0].Added != 2 {
 		t.Errorf("turn includes both committed and pending additions, got +%d", block.Files[0].Added)
 	}
-	before := threadMessagesFingerprint(th)
 	th.Files = []*DiffFile{newDiffFile(turn.Name, turn.Path, "D", turn.NewContent, "")}
-	if before != threadMessagesFingerprint(th) {
-		t.Error("later edits changed the saved turn fingerprint")
-	}
-	if f := buildSavedMessages(th)[0].ChangedFiles[0]; f.ChangeKind != "M" || f.Added != 2 || f.Deleted != 0 {
+	if f := savedMessagesForTest(t, a, th)[0].ChangedFiles[0]; f.ChangeKind != "M" || f.Added != 2 || f.Deleted != 0 {
 		t.Fatalf("saved turn contains later edits: %+v", f)
 	}
 }

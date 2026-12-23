@@ -55,6 +55,19 @@ func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func(
 	}
 }
 
+// waitUntil spins without a mounted tester until a background Engine turn
+// settles. It never sleeps; runtime.Gosched lets runner goroutines progress.
+func waitUntil(t *testing.T, description string, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", description)
+		}
+		runtime.Gosched()
+	}
+}
+
 func TestRunOnUIAppliesCallbacksDuringFrame(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	posted := make(chan struct{})
@@ -802,7 +815,7 @@ func (m *mockAgentRunner) Start(_ context.Context, req agent.RunRequest, onEvent
 			}
 		}
 	}()
-	return &agent.RunHandle{}, nil
+	return agent.NewRunHandle(func() {}, done), nil
 }
 
 func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
@@ -867,14 +880,16 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 		t.Fatalf("click Start worktree: %v", err)
 	}
 
-	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
-	<-runner.doneCh
-	tester.Frame()
-
 	th := app.activeThread()
 	if th == nil || th.IsDemo {
 		t.Fatalf("expected real thread active, got %+v", th)
 	}
+	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
+	<-runner.doneCh
+	tester.Frame()
+	frameUntil(t, tester, "first mock agent turn projection", func() bool {
+		return th.Status == StatusReady && th.SessionID == "mock-session-77" && len(th.Messages) >= 2
+	})
 	if th.SessionID != "mock-session-77" {
 		t.Fatalf("expected captured SessionID mock-session-77, got %q", th.SessionID)
 	}
@@ -896,6 +911,9 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	frameUntil(t, tester, "second mock agent turn", func() bool { return len(runner.doneCh) > 0 })
 	<-runner.doneCh
 	tester.Frame()
+	frameUntil(t, tester, "second mock agent turn projection", func() bool {
+		return th.Status == StatusReady && len(th.Messages) >= 4
+	})
 
 	runner.mu.Lock()
 	reqs := append([]agent.RunRequest(nil), runner.requests...)
@@ -1032,8 +1050,8 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
-			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
+			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
 			tester.Frame()
 
 			if th.cancelTUIStart != nil || len(commands) != 0 {
@@ -1043,7 +1061,7 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 			if tc.background {
 				app.finishBackgroundRun(th, msg, th.background, turnDiffBaseline{}, done)
 			} else {
-				app.applyAgentEvent(th, msg, done, nil, false)
+				app.applyDesktopEventForTest(th, msg, done, nil, false)
 			}
 			tester.Frame()
 			if tc.back {
@@ -1086,10 +1104,9 @@ func TestTUIWaitsForQueuedTurns(t *testing.T) {
 	second := <-runner
 	second(agent.Event{Kind: agent.EventSession, SessionID: "mock-second"})
 	second(agent.Event{Kind: agent.EventDone})
-	tester.Frame()
-	if !strings.Contains(th.AgentTermCmd, "--resume mock-second") {
-		t.Fatalf("expected the final session after queued turns, got %q", th.AgentTermCmd)
-	}
+	frameUntil(t, tester, "final TUI resume after queued turns", func() bool {
+		return strings.Contains(th.AgentTermCmd, "--resume mock-second")
+	})
 }
 
 func TestTUIRequiresSessionForChatHistory(t *testing.T) {
@@ -1155,7 +1172,7 @@ func TestTUIWaitsForStoppedChatToExit(t *testing.T) {
 			launches++
 			return nil, fmt.Errorf("mock PTY")
 		}
-		app.stopThreadRun(th, nil)
+		app.stopActiveThreadTurn(th, nil)
 		app.ensureAgentTUI(th, false)
 		synctest.Wait()
 		if launches != 0 {
@@ -2765,7 +2782,9 @@ type scriptedAgentRunner struct {
 }
 
 func (s *scriptedAgentRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		s.mu.Lock()
 		fn := s.onTurn
 		s.mu.Unlock()
@@ -2777,7 +2796,7 @@ func (s *scriptedAgentRunner) Start(_ context.Context, req agent.RunRequest, onE
 			s.doneCh <- struct{}{}
 		}
 	}()
-	return &agent.RunHandle{}, nil
+	return agent.NewRunHandle(func() {}, done), nil
 }
 
 func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
@@ -2851,7 +2870,7 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 	}
 	reply1 := &Message{ID: app.nextID("msg-a"), ThinkingLive: true}
 	th.Messages = append(th.Messages, &Message{ID: app.nextID("msg-u"), IsUser: true, Text: "What is this project?"}, reply1)
-	app.launchAgentTurn(th, reply1, "What is this project?")
+	app.launchLocalTurnForTest(th, reply1, "What is this project?")
 
 	select {
 	case <-runner.doneCh:
@@ -2893,7 +2912,7 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 
 	reply2 := &Message{ID: app.nextID("msg-a"), ThinkingLive: true}
 	th.Messages = append(th.Messages, &Message{ID: app.nextID("msg-u"), IsUser: true, Text: "Update notes.md"}, reply2)
-	app.launchAgentTurn(th, reply2, "Update notes.md")
+	app.launchLocalTurnForTest(th, reply2, "Update notes.md")
 
 	select {
 	case <-runner.doneCh:
@@ -3110,15 +3129,15 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	}
 
 	// Simulate streaming reasoning + tool/command events while the turn is still running.
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "tc-live-1",
 		ToolKind:   "command",
 		ToolLabel:  "run_command gh issue view 810",
 		ToolDetail: "issue details output",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "tc-live-2",
 		ToolKind:   "file",
@@ -3160,7 +3179,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	if msg.Tools.Open || tester.HasText("正在运行 gh issue view 810") {
 		t.Fatalf("expected tool rail collapsed after clicking %q during execution (Open=%v)", groupSummary, msg.Tools.Open)
 	}
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "tc-live-3",
 		ToolKind:  "command",
@@ -3196,7 +3215,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 
 	// 3. Collapse and re-expand outer Level-0 "工作中…" header while still running.
 	clickDuringOutput(t, tester, "工作中…", func() {
-		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
+		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
 	})
 	if tester.HasText(updatedSummary) {
 		t.Fatalf("expected outer live work-log collapsed after clicking 工作中…")
@@ -3491,7 +3510,7 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 	msg := &Message{ID: "msg-live-ap", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
 
-	app.launchAgentTurn(th, msg, "open PR")
+	app.launchLocalTurnForTest(th, msg, "open PR")
 
 	frameUntil(t, tester, "pending approval", func() bool {
 		return msg.pendingApproval() != nil && th.Status == StatusWaiting
@@ -3551,7 +3570,7 @@ func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 		"(editor): keep caret after checkbox`",
 	}
 	for _, ch := range chunks {
-		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
+		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
 	}
 
 	want := "PR 已成功创建：https://example.com/pr/814\n- **分支**: `feat/demo` → `v2`\n- **标题**：`fix(editor): keep caret after checkbox`"
@@ -3560,8 +3579,8 @@ func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 	}
 
 	// Only when a tool phase intervenes between two text blocks should a paragraph break be inserted.
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
 	if !strings.HasSuffix(msg.Text, "\n\nFollow-up after tool.") {
 		t.Fatalf("expected paragraph break after tool phase, got %q", msg.Text)
 	}
@@ -3660,8 +3679,8 @@ func TestLiveReasoningDefaultsCollapsedAndExpandsOnClick(t *testing.T) {
 	msg := &Message{ID: "msg-rs-def", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
 
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
 
 	tester.Frame()
 	if msg.Reasoning.Open || msg.Tools.Items[0].Open {
@@ -3691,33 +3710,33 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	msg := &Message{ID: "msg-rich-1", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
 
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventPlan,
 		PlanSteps: []agent.PlanStep{
 			{Title: "Inspect stream parsers", Status: "done"},
 			{Title: "Open pull request", Status: "in_progress"},
 		},
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "sub-1",
 		ToolKind:  "subagent",
 		ToolLabel: "subagent · Codebase Researcher",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolStart,
 		ToolID:       "edit-fail-1",
 		ToolParentID: "sub-1",
 		ToolKind:     "edit",
 		ToolLabel:    "edit_file readonly.go",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "edit-fail-1",
 		ToolError:  true,
 		ToolDetail: "PermissionError: file is read-only",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolStart,
 		ToolID:      "pr-1",
 		ToolKind:    "search",
@@ -3726,7 +3745,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}, nil, false)
 	tester.Frame()
 	zero := 0
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "pr-1",
 		ToolExitCode: &zero,
@@ -3736,28 +3755,28 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if !tester.HasText("已创建 example-project#42 · Synthetic update") {
 		t.Error("expected the PR link in the reply as soon as the tool finishes")
 	}
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventStatus,
 		Text: "Context compacted",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventStatus,
 		StatusKey:  "chat.grok.subagentFinished",
 		ToolDetail: "Checked fixture",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventText,
 		Text: "All changes pushed",
 	}, nil, false)
 	tester.Advance(300 * time.Millisecond)
 	clickDuringOutput(t, tester, "已创建 example-project#42 · Synthetic update", func() {
-		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
+		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
 	})
 	if openedURL != "https://github.com/example-owner/example-project/pull/42" {
 		t.Error("expected the PR link to work while the reply streams")
 	}
 	openedURL = ""
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventUsage,
 		Usage: &agent.UsageStats{
 			InputTokens:  12000,
@@ -3766,7 +3785,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 			CostUSD:      0.04,
 		},
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	// Expand work-log so we can also assert failed tool badge and subagent row render.
 	msg.WorkOpen = true
 	msg.Tools.Open = true
@@ -3870,7 +3889,7 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 
 	msg := &Message{ID: "msg-commit-turn", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
-	app.launchAgentTurn(th, msg, "edit and commit main.go")
+	app.launchLocalTurnForTest(th, msg, "edit and commit main.go")
 
 	frameUntil(t, tester, "completed turn with committed changes", func() bool {
 		return msg.InlineDiff != nil && len(msg.InlineDiff.Files) > 0 && th.Status == StatusReady
@@ -4014,7 +4033,7 @@ func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message
 
 	msg := &Message{ID: "msg-turn", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
-	app.launchAgentTurn(th, msg, "run git action")
+	app.launchLocalTurnForTest(th, msg, "run git action")
 
 	frameUntil(t, tester, "post-turn diff refresh", func() bool { return len(diffDone) > 0 })
 	return msg
@@ -4382,9 +4401,9 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	// Wait for turn1's stale EventDone to flush and confirm turn2 stays active.
 	<-turn1.done
 	tester.Frame()
-	stillRunning := th.Status == StatusRunning && th.RunHandle != nil
+	stillRunning := th.Status == StatusRunning && th.RunHandle == nil && th.runningMessage != nil && th.runningMessage.ThinkingLive
 	if !stillRunning {
-		t.Fatalf("stale EventDone from cancelled turn1 must not clobber active steered turn2 (status=%v handle=%v)", th.Status, th.RunHandle)
+		t.Fatalf("stale EventDone from cancelled turn1 must not clobber active steered turn2 (status=%v handle=%v running=%v)", th.Status, th.RunHandle, th.runningMessage)
 	}
 
 	// 3. Queue another prompt, then click Stop -> Turn 2 stops and queued item stays waiting (no auto-drain on explicit Stop).
@@ -4844,7 +4863,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	msg := th.Messages[1]
 
 	// 1. Live shell tool starts as bare "shell", then updates to the actual command while still running.
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "oc-sh-1",
 		ToolKind:  "command",
@@ -4855,7 +4874,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 		t.Fatalf("expected initial semantic running shell label")
 	}
 
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolUpdate,
 		ToolID:      "oc-sh-1",
 		ToolKind:    "command",
@@ -4869,7 +4888,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}
 
 	exitZero := 0
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "oc-sh-1",
 		ToolKind:     "command",
@@ -4881,14 +4900,14 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}, nil, false)
 
 	// 2. Grep tool shows pattern + scope on the row and clean output inside the single expanded box.
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "oc-grep-1",
 		ToolKind:   "search",
 		ToolLabel:  "grep TODO · internal/ui",
 		ToolDetail: "pattern: TODO\npath: internal/ui",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "oc-grep-1",
 		ToolKind:   "search",
@@ -4899,14 +4918,14 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 
 	// 3. Failing shell command with non-zero exit code.
 	exitFail := 1
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolStart,
 		ToolID:      "oc-sh-2",
 		ToolKind:    "command",
 		ToolLabel:   "CGO_ENABLED=0 go test ./internal/ui",
 		ToolCommand: "CGO_ENABLED=0 go test ./internal/ui",
 	}, nil, false)
-	app.applyAgentEvent(th, msg, agent.Event{
+	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "oc-sh-2",
 		ToolKind:     "command",
@@ -5525,7 +5544,7 @@ func TestThreadUnreadMenuAndBackgroundCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			tester.SetWindowActive(false)
-			app.applyAgentEvent(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyDesktopEventForTest(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
 			tester.Frame()
 			if _, ok := tester.Find(app.t("menu.markRead")); !ok {
 				t.Fatal("open menu did not reflect the newly unread response")
@@ -5557,7 +5576,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			th1.Messages = []*Message{res1}
 			th1.Status = StatusRunning
 			tester.SetWindowActive(false)
-			app.applyAgentEvent(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyDesktopEventForTest(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
 			if !th1.Unread {
 				t.Fatal("background completion should set unread")
 			}
@@ -5600,7 +5619,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resCancel := &Message{ID: "syn-cancel"}
 			th1.Messages = append(th1.Messages, resCancel)
 			th1.Status = StatusRunning
-			app.applyAgentEvent(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
+			app.applyDesktopEventForTest(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
 			if th1.Unread {
 				t.Fatal("cancelled turn should not mark thread unread")
 			}
@@ -5608,7 +5627,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resWait := &Message{ID: "syn-wait"}
 			th1.Messages = append(th1.Messages, resWait)
 			th1.Status = StatusRunning
-			app.applyAgentEvent(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
+			app.applyDesktopEventForTest(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
 			if !th1.Unread {
 				t.Fatal("background approval should mark thread unread")
 			}
@@ -5624,7 +5643,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resSettings := &Message{ID: "syn-settings"}
 			th1.Messages = append(th1.Messages, resSettings)
 			th1.Status = StatusRunning
-			app.applyAgentEvent(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyDesktopEventForTest(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
 			if !th1.Unread {
 				t.Fatal("completion while Settings is open should mark thread unread")
 			}

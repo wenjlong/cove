@@ -8,6 +8,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/core"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -941,6 +942,7 @@ func (a *App) setDefaultModelForProvider(prov Provider, modelID, effort string) 
 		}
 	}
 
+	a.updateEngineHostSettings(core.HostSettingsUpdate{DefaultModels: map[string]string{string(prov): modelID}})
 	a.savePreferences()
 	a.markSettings()
 	a.markChat()
@@ -1012,6 +1014,7 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 			th.setModelID(modelID)
 			th.Effort = effort
 			th.ModelLabel = a.composerModelLabel(prov, modelID, effort, false)
+			a.prepareEngineThreadForTurn(th)
 			a.rememberModelSelection(prov, modelID, effort, false)
 		}
 	}
@@ -1049,6 +1052,9 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		Files:        cloneHandoffFiles(src),
 	}
 	a.Threads = append([]*Thread{th}, a.Threads...)
+	if !th.IsDemo {
+		a.registerEngineThread(th)
+	}
 	if pane == nil {
 		pane = a.focusedPane()
 	}
@@ -1140,6 +1146,9 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		Messages:          clonedMsgs,
 	}
 	a.Threads = append([]*Thread{th}, a.Threads...)
+	if !th.IsDemo {
+		a.registerEngineThread(th)
+	}
 	if pane == nil {
 		pane = a.focusedPane()
 	}
@@ -1312,6 +1321,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						a.renderSpeedChoices(pal, "speed-"+pane.ID+"-"+tab.ID, tiers, current, *selected, func(value string) {
 							*selected = value
 							if boundThread != nil && tab.pendingSwitch == nil {
+								a.persistEngineThreadUpdate(boundThread, core.UpdateThreadInput{ServiceTier: &value})
 								a.savePreferences()
 							}
 							a.closeModelPicker()

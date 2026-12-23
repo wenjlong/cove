@@ -1,17 +1,12 @@
 package coveui
 
 import (
-	"cmp"
-	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"cove/internal/agent"
 	"cove/internal/core"
-	"cove/internal/git"
 )
 
 func uiThreadStatusFromCore(status string) ThreadStatus {
@@ -36,16 +31,20 @@ func uiWorkspaceModeFromCore(mode string) WorkspaceMode {
 	}
 }
 
-// projectCoreThread updates dst (or allocates a new UI Thread) from src while
+// applyEngineThreadView updates dst (or allocates a new UI Thread) from src while
 // preserving ephemeral desktop UI sidecars (signals, terminals, diff editor
 // buffers, markdown caches, and collapsible expand/collapse flags).
-func projectCoreThread(dst *Thread, src core.Thread) *Thread {
+func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	if dst == nil {
 		dst = &Thread{ID: src.ID}
 	}
 	dst.ID = src.ID
 	dst.RepoID = src.RepoID
-	dst.Title = src.Title
+	// core.Thread snapshots use the custom title as their display Title. Preserve
+	// the UI's underlying generated/session title when a custom override is set.
+	if src.CustomTitle == "" || dst.Title == "" {
+		dst.Title = src.Title
+	}
 	dst.CustomTitle = src.CustomTitle
 	dst.Branch = src.Branch
 	dst.BaseBranch = src.BaseBranch
@@ -77,6 +76,7 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 	dst.HandoffSource = src.HandoffSource
 	dst.HandoffGoal = src.HandoffGoal
 	dst.ImportedDir = src.ImportedDir
+	dst.cacheGeneration = src.CacheGeneration
 	dst.ExternalSource = src.ExternalSource
 	dst.ExternalID = src.ExternalID
 	dst.ExternalUpdatedAt = src.ExternalUpdatedAt
@@ -84,9 +84,13 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 	if src.Goal != nil {
 		g := agent.Goal(*src.Goal)
 		dst.goal = &g
+	} else {
+		dst.goal = nil
 	}
 	if src.Tasks != nil {
 		dst.tasks = slices.Clone(src.Tasks)
+	} else {
+		dst.tasks = nil
 	}
 	if !src.UpdatedAt.IsZero() {
 		dst.updatedAt = src.UpdatedAt
@@ -101,9 +105,19 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 		}
 		msgs := make([]*Message, 0, len(src.Messages))
 		for _, sm := range src.Messages {
-			msgs = append(msgs, projectCoreMessage(prevByID[sm.ID], sm))
+			msgs = append(msgs, applyEngineMessageView(prevByID[sm.ID], sm))
 		}
 		dst.Messages = msgs
+	}
+	if dst.background == nil {
+		var running *Message
+		for i := len(dst.Messages) - 1; i >= 0; i-- {
+			if m := dst.Messages[i]; m != nil && m.ThinkingLive {
+				running = m
+				break
+			}
+		}
+		dst.runningMessage = running
 	}
 
 	if src.QueuedMessages != nil {
@@ -153,9 +167,9 @@ func projectCoreThread(dst *Thread, src core.Thread) *Thread {
 	return dst
 }
 
-// projectCoreApprovalRequested ensures an inline ApprovalCard exists for a
+// renderEngineApprovalRequested ensures an inline ApprovalCard exists for a
 // pending core.Approval emitted by Engine.
-func projectCoreApprovalRequested(th *Thread, ap core.Approval) {
+func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
 	if th == nil || ap.ID == "" {
 		return
 	}
@@ -192,9 +206,9 @@ func projectCoreApprovalRequested(th *Thread, ap core.Approval) {
 	th.refreshRequestStatus()
 }
 
-// syncReposFromEngine updates non-demo repos in App.Repos from core.Engine
+// renderReposFromEngine updates non-demo repos in App.Repos from core.Engine
 // while keeping all demo fixtures intact.
-func (a *App) syncReposFromEngine(repos []core.Repo) {
+func (a *App) renderReposFromEngine(repos []core.Repo) {
 	if a == nil {
 		return
 	}
@@ -232,9 +246,9 @@ func (a *App) syncReposFromEngine(repos []core.Repo) {
 	a.Repos = next
 }
 
-// removeThreadsFromEngine removes deleted real thread IDs from App.Threads and
+// removeRenderedThreads removes deleted real thread IDs from App.Threads and
 // closes any open tabs referencing them.
-func (a *App) removeThreadsFromEngine(ids []string) {
+func (a *App) removeRenderedThreads(ids []string) {
 	if a == nil || len(ids) == 0 {
 		return
 	}
@@ -254,322 +268,9 @@ func (a *App) removeThreadsFromEngine(ids []string) {
 	}
 }
 
-func convertDesktopMessagesWithQuestions(th *Thread) []core.Message {
-	out := make([]core.Message, 0, len(th.Messages))
-	for _, m := range th.Messages {
-		if m == nil {
-			continue
-		}
-		message := convertDesktopMessage(m)
-		last := m == th.Messages[len(th.Messages)-1]
-		if last || th.background != nil {
-			for _, card := range th.pendingQuestionCards(m) {
-				if card.ReplyAsMessage {
-					message.AddAsyncQuestion(questionCardID(m, card), card.Questions, card.SourceText, card.SourceEnd)
-				} else {
-					message.Questions = append(message.Questions, core.NewQuestionnaire(questionCardID(m, card), card.Questions, card.Responder))
-				}
-			}
-		}
-		if last {
-			if prompt, _ := pendingTextQuestion(m, th); prompt != nil {
-				message.PresentTextQuestion(*prompt)
-			}
-		}
-		out = append(out, message)
-	}
-	return out
-}
-
-func (a *App) convertDesktopThread(th *Thread, repoNameByID map[string]string, includeDetail bool) core.Thread {
-	repoName := repoNameByID[th.RepoID]
-	if repoName == "" {
-		if r := a.repoByID(th.RepoID); r != nil {
-			repoName = r.Name
-		}
-	}
-	if repoName == "" && th.WorktreePath != "" {
-		repoName = filepath.Base(expandHome(th.WorktreePath))
-	}
-	if repoName == "" {
-		repoName = "快速对话"
-	}
-
-	status := "ready"
-	switch th.Status {
-	case StatusRunning:
-		status = "running"
-	case StatusWaiting:
-		status = "waiting"
-	}
-
-	added, deleted := 0, 0
-	for _, f := range th.Files {
-		if f != nil {
-			added += f.Added
-			deleted += f.Deleted
-		}
-	}
-
-	prNumber, prURL := "", ""
-	if pr := a.currentPR(th); pr != nil {
-		prNumber, prURL = pr.Number, pr.URL
-	}
-	snippet := ""
-	for i := len(th.Messages) - 1; i >= 0; i-- {
-		m := th.Messages[i]
-		if m == nil {
-			continue
-		}
-		if snippet == "" && strings.TrimSpace(m.Text) != "" {
-			snippet = collapseRemoteSnippet(m.Text)
-		}
-	}
-	if snippet == "" {
-		if status == "running" {
-			snippet = "Agent 正在运行中…"
-		} else if status == "waiting" {
-			snippet = "等待批准执行命令…"
-		} else {
-			snippet = "已就绪"
-		}
-	}
-
-	updatedAt := th.StartedAt
-	if updatedAt.IsZero() && !th.updatedAt.IsZero() {
-		updatedAt = th.updatedAt
-	}
-	if updatedAt.IsZero() && a.PrefsPath != "" {
-		if st, err := os.Stat(filepath.Join(filepath.Dir(a.PrefsPath), "threads", th.ID+".json")); err == nil {
-			th.updatedAt = st.ModTime().UTC()
-			updatedAt = th.updatedAt
-		}
-	}
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
-
-	model := strings.TrimSpace(th.ModelLabel)
-	if model == "" {
-		model = strings.TrimSpace(th.ModelID)
-	}
-	ws := string(th.Workspace)
-	if ws == "" {
-		ws = "worktree"
-	}
-
-	out := core.Thread{
-		Unread:            th.Unread,
-		ID:                th.ID,
-		RepoID:            th.RepoID,
-		RepoName:          repoName,
-		Title:             th.displayTitle(),
-		CustomTitle:       th.CustomTitle,
-		Pinned:            th.Pinned,
-		Snippet:           snippet,
-		Branch:            th.Branch,
-		BaseBranch:        th.BaseBranch,
-		WorktreePath:      th.WorktreePath,
-		Workspace:         ws,
-		Provider:          string(th.Provider),
-		Model:             model,
-		ModelID:           th.ModelID,
-		Effort:            th.Effort,
-		PermissionMode:    agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode),
-		AvailableCommands: slices.Clone(th.AvailableCommands),
-		ReviewNotes:       slices.Clone(th.ReviewNotes),
-		SessionID:         th.SessionID,
-		Status:            status,
-		UpdatedAt:         updatedAt,
-		Added:             added,
-		Deleted:           deleted,
-		PRNumber:          prNumber,
-		PRURL:             prURL,
-	}
-
-	if catalog := a.modeCatalog(th.Provider, a.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
-		out.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), a.t)
-	}
-	out.CanManageQueue = true
-	out.QueuedMessages = make([]core.Message, 0, len(th.Queue))
-	for _, msg := range th.Queue {
-		out.QueuedMessages = append(out.QueuedMessages, remoteQueuedMessage(msg))
-	}
-	if includeDetail {
-		out.Messages = convertDesktopMessagesWithQuestions(th)
-		out.Diffs = convertDesktopDiffs(th.Files)
-	} else {
-		out.Diffs = make([]core.DiffFile, 0, len(th.Files))
-		for i, f := range th.Files {
-			if f == nil {
-				continue
-			}
-			out.Diffs = append(out.Diffs, core.DiffFile{
-				ID:         fmt.Sprintf("df-%d", i+1),
-				Name:       f.Name,
-				Path:       f.Path,
-				ChangeKind: f.ChangeKind,
-				Added:      f.Added,
-				Deleted:    f.Deleted,
-			})
-		}
-	}
-	return out
-}
-
-func remoteQueuedMessage(msg QueuedMessage) core.Message {
-	return convertDesktopMessage(&Message{ID: msg.ID, IsUser: true, Text: formatPromptDisplay(msg.Text, msg.QuotedRefs), Attachments: msg.Attachments})
-}
-
-func convertDesktopMessage(m *Message) core.Message {
-	role := "assistant"
-	if m.IsUser {
-		role = "user"
-	}
-	cm := core.Message{
-		ID:          m.ID,
-		Role:        role,
-		Text:        m.Text,
-		IsStreaming: m.ThinkingLive,
-	}
-	if m.InlineDiff != nil {
-		for _, f := range m.InlineDiff.Files {
-			if f != nil {
-				cm.ChangedFiles = append(cm.ChangedFiles, core.DiffFile{
-					ID: f.Path, Name: f.Name, Path: f.Path, ChangeKind: f.ChangeKind,
-					Added: f.Added, Deleted: f.Deleted,
-				})
-			}
-		}
-	}
-	if len(m.Attachments) != 0 {
-		var names []string
-		for _, attachment := range m.Attachments {
-			names = append(names, attachment.Name)
-			if attachment.Path != "" {
-				if attachment.IsImage {
-					cm.ImageFiles = append(cm.ImageFiles, attachment.Path)
-				} else {
-					cm.AttachmentFiles = append(cm.AttachmentFiles, attachment.Path)
-				}
-			}
-		}
-		cm.AttachedSummary = strings.Join(names, " · ")
-	}
-	if m.Reasoning != nil {
-		cm.ReasoningDuration = m.Reasoning.Duration
-		cm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
-	}
-	for i, ps := range m.PlanSteps {
-		cm.PlanSteps = append(cm.PlanSteps, core.PlanStep{
-			ID:     fmt.Sprintf("%s-p%d", m.ID, i+1),
-			Title:  ps.Title,
-			Status: ps.Status,
-		})
-	}
-	if m.Tools != nil {
-		for _, it := range m.Tools.Items {
-			if it == nil || it.Kind == "reasoning" {
-				continue
-			}
-			cm.Tools = append(cm.Tools, convertDesktopTool(it))
-			cm.ImageFiles = append(cm.ImageFiles, it.Images...)
-		}
-	}
-	if m.Tools != nil {
-		activities := make([]core.ToolCall, 0, len(m.Tools.Items))
-		for _, item := range m.Tools.Items {
-			if item == nil {
-				continue
-			}
-			activities = append(activities, convertDesktopTool(item))
-		}
-		cm.SetTimelineActivities(activities, m.timelineRecorded)
-	}
-	return cm
-}
-
-func convertDesktopTool(item *ToolCallItem) core.ToolCall {
-	return core.ToolCall{
-		ID: item.ID, Kind: item.Kind,
-		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
-		HookName:     hookName(item),
-		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
-		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
-	}
-}
-
-type rawDesktopDiff struct {
-	id         string
-	name       string
-	path       string
-	changeKind string
-	added      int
-	deleted    int
-	oldText    string
-	newText    string
-}
-
-func snapshotRawDesktopDiffs(files []*DiffFile) []rawDesktopDiff {
-	out := make([]rawDesktopDiff, 0, len(files))
-	for i, f := range files {
-		if f == nil {
-			continue
-		}
-		var oldText, newText string
-		if f.PanelDiff != nil {
-			if f.PanelDiff.Old != nil {
-				oldText = f.PanelDiff.Old.String()
-			}
-			if f.PanelDiff.New != nil {
-				newText = f.PanelDiff.New.String()
-			}
-		}
-		out = append(out, rawDesktopDiff{
-			id:         fmt.Sprintf("df-%d", i+1),
-			name:       f.Name,
-			path:       f.Path,
-			changeKind: f.ChangeKind,
-			added:      f.Added,
-			deleted:    f.Deleted,
-			oldText:    oldText,
-			newText:    newText,
-		})
-	}
-	return out
-}
-
-func buildRemoteDiffs(raws []rawDesktopDiff) []core.DiffFile {
-	out := make([]core.DiffFile, 0, len(raws))
-	for _, r := range raws {
-		df := core.BuildDiffFile(r.id, git.FileChange{
-			Name:       r.name,
-			Path:       r.path,
-			ChangeKind: r.changeKind,
-			OldContent: r.oldText,
-			NewContent: r.newText,
-		})
-		if df.Added == 0 && df.Deleted == 0 {
-			df.Added = r.added
-			df.Deleted = r.deleted
-		}
-		out = append(out, df)
-	}
-	return out
-}
-
-func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
-	return buildRemoteDiffs(snapshotRawDesktopDiffs(files))
-}
-
-func collapseRemoteSnippet(raw string) string {
-	s := strings.Join(strings.Fields(raw), " ")
-	return truncateRunes(s, 72)
-}
-
-// projectCoreApprovalState applies a resolved core.Approval decision onto any
+// renderEngineApprovalResolved applies a resolved core.Approval decision onto any
 // matching inline ApprovalCard (matched by ID or HookApprovalID).
-func projectCoreApprovalState(th *Thread, ap core.Approval) bool {
+func renderEngineApprovalResolved(th *Thread, ap core.Approval) bool {
 	if th == nil || ap.Decision == "" {
 		return false
 	}
@@ -607,9 +308,9 @@ func projectCoreApprovalState(th *Thread, ap core.Approval) bool {
 	return updated
 }
 
-// projectCoreMessage updates dst (or allocates a new UI Message) from src while
+// applyEngineMessageView updates dst (or allocates a new UI Message) from src while
 // preserving UI signals, markdown caches, and collapsible open flags.
-func projectCoreMessage(dst *Message, src core.Message) *Message {
+func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	if dst == nil {
 		dst = &Message{ID: src.ID}
 	}
@@ -619,7 +320,32 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 	dst.ThinkingLive = src.IsStreaming
 	dst.HandoffFrom = Provider(src.HandoffFrom)
 	dst.HandoffTo = Provider(src.HandoffTo)
+	dst.autoHandoff = src.AutoHandoff
+	dst.outcome = agent.TurnOutcome(src.Outcome)
+	dst.WorkDuration = src.WorkDuration
 	dst.timelineRecorded = src.TimelineRecorded()
+	if src.BackgroundRun != nil {
+		run := *src.BackgroundRun
+		dst.backgroundRun = &run
+	}
+	if len(src.Approvals) > 0 && len(dst.Approvals) == 0 {
+		for _, saved := range src.Approvals {
+			var state ApprovalState
+			switch saved.Decision {
+			case "approved":
+				state = ApprovalApproved
+			case "denied":
+				state = ApprovalDenied
+			case "cancelled":
+				state = ApprovalCancelled
+			default:
+				continue
+			}
+			dst.Approvals = append(dst.Approvals, &ApprovalCard{
+				ToolID: saved.ToolID, Headline: saved.Headline, State: state,
+			})
+		}
+	}
 
 	if len(src.ReasoningSteps) > 0 || src.ReasoningDuration != "" {
 		open := dst.Reasoning != nil && dst.Reasoning.Open
@@ -643,7 +369,8 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 		dst.PlanSteps = plan
 	}
 
-	if len(src.Tools) > 0 {
+	toolSource := src.Activities()
+	if len(toolSource) > 0 {
 		prevTools := make(map[string]*ToolCallItem)
 		groupOpen := false
 		groupID := "tools-" + src.ID
@@ -660,21 +387,33 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 				}
 			}
 		}
-		items := make([]*ToolCallItem, len(src.Tools))
-		for i, tl := range src.Tools {
+		items := make([]*ToolCallItem, len(toolSource))
+		for i, tl := range toolSource {
 			it := prevTools[tl.ID]
 			if it == nil {
 				it = &ToolCallItem{ID: tl.ID}
 			}
 			it.ID = tl.ID
+			it.ParentID = tl.ParentID
 			it.Kind = tl.Kind
 			it.Action = tl.Action
+			it.Target = tl.Target
+			it.Summary = tl.Summary
+			it.Approval = tl.Approval
 			it.Label = tl.Label
 			it.HookName = tl.HookName
+			it.command = tl.Command
 			it.Meta = tl.DurationText
 			it.Running = tl.IsRunning
 			it.Failed = tl.Failed
 			it.Detail = tl.Output
+			if tl.Images != nil {
+				it.Images = slices.Clone(tl.Images)
+			}
+			if tl.ExitCode != nil {
+				code := *tl.ExitCode
+				it.ExitCode = &code
+			}
 			it.textOffset = tl.TextOffset
 			items[i] = it
 		}
@@ -725,28 +464,128 @@ func projectCoreMessage(dst *Message, src core.Message) *Message {
 		}
 	}
 
-	if len(dst.LiveQuestions) > 0 && src.ID != "" {
-		stillPending := make(map[string]bool, len(src.Questions))
-		for _, q := range src.Questions {
-			stillPending[q.ID] = true
-		}
-		for _, card := range dst.LiveQuestions {
-			if card != nil && card.ReplyAsMessage && !card.Submitted && !card.Skipped {
-				if !stillPending[questionCardID(dst, card)] {
-					card.Submitted = true
-				}
-			}
-		}
-	}
+	renderEngineQuestions(dst, src)
 
 	dst.syncSignals()
 	return dst
 }
 
-// syncThreadFromEngine projects a single real thread (including full message
+// renderEngineQuestions projects Engine-owned questionnaires onto UI question
+// cards while preserving in-progress selection state and historical cards.
+func renderEngineQuestions(dst *Message, src core.Message) {
+	if dst == nil {
+		return
+	}
+	existing := make(map[string]*QuestionCardState)
+	for _, card := range dst.LiveQuestions {
+		if card == nil {
+			continue
+		}
+		if card.engineQuestionID != "" {
+			existing[card.engineQuestionID] = card
+		}
+		if card.ReplyAsMessage {
+			existing[questionCardID(dst, card)] = card
+		}
+	}
+	if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
+		existing[dst.Questions.engineQuestionID] = dst.Questions
+	}
+	buildCard := func(q core.Questionnaire) *QuestionCardState {
+		card := existing[q.ID]
+		if card == nil {
+			card = newQuestionCardState(q.Items, true)
+		} else {
+			// Refresh items while retaining the user's current selections.
+			card.Questions = slices.Clone(q.Items)
+			card.ensureAnswerSlices()
+		}
+		card.engineQuestionID = q.ID
+		card.Structured = true
+		card.Parsed = true
+		card.engineCanCancel = q.CanCancel || q.Async
+		card.ReplyAsMessage = q.Async
+		card.BeforeText = ""
+		if q.BeforeText != nil {
+			card.BeforeText = *q.BeforeText
+		}
+		card.AfterText = q.AfterText
+		if q.SourceEnd > 0 {
+			card.SourceEnd = q.SourceEnd
+		}
+		if q.Echo != "" {
+			card.SourceText = q.Echo
+		}
+		if card.ReplyAsMessage {
+			card.ID = strings.TrimPrefix(q.ID, dst.ID+"-")
+			if card.SourceText == "" {
+				card.SourceText = q.Echo
+			}
+		} else if strings.HasSuffix(q.ID, "-text") {
+			card.SourceText = src.Text
+		} else if q.RunnerID != "" {
+			card.QuestionID = q.RunnerID
+		}
+		return card
+	}
+	wanted := make(map[string]bool, len(src.Questions))
+	var live []*QuestionCardState
+	for _, card := range dst.LiveQuestions {
+		if card != nil && card.engineQuestionID == "" {
+			live = append(live, card)
+		}
+	}
+	for _, q := range src.Questions {
+		wanted[q.ID] = true
+		card := buildCard(q)
+		if !q.Async && (!q.HasResponder || strings.HasSuffix(q.ID, "-text")) {
+			dst.Questions = card
+			continue
+		}
+		if !slices.Contains(live, card) {
+			live = append(live, card)
+		}
+	}
+	// Keep historical Engine question cards visible after resolution.
+	for _, card := range dst.LiveQuestions {
+		if card == nil || card.engineQuestionID == "" || wanted[card.engineQuestionID] {
+			continue
+		}
+		if !card.Submitted && !card.Skipped {
+			card.Skipped = true
+			clear(card.Answers)
+		}
+		card.Responder = nil
+		card.backgroundPending = false
+		if !slices.Contains(live, card) {
+			live = append(live, card)
+		}
+	}
+	dst.LiveQuestions = live
+	// Legacy UI-built async cards mirrored into Engine have no engineQuestionID.
+	// Once the canonical question disappears, keep the card visible as answered.
+	for _, card := range dst.LiveQuestions {
+		if card == nil || card.engineQuestionID != "" || !card.ReplyAsMessage || card.Submitted || card.Skipped {
+			continue
+		}
+		if !wanted[questionCardID(dst, card)] {
+			card.Submitted = true
+		}
+	}
+	if dst.Questions != nil && dst.Questions.engineQuestionID != "" && !wanted[dst.Questions.engineQuestionID] {
+		if !dst.Questions.Submitted && !dst.Questions.Skipped {
+			dst.Questions.Skipped = true
+			clear(dst.Questions.Answers)
+		}
+		dst.Questions.Responder = nil
+		dst.Questions.backgroundPending = false
+	}
+}
+
+// renderThreadFromEngine renders a single real thread (including full message
 // transcript) from App.Engine into App.Threads while preserving UI sidecars.
 // Demo fixture threads are never modified or removed.
-func (a *App) syncThreadFromEngine(threadID string) bool {
+func (a *App) renderThreadFromEngine(threadID string) bool {
 	if a == nil || a.Engine == nil || threadID == "" {
 		return false
 	}
@@ -759,17 +598,17 @@ func (a *App) syncThreadFromEngine(threadID string) bool {
 			if th.IsDemo {
 				return false
 			}
-			a.Threads[i] = projectCoreThread(th, src)
+			a.Threads[i] = applyEngineThreadView(th, src)
 			return true
 		}
 	}
-	a.Threads = append([]*Thread{projectCoreThread(nil, src)}, a.Threads...)
+	a.Threads = append([]*Thread{applyEngineThreadView(nil, src)}, a.Threads...)
 	return true
 }
 
-// syncThreadsFromEngine projects all real threads from App.Engine into
+// renderThreadsFromEngine renders all real threads from App.Engine into
 // App.Threads while preserving existing UI sidecars and all IsDemo fixtures.
-func (a *App) syncThreadsFromEngine() {
+func (a *App) renderThreadsFromEngine() {
 	if a == nil || a.Engine == nil {
 		return
 	}
@@ -788,7 +627,7 @@ func (a *App) syncThreadsFromEngine() {
 	}
 	next := make([]*Thread, 0, len(snap.Threads)+len(demos))
 	for _, st := range snap.Threads {
-		next = append(next, projectCoreThread(prevByID[st.ID], st))
+		next = append(next, applyEngineThreadView(prevByID[st.ID], st))
 	}
 	next = append(next, demos...)
 	a.Threads = next

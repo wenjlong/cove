@@ -267,7 +267,7 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			savePNG(t, filepath.Join(dir, "cove-worktree-protected-"+mode+".png"), tester.Image())
 		}
 		eng := app.ensureEngine()
-		app.syncEngineReposAndPrefs(eng)
+		app.seedEngineForTest(eng)
 		deleteThread := func(discardIgnored bool) error {
 			result := make(chan error, 1)
 			go func() { result <- eng.DeleteThread(t.Context(), thread.ID, true, discardIgnored) }()

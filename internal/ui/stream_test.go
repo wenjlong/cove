@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,9 +20,20 @@ import (
 
 type streamRunner chan func(agent.Event)
 
-func (r streamRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+func (r streamRunner) Start(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	var closeOnce sync.Once
+	finish := func() { closeOnce.Do(func() { close(done) }) }
+	emit := func(ev agent.Event) {
+		if onEvent != nil {
+			onEvent(ev)
+		}
+		if ev.Kind == agent.EventDone {
+			finish()
+		}
+	}
 	r <- emit
-	return agent.NewRunHandle(func() {}, make(chan struct{})), nil
+	return agent.NewRunHandle(finish, done), nil
 }
 
 func (r streamRunner) awaitStart(t *testing.T) func(agent.Event) {
@@ -57,7 +69,7 @@ func TestClicksDuringAgentOutput(t *testing.T) {
 		th.Messages = []*Message{msg}
 		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
 		app.Threads = append(app.Threads, other)
-		app.launchAgentTurn(th, msg, "Sample prompt")
+		app.launchLocalTurnForTest(th, msg, "Sample prompt")
 		emit := runner.awaitStart(t)
 		session := agent.Event{Kind: agent.EventSession, SessionID: "mock-session"}
 		emit(session)
@@ -132,7 +144,7 @@ func TestClicksDuringAgentStateChanges(t *testing.T) {
 		app.Sync()
 		tester.Advance(300 * time.Millisecond)
 		emit := func(ev agent.Event) {
-			app.postOnUI(func() { app.applyAgentEvent(th, msg, ev, nil, false) })
+			app.postOnUI(func() { app.applyDesktopEventForTest(th, msg, ev, nil, false) })
 		}
 
 		clickDuringOutput(t, tester, other.Title, func() {
@@ -190,7 +202,7 @@ func TestApprovalClickDuringSplitPaneOutput(t *testing.T) {
 		app.Sync()
 		tester.Advance(300 * time.Millisecond)
 		clickDuringOutput(t, tester, app.t("chat.approveToolLabel"), func() {
-			app.postOnUI(func() { app.applyAgentEvent(th, msg, event, nil, false) })
+			app.postOnUI(func() { app.applyDesktopEventForTest(th, msg, event, nil, false) })
 		})
 		if approval.State != ApprovalApproved {
 			t.Errorf("%v in the second pane interrupted approval in the first", event.Kind)
@@ -208,7 +220,7 @@ func TestClicksDuringSessionMetadataUpdates(t *testing.T) {
 	tester.Advance(300 * time.Millisecond)
 	other := app.threadByID(app.focusedPane().Tabs[1].ThreadID)
 	clickDuringOutput(t, tester, "Tab "+other.Title, func() {
-		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Sample title"}, nil, false)
+		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Sample title"}, nil, false)
 		tester.Frame()
 		if _, ok := tester.Find("Tab Sample title"); !ok {
 			t.Error("tab did not display the new session title")
@@ -219,7 +231,7 @@ func TestClicksDuringSessionMetadataUpdates(t *testing.T) {
 	}
 	clickDuringOutput(t, tester, "Sample title", func() {
 		zero := 0
-		app.applyAgentEvent(th, msg, agent.Event{
+		app.applyDesktopEventForTest(th, msg, agent.Event{
 			Kind: agent.EventToolEnd, ToolID: "sample-pr", ToolCommand: "gh pr create --fill",
 			ToolExitCode: &zero, ToolDetail: "https://github.com/example-owner/example-project/pull/17",
 		}, nil, false)
@@ -336,9 +348,9 @@ func TestSupersededTurnEvents(t *testing.T) {
 	a.Runner = runner
 	th := &Thread{IsDemo: true}
 	old, current := &Message{}, &Message{}
-	a.launchAgentTurn(th, old, "one")
+	a.launchLocalTurnForTest(th, old, "one")
 	emitOld := runner.awaitStart(t)
-	a.launchAgentTurn(th, current, "two")
+	a.launchLocalTurnForTest(th, current, "two")
 	emitCurrent := runner.awaitStart(t)
 	active := th.RunHandle
 	emitOld(agent.Event{Kind: agent.EventSession, SessionID: "stale-session"})
@@ -357,7 +369,7 @@ func TestToolCompletionUsesItsID(t *testing.T) {
 	a.DisableLiveTerminal()
 	th := &Thread{IsDemo: true}
 	msg := &Message{}
-	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 	emit(agent.Event{Kind: agent.EventToolStart, ToolID: "shell", ToolLabel: "Synthetic command"})
 	emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "unknown", ToolLabel: "Another tool's update"})
 	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "patch", ToolKind: "edit", ToolLabel: "Edited example.go"})
@@ -385,7 +397,7 @@ func TestCodexHookShowsEventAndSource(t *testing.T) {
 			th.Status = StatusReady
 			const label = "UserPromptSubmit · sample"
 			const detail = "/mock/plugins/sample/hooks.json"
-			a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-1", ToolKind: "status", ToolLabel: label, ToolDetail: detail}, nil, false)
+			a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-1", ToolKind: "status", ToolLabel: label, ToolDetail: detail}, nil, false)
 			tester.Frame()
 			if !tester.HasText(label) {
 				t.Fatal("Hook event and source should be visible")
@@ -417,7 +429,7 @@ func TestCodexHookRowsCollapseAdjacentRuns(t *testing.T) {
 			th.Messages = []*Message{msg}
 			th.Status = StatusReady
 			a.Sync()
-			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 			const pre = "PreToolUse · hooks.json"
 			const post = "PostToolUse · hooks.json"
 			const project = "/mock/project/hooks.json"
@@ -491,7 +503,7 @@ func TestClaudeHookRowsCollapseAdjacentRuns(t *testing.T) {
 	msg := &Message{ID: "synthetic-claude-turn", WorkOpen: true}
 	th.Messages = []*Message{msg}
 	const name = "PreToolUse:Bash"
-	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 	for _, id := range []string{"hook-1", "hook-2"} {
 		emit(agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolKind: "status", ToolLabel: name, ToolHookName: name})
 	}
@@ -571,7 +583,7 @@ func TestChatFollowsStreamOnlyAtBottom(t *testing.T) {
 				t.Helper()
 				before := scroll.MaxY()
 				a.runOnUI(func() {
-					a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "More output.\n\n"}, nil, false)
+					a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "More output.\n\n"}, nil, false)
 				})
 				// Another UI update can arrive before the frame displaying this chunk.
 				a.runOnUI(func() { a.markChat() })
@@ -586,7 +598,7 @@ func TestChatFollowsStreamOnlyAtBottom(t *testing.T) {
 				t.Fatalf("expected to start at the bottom, y=%v max=%v", scroll.Y(), scroll.MaxY())
 			}
 			if tc.sameFrame {
-				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Concurrent output.\n\n"}, nil, false)
+				a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Concurrent output.\n\n"}, nil, false)
 			}
 			tester.Scroll(point, 0, -tc.delta)
 			y := scroll.Y()
@@ -623,7 +635,7 @@ func TestChatInterleavesProseAndActivity(t *testing.T) {
 			th.Status = StatusRunning
 			msg := &Message{ID: "mock-timeline", ThinkingLive: true}
 			th.Messages = []*Message{msg}
-			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 			emit(agent.Event{Kind: agent.EventText, Text: "I’ll check "})
 			emit(agent.Event{Kind: agent.EventText, Text: "the sample."})
 			tester.Frame()
@@ -680,7 +692,7 @@ func TestChatInterleavesProseAndActivity(t *testing.T) {
 				Repos:     []config.SavedRepo{{ID: "mock-repo", Name: "sample", Path: dir}},
 				Threads: []config.SavedThread{{
 					ID: "mock-thread", RepoID: "mock-repo", Provider: string(ProviderCodex), WorktreePath: dir,
-					Messages: buildSavedMessages(th),
+					Messages: savedMessagesForTest(t, a, th),
 				}},
 			})
 			a.selectThread("mock-thread")
@@ -702,7 +714,7 @@ func TestChatInterleavesActivityAfterQuestion(t *testing.T) {
 		{Kind: agent.EventText, Text: "The catalog is available."},
 		{Kind: agent.EventDone},
 	} {
-		a.applyAgentEvent(th, msg, ev, nil, false)
+		a.applyDesktopEventForTest(th, msg, ev, nil, false)
 	}
 	tester.Advance(time.Second)
 	var previousY float32 = -1
@@ -735,7 +747,7 @@ func TestChatQuestionPrecedesNextActivity(t *testing.T) {
 				{Kind: agent.EventText, Text: tc.followup},
 				{Kind: agent.EventDone},
 			} {
-				a.applyAgentEvent(th, msg, ev, nil, false)
+				a.applyDesktopEventForTest(th, msg, ev, nil, false)
 			}
 			tester.Advance(time.Second)
 			question, hasQuestion := tester.Find("Which sample?")
@@ -777,7 +789,7 @@ func TestChatActivityKeepsStreamedWordsTogether(t *testing.T) {
 				{Kind: agent.EventText, Text: "\n\n1. Alpha\n2. Beta"},
 				{Kind: agent.EventDone},
 			} {
-				a.applyAgentEvent(th, msg, ev, nil, false)
+				a.applyDesktopEventForTest(th, msg, ev, nil, false)
 				tester.Frame()
 			}
 			tester.Advance(time.Second)
@@ -810,7 +822,7 @@ func TestChatActivityKeepsCodeFenceTogether(t *testing.T) {
 		{Kind: agent.EventText, Text: "Second line.\n```\n\nPlain sample follows."},
 		{Kind: agent.EventDone},
 	} {
-		a.applyAgentEvent(th, msg, ev, nil, false)
+		a.applyDesktopEventForTest(th, msg, ev, nil, false)
 	}
 	tester.Advance(time.Second)
 	var previousY float32 = -1
@@ -840,7 +852,7 @@ func TestChatActivityKeepsTableTogether(t *testing.T) {
 		{Kind: agent.EventText, Text: "| Beta | 2 |\n\nPlain sample follows."},
 		{Kind: agent.EventDone},
 	} {
-		a.applyAgentEvent(th, msg, ev, nil, false)
+		a.applyDesktopEventForTest(th, msg, ev, nil, false)
 	}
 	tester.Advance(time.Second)
 	activity, hasActivity := tester.Find("Activity")
@@ -862,7 +874,7 @@ func TestActivityGroupsStayStillOnToolUpdate(t *testing.T) {
 	th.Status = StatusRunning
 	th.Elapsed = "0m 00s"
 	a.Sync()
-	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 	emit(agent.Event{Kind: agent.EventText, Text: "Inspecting a sample."})
 	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"})
 	emit(agent.Event{Kind: agent.EventText, Text: "Checking the sample."})
@@ -925,7 +937,7 @@ func TestLatestActivityOpensUntilManuallyCollapsed(t *testing.T) {
 			msg := &Message{ID: "synthetic-turn", ThinkingLive: true}
 			th.Messages = []*Message{msg}
 			th.Status = StatusRunning
-			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 			emit(agent.Event{Kind: agent.EventText, Text: "I’ll inspect the sample."})
 			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read", ToolAction: agent.ToolActionRead, ToolTarget: "example.txt"})
 			tester.Frame()
@@ -992,13 +1004,13 @@ func TestLatestReasoningGroupOpensByDefault(t *testing.T) {
 		{Kind: agent.EventText, Text: "I’ll verify the result."},
 		{Kind: agent.EventThinking, Text: "The latest sample summary."},
 	} {
-		a.applyAgentEvent(th, msg, ev, nil, false)
+		a.applyDesktopEventForTest(th, msg, ev, nil, false)
 	}
 	tester.Advance(time.Second)
 	if tester.HasText("An earlier sample summary.") || !tester.HasText("The latest sample summary.") {
 		t.Fatal("only the latest standalone reasoning group should open while streaming")
 	}
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	tester.Advance(260 * time.Millisecond)
 	if tester.HasText("An earlier sample summary.") || tester.HasText("The latest sample summary.") {
 		t.Fatal("expected all reasoning groups to collapse when the process finishes")
@@ -1024,7 +1036,7 @@ func TestMessageActionsBelowWrappedMarkdown(t *testing.T) {
 			th.Messages = []*Message{msg}
 			th.Status = StatusRunning
 			paragraph := strings.TrimSpace(tc.text)
-			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 			file := newDiffFile("example.sh", "scripts/example.sh", "M", "# old\n", "# new\n")
 			msg.InlineDiff = &InlineDiffBlock{Paths: []string{file.Path}, Files: []*DiffFile{file}}
 			th.Files = []*DiffFile{file}
@@ -1069,9 +1081,9 @@ func TestFailedTurnDoesNotReportSuccess(t *testing.T) {
 	a.DisableLiveTerminal()
 	th := &Thread{IsDemo: true, Status: StatusRunning}
 	msg := &Message{}
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "tool"}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventError, Err: "synthetic failure"}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "tool"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventError, Err: "synthetic failure"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	for _, line := range th.TerminalLogs {
 		if strings.HasPrefix(line, "✓") {
 			t.Fatalf("failed turn reported success: %q", line)
@@ -1092,8 +1104,8 @@ func TestParallelApprovalKeepsRequests(t *testing.T) {
 		decisions = append(decisions, id)
 		return true
 	})
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalID: "one", ApprovalHeadline: "First synthetic request"}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalID: "two", ApprovalHeadline: "Second synthetic request"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalID: "one", ApprovalHeadline: "First synthetic request"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalID: "two", ApprovalHeadline: "Second synthetic request"}, nil, false)
 	tester.Frame()
 	if !tester.HasText("First synthetic request") {
 		t.Fatal("first request was hidden by the second request")
@@ -1187,13 +1199,13 @@ func TestReadingPRFixtureDoesNotShowCreatedBadge(t *testing.T) {
 	a.DisableLiveTerminal()
 	th := &Thread{IsDemo: true}
 	msg := &Message{}
-	a.applyAgentEvent(th, msg, agent.Event{
+	a.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventToolStart, ToolID: "read",
 		ToolLabel:   "Run sed -n '1,4p' fixture.txt",
 		ToolCommand: "sed -n '1,4p' fixture.txt",
 	}, nil, false)
 	code := 0
-	a.applyAgentEvent(th, msg, agent.Event{
+	a.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventToolEnd, ToolID: "read", ToolExitCode: &code,
 		ToolDetail: "gh pr create --title \"Synthetic example\"\nhttps://github.com/example-owner/example-project/pull/17",
 	}, nil, false)
@@ -1230,9 +1242,9 @@ func TestCodexStatusInsertsParagraphBreakBetweenTextItems(t *testing.T) {
 	a.DisableLiveTerminal()
 	th := &Thread{IsDemo: true, Provider: ProviderCodex}
 	msg := &Message{ThinkingLive: true}
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "First paragraph."}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventStatus, Text: "Located sample app"}, nil, false)
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Second paragraph."}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "First paragraph."}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventStatus, Text: "Located sample app"}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Second paragraph."}, nil, false)
 
 	if msg.Text != "First paragraph.\n\nSecond paragraph." {
 		t.Fatalf("expected paragraph break across status event, got %q", msg.Text)
@@ -1340,7 +1352,7 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 	}
 
 	exitZero := 0
-	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 	emit(agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "t-read-ts",
@@ -2104,7 +2116,7 @@ func TestStreamBurstUpdatesChatOncePerFrame(t *testing.T) {
 		th := a.activeThread()
 		msg := &Message{ID: "stream"}
 		th.Messages = []*Message{msg}
-		a.launchAgentTurn(th, msg, "sample")
+		a.launchLocalTurnForTest(th, msg, "sample")
 		a.Sync()
 		tester.Frame()
 		emit := <-runner
@@ -2139,7 +2151,7 @@ func TestAgentStartFailureRecordsOriginalError(t *testing.T) {
 	th := a.activeThread()
 	msg := &Message{ID: "sample-turn"}
 	th.Messages = []*Message{msg}
-	a.launchAgentTurn(th, msg, "sample prompt")
+	a.launchLocalTurnForTest(th, msg, "sample prompt")
 	frameUntil(t, tt, "failed launch", func() bool { return th.RunHandle == nil })
 	if msg.outcome != agent.TurnFailed || msg.lastError != launchErr.Error() || !strings.Contains(msg.Text, launchErr.Error()) {
 		t.Fatalf("outcome=%q lastError=%q text=%q", msg.outcome, msg.lastError, msg.Text)
@@ -2155,7 +2167,7 @@ func TestHideHookOutputSettingHidesHookRows(t *testing.T) {
 	th.Messages = []*Message{msg}
 	th.Status = StatusReady
 	a.Sync()
-	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "codex-hook-1", ToolKind: "status", ToolLabel: "PreToolUse · sample",
 		ToolHookName: "PreToolUse", ToolTarget: "/mock/hooks.json", ToolDetail: "Synthetic hook output"})
 	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "plain-status", ToolKind: "status", ToolLabel: "Context compacted"})

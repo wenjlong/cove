@@ -448,7 +448,7 @@ func TestRemoteLocalUnread(t *testing.T) {
 	a.setThreadUnread(th, false)
 	msg := &Message{ID: "synthetic-reply"}
 	th.Messages, th.Status = []*Message{msg}, StatusRunning
-	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	if !th.Unread || a.threadIsVisible(th.ID) {
 		t.Error("local completion treated as visible in a remote workspace")
 	}

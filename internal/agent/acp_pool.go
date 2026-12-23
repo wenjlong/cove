@@ -204,7 +204,7 @@ type acpPersistentWorker struct {
 	idleTimer   *time.Timer
 }
 
-func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*acpPersistentWorker, error) {
+func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string, provider Provider) (*acpPersistentWorker, error) {
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -229,6 +229,7 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 		stdin:      stdin,
 		pendingRPC: map[int64]chan acpMessage{},
 		stdoutEOF:  make(chan struct{}),
+		commands:   acpCommandSet{provider: provider},
 	}
 
 	var ioWG sync.WaitGroup
@@ -512,7 +513,7 @@ func startACPWithPool(
 	}
 	reused := worker != nil
 	if worker == nil {
-		worker, err = spawnACPPersistentWorker(cmd, cfg, sig)
+		worker, err = spawnACPPersistentWorker(cmd, cfg, sig, req.Provider)
 		if err != nil {
 			return nil, err
 		}

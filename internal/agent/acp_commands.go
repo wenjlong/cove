@@ -13,6 +13,7 @@ import (
 // snapshots separate until we know which session belongs to this thread.
 type acpCommandSet struct {
 	mu        sync.Mutex
+	provider  Provider
 	ready     chan struct{}
 	sessionID string
 	pending   map[string]acpCommandList
@@ -41,7 +42,7 @@ func (c *acpCommandSet) publish(emit func(Event)) {
 		commands = append(slices.Clone(commands), c.modes...)
 	}
 	if commands != nil {
-		emit(Event{Kind: EventCommands, Commands: acpSlashCommands(commands)})
+		emit(Event{Kind: EventCommands, Commands: acpSlashCommandsFor(c.provider, commands)})
 	}
 }
 

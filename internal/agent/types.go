@@ -72,11 +72,16 @@ const (
 	EventGoalFallback    // Text holds a goal command not sent to the model.
 )
 
-// SlashCommand describes a slash command available through a CLI agent.
+// SlashCommand describes a composer command available through a CLI agent.
+// Trigger is the invocation prefix ("/" when omitted, or "@" for inline skill
+// mentions). Builtin marks commands synthesized by Cove (for example "review")
+// so clients can localize their descriptions.
 type SlashCommand struct {
 	Name        string
 	Description string
 	InputHint   string
+	Trigger     string `json:"trigger,omitempty"`
+	Builtin     string `json:"builtin,omitempty"`
 }
 
 // TurnOutcome describes a turn that ended without completing normally.

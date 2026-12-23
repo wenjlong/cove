@@ -748,10 +748,37 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				HandoffSource:     st.HandoffSource,
 				HandoffGoal:       st.HandoffGoal,
 				ContextWindowID:   st.ContextWindowID,
+				ContextUsed:       st.ContextUsed,
+				ContextWindow:     st.ContextWindow,
 				ExternalSource:    st.ExternalSource,
 				ExternalID:        st.ExternalID,
 				ExternalUpdatedAt: st.ExternalUpdatedAt,
 				ExternalMsgCount:  st.ExternalMsgCount,
+			}
+			if len(st.AvailableCommands) > 0 {
+				th.AvailableCommands = make([]agent.SlashCommand, 0, len(st.AvailableCommands))
+				for _, c := range st.AvailableCommands {
+					th.AvailableCommands = append(th.AvailableCommands, agent.SlashCommand{
+						Name: c.Name, Description: c.Description, InputHint: c.InputHint, Trigger: c.Trigger, Builtin: c.Builtin,
+					})
+				}
+			}
+			if th.ContextUsed == 0 || th.ContextWindow == 0 {
+				for i := len(th.Messages) - 1; i >= 0; i-- {
+					u := th.Messages[i].Usage
+					if u == nil {
+						continue
+					}
+					if th.ContextUsed == 0 {
+						th.ContextUsed = u.ContextUsed
+					}
+					if th.ContextWindow == 0 {
+						th.ContextWindow = u.ContextWindow
+					}
+					if th.ContextUsed > 0 && th.ContextWindow > 0 {
+						break
+					}
+				}
 			}
 			if st.TUIStartedAt != "" {
 				if ts, err := time.Parse(time.RFC3339Nano, st.TUIStartedAt); err == nil {

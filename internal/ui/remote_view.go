@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/core"
 
@@ -449,40 +448,43 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 	modeMenuOpen := ui.NewSignal(false)
 
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Padding(8, 16, 18, 16), s.NoShrink(true), s.Gap(6)).Children(func() {
-		// Slash command autocomplete popup when typing "/" on an active remote thread.
+		// Command/skill autocomplete popup when typing "/" or "@" on an active remote thread.
 		if id != "" {
 			ui.Dynamic(func() {
 				r.content.Get()
 				text := draft.Get()
 				th := r.details[id]
-				if th == nil || len(th.AvailableCommands) == 0 || !strings.HasPrefix(text, "/") || strings.Contains(text, " ") {
-					return
-				}
-				needle := strings.ToLower(strings.TrimPrefix(text, "/"))
-				var matches []agent.SlashCommand
-				for _, cmd := range th.AvailableCommands {
-					if needle == "" || strings.Contains(strings.ToLower(cmd.Name), needle) {
-						matches = append(matches, cmd)
-					}
-				}
+				matches := filterRemoteSlashCommands(th, text)
 				if len(matches) == 0 {
 					return
 				}
+				provider := Provider(th.Provider)
 				components.Card(p).Key(keyPrefix+"-slash-menu").Style(s.Width(s.Fill), s.Padding(6), s.Gap(2)).Children(func() {
 					for i, cmd := range matches {
 						if i >= 6 {
 							break
 						}
 						c := cmd
-						ui.ButtonBase().Key(fmt.Sprintf("%s-sc-%s", keyPrefix, c.Name)).Label("/"+c.Name).Style(
+						trigger := normalizeCommandTrigger(c.Trigger)
+						label := trigger + c.Name
+						desc := a.builtinCommandDescription(c.Builtin, provider, c.Description)
+						insert := func() {
+							if trigger == "@" {
+								if cq, ok := composerCommandQueryFor(draft.Peek()); ok && cq.Trigger == "@" {
+									cur := draft.Peek()
+									draft.Set(cur[:cq.Start] + trigger + c.Name + " ")
+									return
+								}
+							}
+							draft.Set(trigger + c.Name + " ")
+						}
+						ui.ButtonBase().Key(fmt.Sprintf("%s-sc-%s-%s", keyPrefix, trigger, c.Name)).Label(label).Style(
 							s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Gap(8), s.Align(s.Center),
 							s.Hover(s.Background(p.SurfaceHover)),
-						).OnClick(func() {
-							draft.Set("/" + c.Name + " ")
-						}).Children(func() {
-							ui.Text("/"+c.Name).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
-							if c.Description != "" {
-								ui.Text(c.Description).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.TextMuted))
+						).OnClick(insert).Children(func() {
+							ui.Text(label).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+							if desc != "" {
+								ui.Text(desc).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.TextMuted))
 							}
 						})
 					}
@@ -535,15 +537,16 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 			}).Lines(2, 5).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyTab && k.Mods == 0 && id != "" {
 					txt := draft.Peek()
-					if strings.HasPrefix(txt, "/") && !strings.Contains(txt, " ") {
-						if th := r.details[id]; th != nil {
-							needle := strings.ToLower(strings.TrimPrefix(txt, "/"))
-							for _, cmd := range th.AvailableCommands {
-								if needle == "" || strings.Contains(strings.ToLower(cmd.Name), needle) {
-									draft.Set("/" + cmd.Name + " ")
-									return true
-								}
+					if th := r.details[id]; th != nil {
+						if matches := filterRemoteSlashCommands(th, txt); len(matches) > 0 {
+							cmd := matches[0]
+							trigger := normalizeCommandTrigger(cmd.Trigger)
+							if q, ok := composerCommandQueryFor(txt); trigger == "@" && ok && q.Trigger == "@" {
+								draft.Set(txt[:q.Start] + trigger + cmd.Name + " ")
+							} else {
+								draft.Set(trigger + cmd.Name + " ")
 							}
+							return true
 						}
 					}
 				}

@@ -269,6 +269,21 @@ public struct ThreadDetailView: View {
                 }
             }
 
+            if let usage = thread.contextUsage {
+                let contextText = coveFormatContextUsage(used: usage.used, window: usage.window, l10n: l10n)
+                if !contextText.isEmpty {
+                    HStack {
+                        Text(contextText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.textMuted)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(pal.surfaceMuted))
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+
             CoveSegmented(
                 options: DetailTab.allCases,
                 selection: $store.detailTab
@@ -784,6 +799,13 @@ public struct ThreadDetailView: View {
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.98))
             }
+
+            let usageSummary = coveFormatUsageSummary(turn.usage, l10n: l10n)
+            if !usageSummary.isEmpty {
+                Text(usageSummary)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.textMuted)
+            }
         }
     }
 
@@ -1212,12 +1234,24 @@ public struct ThreadDetailView: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 ForEach(Array(commands.enumerated()), id: \.offset) { idx, cmd in
+                    let description = coveSlashCommandDescription(cmd, l10n: l10n)
                     Button {
-                        store.setComposerText(cmd.insertionText, for: threadID)
+                        let text = store.composerText(for: threadID)
+                        if cmd.effectiveTrigger == "@",
+                           let query = composerCommandQuery(for: text),
+                           query.trigger == "@" {
+                            let idx = text.index(text.startIndex, offsetBy: query.start)
+                            store.setComposerText(
+                                String(text[..<idx]) + cmd.effectiveTrigger + cmd.cleanName + " ",
+                                for: threadID
+                            )
+                        } else {
+                            store.setComposerText(cmd.insertionText, for: threadID)
+                        }
                         composerFocused = true
                     } label: {
                         HStack(alignment: .center, spacing: 8) {
-                            Text("/\(cmd.cleanName)")
+                            Text(cmd.label)
                                 .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(pal.text)
                             if !cmd.inputHint.isEmpty {
@@ -1227,8 +1261,8 @@ public struct ThreadDetailView: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
-                            if !cmd.description.isEmpty {
-                                Text(cmd.description)
+                            if !description.isEmpty {
+                                Text(description)
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(pal.textSecondary)
                                     .lineLimit(1)

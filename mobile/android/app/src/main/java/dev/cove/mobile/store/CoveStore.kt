@@ -56,6 +56,10 @@ data class CoveUiState(
     val threads: List<AgentThread> = emptyList(),
     val approvals: List<ApprovalGate> = emptyList(),
     val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+    val hostQuota: List<HostQuotaEntry> = emptyList(),
+    val hostQuotaLoading: Boolean = false,
+    val hostQuotaError: String? = null,
+    val hostQuotaSupported: Boolean = true,
     val savedHosts: List<SavedHost> = emptyList(),
     val activeHostId: String? = null,
 
@@ -1706,6 +1710,10 @@ class CoveStore(
                 permissionMode = PermissionMode.HOST,
                 approvals = emptyList(),
                 pairedDevices = emptyList(),
+                hostQuota = emptyList(),
+                hostQuotaLoading = false,
+                hostQuotaError = null,
+                hostQuotaSupported = true,
                 bots = emptyList(),
                 botGroups = emptyList(),
                 botGoals = emptyMap(),
@@ -1752,6 +1760,39 @@ class CoveStore(
         val activeClient = client ?: return
         runCatching { activeClient.fetchDevices() }.getOrNull()?.let { list ->
             _state.update { it.copy(pairedDevices = list) }
+        }
+    }
+
+    suspend fun refreshHostQuota() {
+        val activeClient = client ?: return
+        _state.update { it.copy(hostQuotaLoading = true, hostQuotaError = null) }
+        try {
+            val list = activeClient.fetchHostQuota()
+            if (list == null) {
+                _state.update {
+                    it.copy(
+                        hostQuota = emptyList(),
+                        hostQuotaLoading = false,
+                        hostQuotaError = null,
+                        hostQuotaSupported = false
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        hostQuota = list,
+                        hostQuotaLoading = false,
+                        hostQuotaError = null,
+                        hostQuotaSupported = true
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(hostQuotaLoading = false, hostQuotaError = formatRemoteError(e, l10n))
+            }
         }
     }
 

@@ -55,6 +55,11 @@ public struct HostSettingsView: View {
                         savedHostsCard
                     }
 
+                    if store.isLiveMode && store.hostQuotaSupported {
+                        sectionTitle(l10n.t("quota.title"))
+                        hostQuotaCard
+                    }
+
                     sectionTitle(l10n.t("host.secPush"))
                     groupedCard {
                         toggleRow(
@@ -189,9 +194,10 @@ public struct HostSettingsView: View {
             }
         }
         .background(pal.stage)
-        .task {
+        .task(id: store.isLiveMode) {
             if store.isLiveMode {
                 await store.refreshDevices()
+                await store.refreshHostQuota()
             }
         }
         .alert(
@@ -244,6 +250,70 @@ public struct HostSettingsView: View {
             Text(pendingRemoveHost?.id == store.activeHostID
                 ? l10n.t("host.removeActiveHostConfirmDesc")
                 : l10n.t("host.removeHostConfirmDesc"))
+        }
+    }
+
+    private var hostQuotaCard: some View {
+        groupedCard {
+            let quotaStatus: String = if store.hostQuotaLoading {
+                l10n.t("quota.loading")
+            } else if let err = store.hostQuotaError {
+                err
+            } else if store.hostQuota.isEmpty {
+                l10n.t("quota.empty")
+            } else {
+                l10n.t("quota.title")
+            }
+            HStack(spacing: 10) {
+                Text(quotaStatus)
+                .font(.system(size: 12))
+                .foregroundStyle(store.hostQuotaError != nil ? pal.danger : pal.textMuted)
+                Spacer(minLength: 6)
+                Button {
+                    Task { await store.refreshHostQuota() }
+                } label: {
+                    Text(l10n.t("quota.refresh"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(pal.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(pal.surfaceMuted))
+                }
+                .buttonStyle(.plain)
+                .disabled(store.hostQuotaLoading)
+            }
+            .padding(14)
+
+            ForEach(store.hostQuota) { entry in
+                divider
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(entry.label)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(pal.text)
+                        Spacer(minLength: 6)
+                        if entry.status == "ok" && !entry.summary.isEmpty {
+                            Text(entry.summary)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(pal.textSecondary)
+                        }
+                    }
+                    if entry.status != "ok" {
+                        let detail = entry.error.isEmpty ? entry.status : entry.error
+                        if !detail.isEmpty {
+                            Text(detail)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(pal.textMuted)
+                        }
+                    }
+                    if !entry.resetText.isEmpty {
+                        Text(l10n.tf("quota.reset", ["time": entry.resetText]))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.textMuted)
+                    }
+                }
+                .padding(14)
+            }
         }
     }
 

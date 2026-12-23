@@ -679,5 +679,17 @@
   "toast.hostSwitchFailTitle": "No se pudo cambiar de host",
   "toast.hostNotFound": "No se encontró el host guardado",
   "toast.hostRemovedTitle": "Host eliminado",
-  "toast.hostRemoveFailTitle": "No se pudo eliminar el host"
+  "toast.hostRemoveFailTitle": "No se pudo eliminar el host",
+  "chat.slashReviewDesc": "Revisar los cambios en la rama actual",
+  "chat.slashCompactDesc": "Resumir y compactar el contexto de la conversación",
+  "goal.description": "Seguir trabajando hasta cumplir el objetivo",
+  "goal.missions": "Iniciar misión",
+  "chat.tokensUsed": "{count} tokens",
+  "chat.thinkingTokensUsed": "{count} tokens de razonamiento",
+  "quota.title": "Uso de la cuenta",
+  "quota.refresh": "Actualizar uso",
+  "quota.loading": "Consultando el uso…",
+  "quota.empty": "El seguimiento de uso está desactivado para todos los agentes.",
+  "quota.reset": "Se restablece {time}",
+  "chat.contextUsage": "Contexto {used}/{window} ({percent}%)"
 }

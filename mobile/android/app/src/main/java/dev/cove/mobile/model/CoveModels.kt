@@ -395,6 +395,17 @@ data class ChatFile(
     }
 }
 
+data class MessageUsage(
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val thinkingTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val contextUsed: Int = 0,
+    val contextWindow: Int = 0,
+    val costUsd: Double = 0.0
+)
+
 data class ChatTurn(
     val id: String = UUID.randomUUID().toString(),
     val role: Role,
@@ -409,7 +420,8 @@ data class ChatTurn(
     val timeline: List<ChatTimelineEntry> = emptyList(),
     val images: List<ChatImage> = emptyList(),
     val files: List<ChatFile> = emptyList(),
-    val changedFiles: List<DiffFile> = emptyList()
+    val changedFiles: List<DiffFile> = emptyList(),
+    val usage: MessageUsage? = null
 ) {
     val cardFiles: List<ChatFile>
         get() = files.filter { it.attached || it.isDeliverableDocument }.take(8)
@@ -500,18 +512,44 @@ internal enum class QueueAction(val wireValue: String) {
 data class SlashCommand(
     val name: String,
     val description: String = "",
-    val inputHint: String = ""
+    val inputHint: String = "",
+    val trigger: String = "/",
+    val builtin: String = ""
+) {
+    val effectiveTrigger: String get() = trigger.ifBlank { "/" }
+    val label: String get() = effectiveTrigger + name
+}
+
+data class CommandQuery(
+    val trigger: String,
+    val query: String,
+    val start: Int
 )
 
+fun commandQueryFor(input: String): CommandQuery? {
+    val raw = input.trimStart(' ', '\t')
+    if (raw.startsWith("/")) {
+        val rest = raw.substring(1)
+        if (rest.any { it.isWhitespace() }) return null
+        return CommandQuery("/", rest.lowercase(), input.length - raw.length)
+    }
+    var idx = 0
+    for (i in input.indices) {
+        if (input[i].isWhitespace()) idx = i + 1
+    }
+    val token = input.substring(idx)
+    if (!token.startsWith("@")) return null
+    return CommandQuery("@", token.substring(1).lowercase(), idx)
+}
+
 fun filterSlashCommands(commands: List<SlashCommand>, input: String): List<SlashCommand> {
-    if (commands.isEmpty() || !input.startsWith("/")) return emptyList()
-    val afterSlash = input.removePrefix("/")
-    if (afterSlash.any { it.isWhitespace() }) return emptyList()
-    val query = afterSlash.lowercase()
-    if (query.isEmpty()) return commands
+    if (commands.isEmpty()) return emptyList()
+    val q = commandQueryFor(input) ?: return emptyList()
     return commands.filter { cmd ->
-        val normalized = cmd.name.removePrefix("/").lowercase()
-        normalized.startsWith(query) || normalized.contains(query) || cmd.description.lowercase().contains(query)
+        if (cmd.effectiveTrigger != q.trigger) return@filter false
+        if (q.query.isEmpty()) return@filter true
+        val normalized = cmd.name.lowercase()
+        normalized.startsWith(q.query) || normalized.contains(q.query) || cmd.description.lowercase().contains(q.query)
     }
 }
 
@@ -627,6 +665,8 @@ data class AgentThread(
     val serviceTier: String = "",
     val currentTier: String = "",
     val serviceTiers: List<ServiceTierOption> = emptyList(),
+    val contextUsed: Int = 0,
+    val contextWindow: Int = 0,
     val availableCommands: List<SlashCommand> = emptyList(),
     val hostPermissionMode: String? = null,
     val permissions: List<PermissionMode>? = null,
@@ -645,6 +685,13 @@ data class AgentThread(
 ) {
     val effectiveServiceTier: String
         get() = serviceTier.ifEmpty { currentTier }
+
+    val contextUsage: Pair<Int, Int>?
+        get() {
+            if (contextUsed > 0 && contextWindow > 0) return contextUsed to contextWindow
+            val u = messages.lastOrNull { (it.usage?.contextUsed ?: 0) > 0 && (it.usage?.contextWindow ?: 0) > 0 }?.usage
+            return if (u != null) u.contextUsed to u.contextWindow else null
+        }
 
     val hasPendingQuestion: Boolean
         get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.any { question -> !question.isAsync } } == true
@@ -699,6 +746,16 @@ data class NewTaskDraft(
     val permissionMode: PermissionMode = PermissionMode.HOST,
     val model: HostModelOption? = null,
     val effort: String = ""
+)
+
+data class HostQuotaEntry(
+    val provider: String,
+    val label: String,
+    val status: String = "",
+    val summary: String = "",
+    val usedPercent: Double = 0.0,
+    val resetText: String = "",
+    val error: String = ""
 )
 
 data class PairedDeviceInfo(

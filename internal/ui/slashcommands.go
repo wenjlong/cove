@@ -3,6 +3,8 @@ package coveui
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"cove/internal/agent"
 	"cove/internal/components"
@@ -16,7 +18,30 @@ type slashCommandOption struct {
 	Name        string
 	Description string
 	InputHint   string
+	Trigger     string
 	LocalAction func()
+}
+
+func normalizeCommandTrigger(raw string) string {
+	if t := strings.TrimSpace(raw); t != "" {
+		return t
+	}
+	return "/"
+}
+
+func (a *App) builtinCommandDescription(builtin string, provider Provider, fallback string) string {
+	switch builtin {
+	case "goal":
+		if provider == ProviderDroid {
+			return a.t("goal.missions")
+		}
+		return a.t("goal.description")
+	case "compact":
+		return a.t("chat.slashCompactDesc")
+	case "review":
+		return a.t("chat.slashReviewDesc")
+	}
+	return fallback
 }
 
 func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []slashCommandOption {
@@ -24,9 +49,11 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	var out []slashCommandOption
 
 	add := func(opt slashCommandOption) {
-		opt.Name = strings.TrimPrefix(strings.TrimSpace(opt.Name), "/")
-		key := strings.ToLower(opt.Name)
-		if key == "" || seen[key] {
+		opt.Name = strings.TrimSpace(opt.Name)
+		opt.Trigger = normalizeCommandTrigger(opt.Trigger)
+		opt.Name = strings.TrimPrefix(opt.Name, opt.Trigger)
+		key := strings.ToLower(opt.Trigger) + strings.ToLower(opt.Name)
+		if opt.Name == "" || seen[key] {
 			return
 		}
 		seen[key] = true
@@ -34,37 +61,33 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	}
 
 	if t != nil {
-		if t.supportsGoal() && (tab == nil || tab.pendingSwitch == nil) {
-			description := a.t("goal.description")
-			if t.Provider == ProviderDroid {
-				description = a.t("goal.missions")
+		for _, c := range core.EffectiveCommands(string(t.Provider), t.AvailableCommands) {
+			if c.Builtin == "goal" && !t.supportsGoal() {
+				continue
 			}
-			add(slashCommandOption{Name: goalPrefix(t.Provider, t), Description: description})
-		}
-		for _, c := range t.AvailableCommands {
-			if tab != nil && tab.pendingSwitch != nil && agent.IsGoalCommand(agent.Provider(t.Provider), "/"+c.Name) {
+			if tab != nil && tab.pendingSwitch != nil && (c.Builtin == "goal" || agent.IsGoalCommand(agent.Provider(t.Provider), "/"+c.Name)) {
 				continue
 			}
 			add(slashCommandOption{
 				Name:        c.Name,
-				Description: c.Description,
+				Description: a.builtinCommandDescription(c.Builtin, t.Provider, c.Description),
 				InputHint:   c.InputHint,
+				Trigger:     c.Trigger,
 			})
 		}
-		switch t.Provider {
-		case ProviderClaude, ProviderCodex, ProviderPi:
-			add(slashCommandOption{Name: "compact", Description: a.t("chat.slashCompactDesc")})
-		}
 	}
-
-	add(slashCommandOption{
-		Name:        "review",
-		Description: a.t("chat.slashReviewDesc"),
-	})
-	if t.canFork() {
+	if t == nil {
+		add(slashCommandOption{
+			Name:        "review",
+			Description: a.t("chat.slashReviewDesc"),
+			Trigger:     "/",
+		})
+	}
+	if t != nil && t.canFork() {
 		add(slashCommandOption{
 			Name:        "fork",
 			Description: a.t("chat.slashForkDesc"),
+			Trigger:     "/",
 			LocalAction: func() {
 				if tab != nil {
 					tab.ComposerInput = ""
@@ -84,15 +107,73 @@ func slashCommandPrompt(t *Thread, prompt string) string {
 	return core.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
 }
 
-func filterSlashCommands(all []slashCommandOption, input string) []slashCommandOption {
+type composerCommandQuery struct {
+	Trigger string
+	Query   string
+	Start   int
+}
+
+// composerCommandQueryFor extracts the active command query from composer text.
+// Slash commands match only at the start of the input; @ skill mentions match
+// the trailing whitespace-delimited token so they can be inserted inline.
+func composerCommandQueryFor(input string) (composerCommandQuery, bool) {
 	raw := strings.TrimLeft(input, " \t")
-	if !strings.HasPrefix(raw, "/") || strings.ContainsAny(raw, " \t\n\r") {
+	if strings.HasPrefix(raw, "/") {
+		rest := raw[1:]
+		if strings.ContainsAny(rest, " \t\n\r") {
+			return composerCommandQuery{}, false
+		}
+		return composerCommandQuery{Trigger: "/", Query: strings.ToLower(rest), Start: len(input) - len(raw)}, true
+	}
+	idx := 0
+	for i, r := range input {
+		if unicode.IsSpace(r) {
+			idx = i + utf8.RuneLen(r)
+		}
+	}
+	token := input[idx:]
+	if !strings.HasPrefix(token, "@") {
+		return composerCommandQuery{}, false
+	}
+	return composerCommandQuery{Trigger: "@", Query: strings.ToLower(token[1:]), Start: idx}, true
+}
+
+// filterRemoteSlashCommands projects a remote thread's effective command
+// catalog and applies the same query matching for both the popup and Tab
+// completion.
+func filterRemoteSlashCommands(th *core.Thread, input string) []agent.SlashCommand {
+	if th == nil {
 		return nil
 	}
-	query := strings.ToLower(strings.TrimPrefix(raw, "/"))
+	q, ok := composerCommandQueryFor(input)
+	if !ok {
+		return nil
+	}
+	var matched []agent.SlashCommand
+	for _, cmd := range core.EffectiveCommands(th.Provider, th.AvailableCommands) {
+		trigger := normalizeCommandTrigger(cmd.Trigger)
+		if trigger != q.Trigger {
+			continue
+		}
+		if q.Query == "" || strings.Contains(strings.ToLower(cmd.Name), q.Query) || strings.Contains(strings.ToLower(cmd.Description), q.Query) {
+			matched = append(matched, cmd)
+		}
+	}
+	return matched
+}
+
+func filterSlashCommands(all []slashCommandOption, input string) []slashCommandOption {
+	q, ok := composerCommandQueryFor(input)
+	if !ok {
+		return nil
+	}
 	var matched []slashCommandOption
 	for _, opt := range all {
-		if query == "" || strings.Contains(strings.ToLower(opt.Name), query) || strings.Contains(strings.ToLower(opt.Description), query) {
+		trigger := normalizeCommandTrigger(opt.Trigger)
+		if trigger != q.Trigger {
+			continue
+		}
+		if q.Query == "" || strings.Contains(strings.ToLower(opt.Name), q.Query) || strings.Contains(strings.ToLower(opt.Description), q.Query) {
 			matched = append(matched, opt)
 		}
 	}
@@ -100,10 +181,14 @@ func filterSlashCommands(all []slashCommandOption, input string) []slashCommandO
 }
 
 func (a *App) activeSlashCommands(pane *ChatPane, tab *ChatTab, t *Thread, cur string) []slashCommandOption {
-	if tab == nil || !strings.HasPrefix(strings.TrimLeft(cur, " \t"), "/") {
+	if tab == nil {
 		return nil
 	}
-	if t != nil && tab.pendingSwitch == nil && tab.edit == nil && agent.IsGoalCommand(agent.Provider(t.Provider), cur) {
+	q, ok := composerCommandQueryFor(cur)
+	if !ok {
+		return nil
+	}
+	if q.Trigger == "/" && t != nil && tab.pendingSwitch == nil && tab.edit == nil && agent.IsGoalCommand(agent.Provider(t.Provider), cur) {
 		return nil
 	}
 	return filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)
@@ -115,10 +200,19 @@ func (a *App) applySlashCommandOption(pane *ChatPane, tab *ChatTab, composerSig 
 		opt.LocalAction()
 		return
 	}
-	next := "/" + opt.Name + " "
+	trigger := normalizeCommandTrigger(opt.Trigger)
+	next := trigger + opt.Name + " "
+	if trigger == "@" && composerSig != nil {
+		cur := composerSig.Peek()
+		if q, ok := composerCommandQueryFor(cur); ok && q.Trigger == "@" {
+			next = cur[:q.Start] + trigger + opt.Name + " "
+		}
+	}
 	tab.ComposerInput = next
 	tab.slashDismissed = false
-	composerSig.Set(next)
+	if composerSig != nil {
+		composerSig.Set(next)
+	}
 	a.markChat()
 }
 
@@ -164,10 +258,12 @@ func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, compos
 	case ui.KeyEnter:
 		idx := max(0, min(tab.slashSelSig.Peek(), len(matches)-1))
 		opt := matches[idx]
+		q, qok := composerCommandQueryFor(cur)
+		isExact := qok && strings.EqualFold(strings.TrimSpace(cur[q.Start:]), normalizeCommandTrigger(opt.Trigger)+opt.Name)
 		// If the user already typed the exact command name (e.g. "/review"),
 		// allow Enter to submit directly; otherwise complete the highlighted
 		// partial prefix (e.g. "/f" -> "/fork ").
-		if opt.LocalAction != nil || !strings.EqualFold(strings.TrimSpace(cur), "/"+opt.Name) {
+		if opt.LocalAction != nil || !isExact {
 			a.applySlashCommandOption(pane, tab, composerSig, opt)
 			return true
 		}
@@ -184,7 +280,10 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 		tab.slashLastInput = cur
 		tab.slashDismissed = false
 	}
-	if tab.slashDismissed || !strings.HasPrefix(strings.TrimLeft(cur, " \t"), "/") {
+	if tab.slashDismissed {
+		return
+	}
+	if _, ok := composerCommandQueryFor(cur); !ok {
 		return
 	}
 	_ = a.sig.chatRev.Get()
@@ -209,8 +308,10 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 				for idx, item := range matches {
 					i := idx
 					opt := item
-					row := ui.ButtonBase().Key(fmt.Sprintf("slash-opt-%s-%s-%d", tab.ID, opt.Name, idx)).
-						Label("/"+opt.Name).
+					trigger := normalizeCommandTrigger(opt.Trigger)
+					label := trigger + opt.Name
+					row := ui.ButtonBase().Key(fmt.Sprintf("slash-opt-%s-%s-%s-%d", tab.ID, trigger, opt.Name, idx)).
+						Label(label).
 						Style(
 							style.Width(style.Fill),
 							style.Padding(6, 8),
@@ -242,7 +343,7 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 						})
 					row.Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-							ui.Text("/"+opt.Name).
+							ui.Text(label).
 								Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.NoShrink(true))
 							if opt.Description != "" {
 								ui.Text(opt.Description).

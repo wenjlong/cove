@@ -679,5 +679,17 @@
   "toast.hostSwitchFailTitle": "ホストを切り替えできませんでした",
   "toast.hostNotFound": "保存済みのホストが見つかりません",
   "toast.hostRemovedTitle": "ホストを削除しました",
-  "toast.hostRemoveFailTitle": "ホストを削除できませんでした"
+  "toast.hostRemoveFailTitle": "ホストを削除できませんでした",
+  "chat.slashReviewDesc": "現在のブランチの変更をレビュー",
+  "chat.slashCompactDesc": "会話コンテキストを要約して圧縮",
+  "goal.description": "目標を達成するまで作業を続ける",
+  "goal.missions": "ミッションを開始",
+  "chat.tokensUsed": "{count} トークン",
+  "chat.thinkingTokensUsed": "推論トークン {count}",
+  "quota.title": "アカウントの使用量",
+  "quota.refresh": "使用量を更新",
+  "quota.loading": "使用量を確認中…",
+  "quota.empty": "使用量の追跡が有効なエージェントはありません。",
+  "quota.reset": "リセット {time}",
+  "chat.contextUsage": "コンテキスト {used}/{window} ({percent}%)"
 }

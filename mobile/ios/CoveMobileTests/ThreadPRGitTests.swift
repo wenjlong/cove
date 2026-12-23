@@ -418,15 +418,24 @@ struct ThreadPRGitTests {
           "service_tier": "fast",
           "current_tier": "normal",
           "service_tiers": [{"id": "normal", "name": "Normal"}, {"id": "fast", "name": "Fast"}],
+          "context_used": 12000,
+          "context_window": 200000,
           "available_commands": [
-            {"Name": "review", "Description": "Review code", "InputHint": "<path>"},
-            {"Name": "/compact", "Description": "Compact context", "InputHint": ""}
+            {"Name": "review", "Description": "Review code", "InputHint": "<path>", "trigger": "/", "builtin": "review"},
+            {"Name": "/compact", "Description": "Compact context", "InputHint": ""},
+            {"Name": "skill:release", "Description": "Prepare release", "InputHint": "", "trigger": "@", "builtin": ""}
           ],
           "status": "ready",
           "updated_at": "2026-12-19T00:00:00Z",
           "added": 0,
           "deleted": 0,
-          "messages": [],
+          "messages": [
+            {"id": "u1", "role": "user", "text": "go"},
+            {"id": "a1", "role": "assistant", "text": "done", "usage": {
+              "input_tokens": 8000, "output_tokens": 2000, "thinking_tokens": 500,
+              "total_tokens": 10000, "context_used": 10000, "context_window": 200000, "cost_usd": 0.02
+            }}
+          ],
           "diffs": []
         }
         """
@@ -448,10 +457,17 @@ struct ThreadPRGitTests {
         #expect(thread.effectiveServiceTier == "fast")
         #expect(thread.serviceTiers?.map(\.id) == ["normal", "fast"])
         #expect(thread.serviceTiers?.map(\.displayName) == ["Normal", "Fast"])
-        #expect(thread.availableCommands?.map(\.name) == ["review", "/compact"])
+        #expect(thread.availableCommands?.map(\.name) == ["review", "/compact", "skill:release"])
         #expect(thread.availableCommands?.first?.description == "Review code")
         #expect(thread.availableCommands?.first?.inputHint == "<path>")
-        #expect(thread.availableCommands?.last?.cleanName == "compact")
+        #expect(thread.availableCommands?.first?.builtin == "review")
+        #expect(thread.availableCommands?[1].cleanName == "compact")
+        #expect(thread.availableCommands?.last?.trigger == "@")
+        #expect(thread.contextUsed == 12000)
+        #expect(thread.contextWindow == 200000)
+        #expect(thread.messages.last?.usage?.totalTokens == 10000)
+        #expect(thread.messages.last?.usage?.thinkingTokens == 500)
+        #expect(thread.messages.last?.usage?.costUsd == 0.02)
 
         _ = try await client.updateThreadServiceTier(threadID: "t1", serviceTier: "normal")
         #expect(requests.count == 2)

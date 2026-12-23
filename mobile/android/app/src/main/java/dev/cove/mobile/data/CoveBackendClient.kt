@@ -49,6 +49,7 @@ interface CoveBackendClient {
     suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean = false)
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}
+    suspend fun fetchHostQuota(): List<HostQuotaEntry>? = null
 
     // Thread files & review notes (`/api/v1/threads/{id}/files|file|review-notes`)
     suspend fun listThreadFiles(threadID: String, path: String = ""): List<HostFileEntry> = emptyList()

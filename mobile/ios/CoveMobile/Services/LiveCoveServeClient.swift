@@ -714,6 +714,16 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         _ = try await send(method: "DELETE", path: "api/v1/devices/\(id)", body: nil)
     }
 
+    public func fetchHostQuota() async throws -> [HostQuotaEntry]? {
+        do {
+            let data = try await send(method: "GET", path: "api/v1/host/quota", body: nil)
+            let dto = try Self.makeDecoder().decode(HostQuotaResponseDTO.self, from: data)
+            return dto.quotas ?? []
+        } catch CoveRemoteError.httpError(let code, _) where code == 501 || code == 404 {
+            return nil
+        }
+    }
+
     public func pairHost(qrPayload: String) async throws -> HostProfile {
         guard let parsed = Self.parsePairingURI(qrPayload) else {
             throw CoveRemoteError.invalidPairingInput
@@ -1130,6 +1140,30 @@ private struct ChatTimelineEntryDTO: Decodable {
     }
 }
 
+private struct MessageUsageDTO: Decodable {
+    let input_tokens: Int?
+    let output_tokens: Int?
+    let cached_tokens: Int?
+    let thinking_tokens: Int?
+    let total_tokens: Int?
+    let context_used: Int?
+    let context_window: Int?
+    let cost_usd: Double?
+
+    func toDomain() -> MessageUsage {
+        MessageUsage(
+            inputTokens: input_tokens ?? 0,
+            outputTokens: output_tokens ?? 0,
+            cachedTokens: cached_tokens ?? 0,
+            thinkingTokens: thinking_tokens ?? 0,
+            totalTokens: total_tokens ?? 0,
+            contextUsed: context_used ?? 0,
+            contextWindow: context_window ?? 0,
+            costUsd: cost_usd ?? 0
+        )
+    }
+}
+
 private struct MessageDTO: Decodable {
     let id: String
     let role: String
@@ -1145,6 +1179,7 @@ private struct MessageDTO: Decodable {
     let images: [ChatImage]?
     let files: [ChatFile]?
     let changed_files: [DiffFileDTO]?
+    let usage: MessageUsageDTO?
 
     func toDomain() -> ChatTurn {
         ChatTurn(
@@ -1161,7 +1196,8 @@ private struct MessageDTO: Decodable {
             timeline: timeline?.compactMap { $0.toDomain() },
             images: images,
             files: files,
-            changedFiles: changed_files?.map { $0.toDomain() }
+            changedFiles: changed_files?.map { $0.toDomain() },
+            usage: usage?.toDomain()
         )
     }
 }
@@ -1224,6 +1260,8 @@ private struct ThreadDTO: Decodable {
     let service_tier: String?
     let current_tier: String?
     let service_tiers: [ServiceTierOption]?
+    let context_used: Int?
+    let context_window: Int?
     let available_commands: [SlashCommand]?
     let review_notes: [ReviewNote]?
     let permission_mode: String?
@@ -1275,6 +1313,8 @@ private struct ThreadDTO: Decodable {
             serviceTier: service_tier ?? "",
             currentTier: current_tier ?? "",
             serviceTiers: service_tiers,
+            contextUsed: context_used ?? 0,
+            contextWindow: context_window ?? 0,
             availableCommands: available_commands,
             reviewNotes: review_notes ?? []
         )
@@ -1346,6 +1386,10 @@ private struct SnapshotDTO: Decodable {
             approvals: (approvals ?? []).map { $0.toDomain() }
         )
     }
+}
+
+private struct HostQuotaResponseDTO: Decodable {
+    let quotas: [HostQuotaEntry]?
 }
 
 private struct DevicesListDTO: Decodable {

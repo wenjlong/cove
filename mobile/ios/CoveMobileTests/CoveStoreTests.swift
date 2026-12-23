@@ -11,10 +11,13 @@ private struct SyntheticBackendClient: CoveBackendClient {
     var failUpload = false
     var failApproval = false
     var unauthorizedSnapshot = false
+    var quota: [HostQuotaEntry]? = nil
 
     init() {
         self.snapshot = Self.makeSnapshot()
     }
+
+    func fetchHostQuota() async throws -> [HostQuotaEntry]? { quota }
 
     func fetchSnapshot(refreshDiffs: Bool) async throws -> WorkspaceSnapshot {
         if unauthorizedSnapshot { throw CoveRemoteError.unauthorized }
@@ -254,6 +257,84 @@ struct CoveStoreTests {
         let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: suite)
         await store.refreshSnapshot(silent: true)
         return store
+    }
+
+    @Test func usageContextAndMentionFormatting() {
+        let l10n = CoveL10n(language: .en)
+        let usage = MessageUsage(
+            thinkingTokens: 500,
+            totalTokens: 10000,
+            contextUsed: 10000,
+            contextWindow: 200000,
+            costUsd: 0.02
+        )
+        let summary = coveFormatUsageSummary(usage, l10n: l10n)
+        #expect(summary.contains("10.0k tokens"))
+        #expect(summary.contains("500 reasoning tokens"))
+        #expect(summary.contains("10.0k/200.0k (5%)"))
+        #expect(summary.contains("$0.02"))
+        #expect(coveFormatUsageSummary(nil, l10n: l10n).isEmpty)
+        #expect(coveFormatContextUsage(used: 10000, window: 200000, l10n: l10n) == "Context 10.0k/200.0k (5%)")
+
+        let commands = [
+            SlashCommand(name: "review", builtin: "review"),
+            SlashCommand(name: "skill:release", description: "Prepare release", trigger: "@"),
+        ]
+        #expect(SlashCommand.matching(for: "please @rel", in: commands).map(\.cleanName) == ["skill:release"])
+        #expect(SlashCommand.matching(for: "please @release now", in: commands).isEmpty)
+        #expect(SlashCommand.matching(for: "/", in: commands).map(\.cleanName) == ["review"])
+        let query = composerCommandQuery(for: "please @rel")
+        #expect(query?.trigger == "@")
+        #expect(query?.query == "rel")
+        #expect(query?.start == 7)
+        #expect(composerCommandQuery(for: "email@example.com") == nil)
+        #expect(coveSlashCommandDescription(commands[0], l10n: l10n) == "Review changes in the current branch")
+
+        let fallbackThread = AgentThread(
+            id: "t",
+            title: "t",
+            snippet: "",
+            repoName: "",
+            branch: "main",
+            baseBranch: "main",
+            provider: .claude,
+            model: "Claude",
+            status: .ready,
+            timeLabel: "",
+            added: 0,
+            deleted: 0,
+            messages: [
+                ChatTurn(
+                    id: "a1",
+                    role: .assistant,
+                    text: "done",
+                    usage: MessageUsage(contextUsed: 5000, contextWindow: 100000)
+                )
+            ],
+            diffs: []
+        )
+        #expect(fallbackThread.contextUsage?.used == 5000)
+        #expect(fallbackThread.contextUsage?.window == 100000)
+    }
+
+    @Test func hostQuotaRefreshHidesUnsupportedHosts() async {
+        var backend = SyntheticBackendClient()
+        backend.quota = [HostQuotaEntry(provider: "codex", label: "Codex CLI", status: "ok", summary: "Pro · 22%", usedPercent: 22, resetText: "14:00")]
+        let suite = UserDefaults(suiteName: "cove.test.\(UUID().uuidString)")!
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: suite)
+        await store.refreshSnapshot(silent: true)
+        await store.refreshHostQuota()
+        #expect(store.hostQuotaSupported)
+        #expect(store.hostQuota.first?.summary == "Pro · 22%")
+        #expect(!store.hostQuotaLoading)
+
+        var unsupported = SyntheticBackendClient()
+        unsupported.quota = nil
+        let store2 = CoveStore(client: unsupported, authenticator: PassBiometricAuth(), defaults: UserDefaults(suiteName: "cove.test.\(UUID().uuidString)")!)
+        await store2.refreshSnapshot(silent: true)
+        await store2.refreshHostQuota()
+        #expect(!store2.hostQuotaSupported)
+        #expect(store2.hostQuota.isEmpty)
     }
 
     @Test func prGitActionsRequireLiveModeAndHostSupport() async {

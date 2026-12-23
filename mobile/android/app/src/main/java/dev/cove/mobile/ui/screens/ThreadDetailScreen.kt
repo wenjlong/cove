@@ -240,6 +240,25 @@ fun ThreadDetailScreen(
                 }
             }
 
+            val contextUsageText = formatContextUsage(thread.contextUsage, l10n)
+            if (contextUsageText.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    Text(
+                        text = contextUsageText,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = pal.textMuted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(pal.surfaceMuted)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             if (showPRSheet) {
                 ThreadPRSheet(
                     store = store,
@@ -688,6 +707,7 @@ private fun AssistantTurnCard(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
+    val usageSummary = formatUsageSummary(turn.usage, l10n)
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Provider byline
@@ -897,6 +917,15 @@ private fun AssistantTurnCard(
                 Text(l10n.t("detail.reviewDiff"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
             }
         }
+
+        if (usageSummary.isNotEmpty()) {
+            Text(
+                text = usageSummary,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = pal.textMuted
+            )
+        }
     }
 }
 
@@ -942,6 +971,7 @@ private fun ComposerDock(
     var tierMenuOpen by remember { mutableStateOf(false) }
     var permMenuOpen by remember { mutableStateOf(false) }
     val draftText = state.composerTextFor(thread.id)
+    val commandQuery = remember(draftText) { commandQueryFor(draftText) }
     val slashMatches = remember(thread.availableCommands, draftText) {
         filterSlashCommands(thread.availableCommands, draftText)
     }
@@ -970,17 +1000,26 @@ private fun ComposerDock(
                     .border(1.dp, pal.border, RoundedCornerShape(16.dp)),
                 contentPadding = PaddingValues(vertical = 4.dp)
             ) {
-                items(slashMatches, key = { it.name }) { cmd ->
+                items(slashMatches, key = { it.effectiveTrigger + it.name }) { cmd ->
+                    val description = slashCommandDescription(cmd, l10n)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { store.setComposerText(thread.id, "/${cmd.name} ") }
+                            .clickable {
+                                val trigger = cmd.effectiveTrigger
+                                val next = if (trigger == "@" && commandQuery != null && commandQuery.trigger == "@") {
+                                    draftText.substring(0, commandQuery.start) + trigger + cmd.name + " "
+                                } else {
+                                    trigger + cmd.name + " "
+                                }
+                                store.setComposerText(thread.id, next)
+                            }
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "/${cmd.name}",
+                            text = cmd.label,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.Monospace,
@@ -996,9 +1035,9 @@ private fun ComposerDock(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (cmd.description.isNotBlank()) {
+                        if (description.isNotBlank()) {
                             Text(
-                                text = cmd.description,
+                                text = description,
                                 fontSize = 11.5.sp,
                                 color = pal.textSecondary,
                                 maxLines = 1,

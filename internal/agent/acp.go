@@ -218,9 +218,18 @@ type acpAvailableCommand struct {
 	Input       *acpCommandInput `json:"input"`
 }
 
-func acpSlashCommands(list []acpAvailableCommand) []SlashCommand {
+// acpSlashCommandsFor converts an ACP command list for a provider. OpenCode
+// flattens registered commands and skills into one ACP list with no kind
+// marker; it emits commands first, then its fixed compact command, then skills.
+// Skills are invoked as "@name" mentions (inline anywhere in the prompt), while
+// commands stay on the leading "/" trigger.
+func acpSlashCommandsFor(provider Provider, list []acpAvailableCommand) []SlashCommand {
+	skillStart := len(list)
+	if provider == ProviderOpenCode {
+		skillStart = openCodeSkillOffset(list)
+	}
 	commands := make([]SlashCommand, 0, len(list))
-	for _, command := range list {
+	for i, command := range list {
 		name := slashCommandName(command.Name)
 		if name == "" {
 			continue
@@ -229,9 +238,31 @@ func acpSlashCommands(list []acpAvailableCommand) []SlashCommand {
 		if command.Input != nil {
 			hint = strings.TrimSpace(command.Input.Hint)
 		}
-		commands = append(commands, SlashCommand{Name: name, Description: strings.TrimSpace(command.Description), InputHint: hint})
+		sc := SlashCommand{Name: name, Description: strings.TrimSpace(command.Description), InputHint: hint}
+		if i >= skillStart {
+			sc.Trigger = "@"
+		}
+		commands = append(commands, sc)
 	}
 	return commands
+}
+
+// openCodeSkillOffset finds the boundary between OpenCode's ACP commands and
+// skills. OpenCode always appends the built-in compact command after session
+// commands and before skills; its description is stable in the CLI. Searching
+// from the end also tolerates a skill that happens to be named "compact".
+// When the marker is missing we leave every entry as a "/" command.
+func openCodeSkillOffset(list []acpAvailableCommand) int {
+	for i := len(list) - 1; i >= 0; i-- {
+		command := list[i]
+		if slashCommandName(command.Name) != "compact" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(command.Description), "Compact the session") {
+			return i + 1
+		}
+	}
+	return len(list)
 }
 
 type acpUpdate struct {
@@ -407,6 +438,7 @@ func startACP(
 		done            = make(chan struct{})
 	)
 	mimoDrain := newMiMoCodeDrain(req.Provider)
+	commands.provider = req.Provider
 
 	writeJSON := func(v any) error {
 		raw, err := json.Marshal(v)

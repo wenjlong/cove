@@ -2129,6 +2129,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		}
 	case agent.EventCommands:
 		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
+		e.persistLocked()
 		pubKind = "thread.updated"
 		pubPayload = map[string]string{"thread_id": threadID}
 	case agent.EventUsage:
@@ -2682,6 +2683,24 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			}
 			queue = append(queue, queuedMessage{message: msg, input: SendMessageInput{Text: q.Text, QuotedFiles: q.QuotedFiles, PermissionMode: q.PermissionMode, AttachedSummary: q.AttachedSummary}, attachments: q.Attachments})
 		}
+		contextUsed, contextWindow := st.ContextUsed, st.ContextWindow
+		if contextUsed == 0 || contextWindow == 0 {
+			for i := len(msgs) - 1; i >= 0; i-- {
+				u := msgs[i].Usage
+				if u == nil {
+					continue
+				}
+				if contextUsed == 0 {
+					contextUsed = u.ContextUsed
+				}
+				if contextWindow == 0 {
+					contextWindow = u.ContextWindow
+				}
+				if contextUsed > 0 && contextWindow > 0 {
+					break
+				}
+			}
+		}
 		e.threads = append(e.threads, &Thread{
 			queue:             queue,
 			saved:             &st,
@@ -2704,6 +2723,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			ServiceTier:       st.ServiceTier,
 			serviceTier:       st.ServiceTier,
 			ContextWindowID:   st.ContextWindowID,
+			ContextUsed:       contextUsed,
+			ContextWindow:     contextWindow,
 			Goal:              st.Goal,
 			HandoffSource:     st.HandoffSource,
 			HandoffGoal:       st.HandoffGoal,
@@ -2723,6 +2744,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			PRNumber:          prNumber,
 			PRURL:             prURL,
 			Messages:          msgs,
+			AvailableCommands: restoreSlashCommands(st.AvailableCommands),
 			reviewNotes:       st.ReviewNotes,
 		})
 	}
@@ -2817,6 +2839,9 @@ func (e *Engine) buildPrefsIndexLocked() config.Preferences {
 		item.Effort = t.Effort
 		item.ServiceTier = t.serviceTier
 		item.ContextWindowID = t.ContextWindowID
+		item.ContextUsed = t.ContextUsed
+		item.ContextWindow = t.ContextWindow
+		item.AvailableCommands = savedSlashCommands(t.AvailableCommands)
 		item.Goal = t.Goal
 		item.HandoffSource = t.HandoffSource
 		item.HandoffGoal = t.HandoffGoal

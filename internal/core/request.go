@@ -20,7 +20,7 @@ func ExpandSlashCommandPrompt(provider agent.Provider, commands []agent.SlashCom
 		return prompt
 	}
 	for _, command := range commands {
-		if command.Name == name {
+		if command.Name == name && command.Builtin != "review" {
 			return prompt
 		}
 	}

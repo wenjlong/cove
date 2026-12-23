@@ -682,5 +682,17 @@
   "notes.pathRequired": "Le chemin du fichier est requis.",
   "notes.textRequired": "Le texte de la note est requis.",
   "notes.invalidLines": "Les numéros de ligne doivent être des entiers positifs.",
-  "detail.moreActions": "Plus d’actions"
+  "detail.moreActions": "Plus d’actions",
+  "chat.slashReviewDesc": "Examiner les modifications de la branche actuelle",
+  "chat.slashCompactDesc": "Résumer et compacter le contexte de la conversation",
+  "goal.description": "Continuer à travailler jusqu’à atteindre l’objectif",
+  "goal.missions": "Démarrer une mission",
+  "chat.tokensUsed": "{count} jetons",
+  "chat.thinkingTokensUsed": "{count} tokens de raisonnement",
+  "quota.title": "Utilisation du compte",
+  "quota.refresh": "Actualiser l’utilisation",
+  "quota.loading": "Vérification de l’utilisation…",
+  "quota.empty": "Le suivi de l’utilisation est désactivé pour tous les agents.",
+  "quota.reset": "Réinitialisation {time}",
+  "chat.contextUsage": "Contexte {used}/{window} ({percent}%)"
 }

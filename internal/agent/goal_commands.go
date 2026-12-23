@@ -100,7 +100,7 @@ func (c *acpCommandSet) prepareGoal(ctx context.Context, req *RunRequest, emit f
 	c.mu.Lock()
 	list := c.current.commands
 	c.mu.Unlock()
-	commands := acpSlashCommands(list)
+	commands := acpSlashCommandsFor(c.provider, list)
 	name, args := SplitSlashCommand(req.Prompt)
 	command := GoalCommand(req.Provider, commands)
 	if slices.ContainsFunc(commands, func(c SlashCommand) bool { return c.Name == name }) {

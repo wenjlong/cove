@@ -119,6 +119,10 @@ public final class CoveStore {
     public var threads: [AgentThread] = []
     public var approvals: [ApprovalGate] = []
     public var pairedDevices: [PairedDeviceInfo] = []
+    public var hostQuota: [HostQuotaEntry] = []
+    public var hostQuotaLoading: Bool = false
+    public var hostQuotaError: String? = nil
+    public var hostQuotaSupported: Bool = true
 
     // Bots state (populated from `/api/v1/bots/snapshot` + `/api/v1/bots/events`)
     public var bots: [BotModel] = []
@@ -1487,6 +1491,27 @@ public final class CoveStore {
         }
     }
 
+    public func refreshHostQuota() async {
+        guard let activeClient = client else { return }
+        hostQuotaLoading = true
+        hostQuotaError = nil
+        do {
+            let list = try await activeClient.fetchHostQuota()
+            if let list {
+                hostQuota = list
+                hostQuotaSupported = true
+                hostQuotaError = nil
+            } else {
+                hostQuota = []
+                hostQuotaSupported = false
+                hostQuotaError = nil
+            }
+        } catch {
+            hostQuotaError = error.localizedDescription
+        }
+        hostQuotaLoading = false
+    }
+
     public func revokeDevice(id: String) async {
         guard let activeClient = client else { return }
         let target = pairedDevices.first(where: { $0.id == id })
@@ -1663,6 +1688,10 @@ public final class CoveStore {
         threadPermissionOverrides = [:]
         approvals = []
         pairedDevices = []
+        hostQuota = []
+        hostQuotaLoading = false
+        hostQuotaError = nil
+        hostQuotaSupported = true
         bots = []
         botGroups = []
         botGoals = [:]

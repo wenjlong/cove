@@ -682,5 +682,17 @@
   "notes.pathRequired": "File path is required.",
   "notes.textRequired": "Note text is required.",
   "notes.invalidLines": "Line numbers must be positive integers.",
-  "detail.moreActions": "More Actions"
+  "detail.moreActions": "More Actions",
+  "chat.slashReviewDesc": "Review changes in the current branch",
+  "chat.slashCompactDesc": "Summarize and compact conversation context",
+  "goal.description": "Keep working until the goal is met",
+  "goal.missions": "Start a mission",
+  "chat.tokensUsed": "{count} tokens",
+  "chat.thinkingTokensUsed": "{count} reasoning tokens",
+  "quota.title": "Account usage",
+  "quota.refresh": "Refresh usage",
+  "quota.loading": "Checking usage…",
+  "quota.empty": "Usage tracking is off for all agents.",
+  "quota.reset": "Resets {time}",
+  "chat.contextUsage": "Context {used}/{window} ({percent}%)"
 }

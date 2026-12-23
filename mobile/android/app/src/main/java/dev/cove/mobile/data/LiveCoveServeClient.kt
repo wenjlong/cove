@@ -712,6 +712,16 @@ class LiveCoveServeClient(
         }
     }
 
+    override suspend fun fetchHostQuota(): List<HostQuotaEntry>? = withContext(Dispatchers.IO) {
+        try {
+            val body = send("GET", listOf("api", "v1", "host", "quota"), emptyMap(), null)
+            val dto = json.decodeFromString(HostQuotaResponseDTO.serializer(), body)
+            dto.quotas.orEmpty().map { it.toDomain() }
+        } catch (e: CoveRemoteException.HttpError) {
+            if (e.code == 501 || e.code == 404) null else throw e
+        }
+    }
+
     override suspend fun fetchBotsSnapshot(): BotsSnapshot = fetchBotsSnapshotImpl()
     override suspend fun createBot(draft: BotCreateDraft): BotModel = createBotImpl(draft)
     override suspend fun deleteBot(id: String) = deleteBotImpl(id)
@@ -1075,6 +1085,29 @@ private data class TimelineEntryDTO(
 }
 
 @Serializable
+private data class UsageDTO(
+    @SerialName("input_tokens") val inputTokens: Int = 0,
+    @SerialName("output_tokens") val outputTokens: Int = 0,
+    @SerialName("cached_tokens") val cachedTokens: Int = 0,
+    @SerialName("thinking_tokens") val thinkingTokens: Int = 0,
+    @SerialName("total_tokens") val totalTokens: Int = 0,
+    @SerialName("context_used") val contextUsed: Int = 0,
+    @SerialName("context_window") val contextWindow: Int = 0,
+    @SerialName("cost_usd") val costUsd: Double = 0.0
+) {
+    fun toDomain() = MessageUsage(
+        inputTokens = inputTokens,
+        outputTokens = outputTokens,
+        cachedTokens = cachedTokens,
+        thinkingTokens = thinkingTokens,
+        totalTokens = totalTokens,
+        contextUsed = contextUsed,
+        contextWindow = contextWindow,
+        costUsd = costUsd
+    )
+}
+
+@Serializable
 private data class MessageDTO(
     val id: String = "",
     val role: String = "assistant",
@@ -1089,7 +1122,8 @@ private data class MessageDTO(
     val timeline: List<TimelineEntryDTO>? = null,
     val images: List<ChatImage>? = null,
     val files: List<ChatFile>? = null,
-    @SerialName("changed_files") val changedFiles: List<DiffFileDTO>? = null
+    @SerialName("changed_files") val changedFiles: List<DiffFileDTO>? = null,
+    val usage: UsageDTO? = null
 ) {
     fun toDomain() = ChatTurn(
         id = id.ifEmpty { java.util.UUID.randomUUID().toString() },
@@ -1105,7 +1139,8 @@ private data class MessageDTO(
         timeline = timeline.orEmpty().mapNotNull { it.toDomain() },
         images = images.orEmpty(),
         files = files.orEmpty(),
-        changedFiles = changedFiles.orEmpty().map { it.toDomain() }
+        changedFiles = changedFiles.orEmpty().map { it.toDomain() },
+        usage = usage?.toDomain()
     )
 }
 
@@ -1157,12 +1192,15 @@ private data class DiffListDTO(val files: List<DiffFileDTO> = emptyList())
 private data class SlashCommandDTO(
     @SerialName("Name") val name: String = "",
     @SerialName("Description") val description: String = "",
-    @SerialName("InputHint") val inputHint: String = ""
+    @SerialName("InputHint") val inputHint: String = "",
+    @SerialName("trigger") val trigger: String = "",
+    @SerialName("builtin") val builtin: String = ""
 ) {
     fun toDomain(): SlashCommand? {
-        val clean = name.trim().removePrefix("/")
+        val trig = trigger.ifBlank { "/" }
+        val clean = name.trim().removePrefix(trig).removePrefix("/")
         if (clean.isEmpty()) return null
-        return SlashCommand(name = clean, description = description, inputHint = inputHint)
+        return SlashCommand(name = clean, description = description, inputHint = inputHint, trigger = trig, builtin = builtin)
     }
 }
 
@@ -1254,6 +1292,8 @@ private data class ThreadDTO(
     @SerialName("service_tier") val serviceTier: String = "",
     @SerialName("current_tier") val currentTier: String = "",
     @SerialName("service_tiers") val serviceTiers: List<ServiceTierDTO>? = null,
+    @SerialName("context_used") val contextUsed: Int = 0,
+    @SerialName("context_window") val contextWindow: Int = 0,
     @SerialName("available_commands") val availableCommands: List<SlashCommandDTO>? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     val permissions: List<PermissionOptionDTO>? = null,
@@ -1288,6 +1328,8 @@ private data class ThreadDTO(
             serviceTier = serviceTier,
             currentTier = currentTier,
             serviceTiers = serviceTiers.orEmpty().mapNotNull { it.toDomain() },
+            contextUsed = contextUsed,
+            contextWindow = contextWindow,
             availableCommands = availableCommands.orEmpty().mapNotNull { it.toDomain() },
             hostPermissionMode = permissionMode,
             permissions = permissions?.map { it.toDomain() },
@@ -1362,6 +1404,30 @@ private data class SnapshotDTO(
             approvals = approvals.orEmpty().map { it.toDomain(l10n) }
         )
     }
+}
+
+@Serializable
+private data class HostQuotaResponseDTO(val quotas: List<HostQuotaDTO>? = null)
+
+@Serializable
+private data class HostQuotaDTO(
+    val provider: String = "",
+    val label: String = "",
+    val status: String = "",
+    val summary: String = "",
+    @SerialName("used_percent") val usedPercent: Double = 0.0,
+    @SerialName("reset_text") val resetText: String = "",
+    val error: String = ""
+) {
+    fun toDomain() = HostQuotaEntry(
+        provider = provider,
+        label = label.ifBlank { provider },
+        status = status,
+        summary = summary,
+        usedPercent = usedPercent,
+        resetText = resetText,
+        error = error
+    )
 }
 
 @Serializable

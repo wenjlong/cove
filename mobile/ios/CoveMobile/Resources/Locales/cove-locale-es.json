@@ -682,5 +682,17 @@
   "notes.pathRequired": "La ruta del archivo es obligatoria.",
   "notes.textRequired": "El texto de la nota es obligatorio.",
   "notes.invalidLines": "Los números de línea deben ser enteros positivos.",
-  "detail.moreActions": "Más acciones"
+  "detail.moreActions": "Más acciones",
+  "chat.slashReviewDesc": "Revisar los cambios en la rama actual",
+  "chat.slashCompactDesc": "Resumir y compactar el contexto de la conversación",
+  "goal.description": "Seguir trabajando hasta cumplir el objetivo",
+  "goal.missions": "Iniciar misión",
+  "chat.tokensUsed": "{count} tokens",
+  "chat.thinkingTokensUsed": "{count} tokens de razonamiento",
+  "quota.title": "Uso de la cuenta",
+  "quota.refresh": "Actualizar uso",
+  "quota.loading": "Consultando el uso…",
+  "quota.empty": "El seguimiento de uso está desactivado para todos los agentes.",
+  "quota.reset": "Se restablece {time}",
+  "chat.contextUsage": "Contexto {used}/{window} ({percent}%)"
 }

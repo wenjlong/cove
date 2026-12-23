@@ -679,5 +679,17 @@
   "toast.hostSwitchFailTitle": "无法切换宿主",
   "toast.hostNotFound": "未找到已保存的宿主",
   "toast.hostRemovedTitle": "已移除宿主",
-  "toast.hostRemoveFailTitle": "无法移除宿主"
+  "toast.hostRemoveFailTitle": "无法移除宿主",
+  "chat.slashReviewDesc": "审查当前分支的代码变更",
+  "chat.slashCompactDesc": "总结并压缩当前会话上下文",
+  "goal.description": "持续执行，直到达成目标",
+  "goal.missions": "启动任务",
+  "chat.tokensUsed": "{count} tokens",
+  "chat.thinkingTokensUsed": "{count} 推理 token",
+  "quota.title": "账户额度",
+  "quota.refresh": "刷新额度",
+  "quota.loading": "正在查询额度…",
+  "quota.empty": "尚未开启任何 Agent 的额度跟踪。",
+  "quota.reset": "{time} 重置",
+  "chat.contextUsage": "上下文 {used}/{window}（{percent}%）"
 }

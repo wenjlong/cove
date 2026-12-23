@@ -679,5 +679,17 @@
   "toast.hostSwitchFailTitle": "Host konnte nicht gewechselt werden",
   "toast.hostNotFound": "Gespeicherter Host nicht gefunden",
   "toast.hostRemovedTitle": "Host entfernt",
-  "toast.hostRemoveFailTitle": "Host konnte nicht entfernt werden"
+  "toast.hostRemoveFailTitle": "Host konnte nicht entfernt werden",
+  "chat.slashReviewDesc": "Änderungen im aktuellen Branch prüfen",
+  "chat.slashCompactDesc": "Gesprächskontext zusammenfassen und komprimieren",
+  "goal.description": "Weiterarbeiten, bis das Ziel erreicht ist",
+  "goal.missions": "Mission starten",
+  "chat.tokensUsed": "{count} Tokens",
+  "chat.thinkingTokensUsed": "{count} Tokens für die Analyse",
+  "quota.title": "Kontonutzung",
+  "quota.refresh": "Nutzung aktualisieren",
+  "quota.loading": "Nutzung wird abgefragt…",
+  "quota.empty": "Die Nutzungsverfolgung ist für alle Agenten deaktiviert.",
+  "quota.reset": "Zurücksetzung {time}",
+  "chat.contextUsage": "Kontext {used}/{window} ({percent}%)"
 }

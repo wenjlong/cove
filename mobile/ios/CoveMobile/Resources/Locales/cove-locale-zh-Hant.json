@@ -682,5 +682,17 @@
   "notes.pathRequired": "必須填寫檔案路徑。",
   "notes.textRequired": "必須填寫備註內容。",
   "notes.invalidLines": "行號必須為正整數。",
-  "detail.moreActions": "更多操作"
+  "detail.moreActions": "更多操作",
+  "chat.slashReviewDesc": "審查目前分支的程式碼變更",
+  "chat.slashCompactDesc": "摘要並壓縮目前對話上下文",
+  "goal.description": "持續執行，直到達成目標",
+  "goal.missions": "啟動任務",
+  "chat.tokensUsed": "{count} tokens",
+  "chat.thinkingTokensUsed": "{count} 推理 token",
+  "quota.title": "帳戶額度",
+  "quota.refresh": "重新整理額度",
+  "quota.loading": "正在查詢額度…",
+  "quota.empty": "尚未開啟任何 Agent 的額度追蹤。",
+  "quota.reset": "{time} 重設",
+  "chat.contextUsage": "上下文 {used}/{window}（{percent}%）"
 }

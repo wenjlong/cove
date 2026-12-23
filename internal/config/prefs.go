@@ -166,13 +166,26 @@ type SavedThread struct {
 	ReviewNotes  []SavedReviewNote `json:"review_notes,omitempty"`
 	Messages     []SavedMessage    `json:"messages,omitempty"`
 
-	HandoffGoal       string `json:"handoff_goal,omitempty"`
-	HandoffSource     string `json:"handoff_source,omitempty"`
-	ContextWindowID   string `json:"context_window_id,omitempty"`
-	ExternalSource    string `json:"external_source,omitempty"`
-	ExternalID        string `json:"external_id,omitempty"`
-	ExternalUpdatedAt string `json:"external_updated_at,omitempty"`
-	ExternalMsgCount  int    `json:"external_msg_count,omitempty"`
+	HandoffGoal       string              `json:"handoff_goal,omitempty"`
+	HandoffSource     string              `json:"handoff_source,omitempty"`
+	ContextWindowID   string              `json:"context_window_id,omitempty"`
+	ContextUsed       int                 `json:"context_used,omitempty"`
+	ContextWindow     int                 `json:"context_window,omitempty"`
+	AvailableCommands []SavedSlashCommand `json:"available_commands,omitempty"`
+	ExternalSource    string              `json:"external_source,omitempty"`
+	ExternalID        string              `json:"external_id,omitempty"`
+	ExternalUpdatedAt string              `json:"external_updated_at,omitempty"`
+	ExternalMsgCount  int                 `json:"external_msg_count,omitempty"`
+}
+
+// SavedSlashCommand persists the last command list advertised by an agent so
+// mobile clients can render slash commands and skills across host restarts.
+type SavedSlashCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"input_hint,omitempty"`
+	Trigger     string `json:"trigger,omitempty"`
+	Builtin     string `json:"builtin,omitempty"`
 }
 
 type SavedReviewNote struct {

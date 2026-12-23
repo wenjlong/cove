@@ -528,6 +528,37 @@ public struct ChatFile: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct MessageUsage: Hashable, Codable, Sendable {
+    public var inputTokens: Int = 0
+    public var outputTokens: Int = 0
+    public var cachedTokens: Int = 0
+    public var thinkingTokens: Int = 0
+    public var totalTokens: Int = 0
+    public var contextUsed: Int = 0
+    public var contextWindow: Int = 0
+    public var costUsd: Double = 0
+
+    public init(
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        cachedTokens: Int = 0,
+        thinkingTokens: Int = 0,
+        totalTokens: Int = 0,
+        contextUsed: Int = 0,
+        contextWindow: Int = 0,
+        costUsd: Double = 0
+    ) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedTokens = cachedTokens
+        self.thinkingTokens = thinkingTokens
+        self.totalTokens = totalTokens
+        self.contextUsed = contextUsed
+        self.contextWindow = contextWindow
+        self.costUsd = costUsd
+    }
+}
+
 public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public enum Role: String, Codable, Hashable, Sendable {
         case user
@@ -548,6 +579,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var images: [ChatImage]?
     public var files: [ChatFile]?
     public var timeline: [ChatTimelineEntry]?
+    public var usage: MessageUsage?
 
     var assistantProse: String { questions?.first?.before_text ?? text }
 
@@ -616,7 +648,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         timeline: [ChatTimelineEntry]? = nil,
         images: [ChatImage]? = nil,
         files: [ChatFile]? = nil,
-        changedFiles: [DiffFile]? = nil
+        changedFiles: [DiffFile]? = nil,
+        usage: MessageUsage? = nil
     ) {
         self.id = id
         self.role = role
@@ -632,6 +665,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.images = images
         self.files = files
         self.changedFiles = changedFiles
+        self.usage = usage
     }
 }
 
@@ -650,15 +684,19 @@ enum QueueAction: String, CaseIterable {
 }
 
 public struct SlashCommand: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { name }
+    public var id: String { effectiveTrigger + cleanName }
     public let name: String
     public let description: String
     public let inputHint: String
+    public let trigger: String
+    public let builtin: String
 
-    public init(name: String, description: String = "", inputHint: String = "") {
+    public init(name: String, description: String = "", inputHint: String = "", trigger: String = "/", builtin: String = "") {
         self.name = name
         self.description = description
         self.inputHint = inputHint
+        self.trigger = trigger
+        self.builtin = builtin
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -668,6 +706,10 @@ public struct SlashCommand: Identifiable, Hashable, Codable, Sendable {
         case nameLower = "name"
         case descriptionLower = "description"
         case inputHintLower = "input_hint"
+        case trigger
+        case triggerUpper = "Trigger"
+        case builtin
+        case builtinUpper = "Builtin"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -681,6 +723,13 @@ public struct SlashCommand: Identifiable, Hashable, Codable, Sendable {
         self.inputHint = try c.decodeIfPresent(String.self, forKey: .inputHint)
             ?? c.decodeIfPresent(String.self, forKey: .inputHintLower)
             ?? ""
+        let rawTrigger = try c.decodeIfPresent(String.self, forKey: .trigger)
+            ?? c.decodeIfPresent(String.self, forKey: .triggerUpper)
+            ?? ""
+        self.trigger = rawTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : rawTrigger
+        self.builtin = try c.decodeIfPresent(String.self, forKey: .builtin)
+            ?? c.decodeIfPresent(String.self, forKey: .builtinUpper)
+            ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -688,37 +737,89 @@ public struct SlashCommand: Identifiable, Hashable, Codable, Sendable {
         try c.encode(name, forKey: .name)
         try c.encode(description, forKey: .description)
         try c.encode(inputHint, forKey: .inputHint)
+        try c.encode(trigger, forKey: .trigger)
+        try c.encode(builtin, forKey: .builtin)
+    }
+
+    public var effectiveTrigger: String {
+        let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "/" : trimmed
     }
 
     public var cleanName: String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+        var trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix(effectiveTrigger) {
+            trimmed = String(trimmed.dropFirst(effectiveTrigger.count))
+        }
+        if trimmed.hasPrefix("/") {
+            trimmed = String(trimmed.dropFirst())
+        }
+        return trimmed
     }
 
     public var insertionText: String {
-        "/\(cleanName) "
+        "\(effectiveTrigger)\(cleanName) "
+    }
+
+    public var label: String {
+        "\(effectiveTrigger)\(cleanName)"
     }
 
     public static func matching(for composerText: String, in commands: [SlashCommand]) -> [SlashCommand] {
-        guard !commands.isEmpty, composerText.hasPrefix("/") else { return [] }
-        let afterSlash = String(composerText.dropFirst())
-        if afterSlash.contains(where: \.isWhitespace) {
-            return []
-        }
-        let valid = commands.filter { !$0.cleanName.isEmpty }
-        if afterSlash.isEmpty {
+        guard !commands.isEmpty, let query = composerCommandQuery(for: composerText) else { return [] }
+        let valid = commands.filter { $0.effectiveTrigger == query.trigger && !$0.cleanName.isEmpty }
+        if query.query.isEmpty {
             return valid
         }
-        let query = afterSlash.lowercased()
-        let prefixMatches = valid.filter { $0.cleanName.lowercased().hasPrefix(query) }
+        let needle = query.query
+        let prefixMatches = valid.filter { $0.cleanName.lowercased().hasPrefix(needle) }
         let prefixKeys = Set(prefixMatches.map { $0.cleanName.lowercased() })
         let containsMatches = valid.filter { cmd in
             let lower = cmd.cleanName.lowercased()
             guard !prefixKeys.contains(lower) else { return false }
-            return lower.contains(query) || cmd.description.lowercased().contains(query)
+            return lower.contains(needle) || cmd.description.lowercased().contains(needle)
         }
         return prefixMatches + containsMatches
     }
+}
+
+public struct ComposerCommandQuery: Equatable, Sendable {
+    public let trigger: String
+    public let query: String
+    public let start: Int
+
+    public init(trigger: String, query: String, start: Int) {
+        self.trigger = trigger
+        self.query = query
+        self.start = start
+    }
+}
+
+/// Extracts the active composer command query. Slash commands match only at the
+/// start of the input; @ mentions match the trailing whitespace-delimited token.
+public func composerCommandQuery(for input: String) -> ComposerCommandQuery? {
+    let raw = input.drop(while: { $0 == " " || $0 == "\t" })
+    if raw.first == "/" {
+        let rest = raw.dropFirst()
+        if rest.contains(where: \.isWhitespace) {
+            return nil
+        }
+        let start = input.distance(from: input.startIndex, to: raw.startIndex)
+        return ComposerCommandQuery(trigger: "/", query: rest.lowercased(), start: start)
+    }
+    var start = input.startIndex
+    var idx = input.startIndex
+    while idx < input.endIndex {
+        let next = input.index(after: idx)
+        if input[idx].isWhitespace {
+            start = next
+        }
+        idx = next
+    }
+    let token = input[start...]
+    guard token.hasPrefix("@") else { return nil }
+    let offset = input.distance(from: input.startIndex, to: start)
+    return ComposerCommandQuery(trigger: "@", query: String(token.dropFirst()).lowercased(), start: offset)
 }
 
 public struct ServiceTierOption: Identifiable, Hashable, Codable, Sendable {
@@ -984,6 +1085,63 @@ public func coveEffortDisplayLabel(_ raw: String, l10n: CoveL10n = .current) -> 
     }
 }
 
+public func coveFormatCompactTokens(_ n: Int) -> String {
+    if n >= 1_000_000 {
+        return String(format: "%.1fM", Double(n) / 1_000_000)
+    }
+    if n >= 1_000 {
+        return String(format: "%.1fk", Double(n) / 1_000)
+    }
+    return "\(n)"
+}
+
+public func coveFormatUsageSummary(_ usage: MessageUsage?, l10n: CoveL10n = .current) -> String {
+    guard let usage, usage.totalTokens > 0 || usage.costUsd > 0 || usage.contextWindow > 0 else { return "" }
+    var parts: [String] = []
+    if usage.totalTokens > 0 {
+        parts.append(l10n.tf("chat.tokensUsed", ["count": coveFormatCompactTokens(usage.totalTokens)]))
+    }
+    if usage.thinkingTokens > 0 {
+        parts.append(l10n.tf("chat.thinkingTokensUsed", ["count": "\(usage.thinkingTokens)"]))
+    }
+    if usage.contextWindow > 0 && usage.contextUsed > 0 {
+        let pct = min(100, usage.contextUsed * 100 / usage.contextWindow)
+        parts.append("\(coveFormatCompactTokens(usage.contextUsed))/\(coveFormatCompactTokens(usage.contextWindow)) (\(pct)%)")
+    }
+    if usage.costUsd >= 0.005 {
+        parts.append(String(format: "$%.2f", usage.costUsd))
+    } else if usage.costUsd > 0 {
+        parts.append(String(format: "$%.4f", usage.costUsd))
+    }
+    return parts.joined(separator: " · ")
+}
+
+public func coveFormatContextUsage(used: Int, window: Int, l10n: CoveL10n = .current) -> String {
+    guard used > 0, window > 0 else { return "" }
+    let pct = min(100, used * 100 / window)
+    return l10n.tf("chat.contextUsage", [
+        "used": coveFormatCompactTokens(used),
+        "window": coveFormatCompactTokens(window),
+        "percent": "\(pct)"
+    ])
+}
+
+public func coveSlashCommandDescription(_ cmd: SlashCommand, l10n: CoveL10n = .current) -> String {
+    switch cmd.builtin {
+    case "goal":
+        if ["missions", "mission", "enter-mission"].contains(cmd.name) {
+            return l10n.t("goal.missions")
+        }
+        return l10n.t("goal.description")
+    case "compact":
+        return l10n.t("chat.slashCompactDesc")
+    case "review":
+        return l10n.t("chat.slashReviewDesc")
+    default:
+        return cmd.description
+    }
+}
+
 public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public var title: String
@@ -1011,12 +1169,24 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var serviceTier: String = ""
     public var currentTier: String = ""
     public var serviceTiers: [ServiceTierOption]? = nil
+    public var contextUsed: Int = 0
+    public var contextWindow: Int = 0
     public var availableCommands: [SlashCommand]? = nil
     public var reviewNotes: [ReviewNote] = []
 
     /// Mirrors Android's `effectiveServiceTier`: explicit selection wins over host-reported current tier.
     public var effectiveServiceTier: String {
         serviceTier.isEmpty ? currentTier : serviceTier
+    }
+
+    public var contextUsage: (used: Int, window: Int)? {
+        if contextUsed > 0 && contextWindow > 0 {
+            return (contextUsed, contextWindow)
+        }
+        if let usage = messages.last(where: { ($0.usage?.contextUsed ?? 0) > 0 && ($0.usage?.contextWindow ?? 0) > 0 })?.usage {
+            return (usage.contextUsed, usage.contextWindow)
+        }
+        return nil
     }
 
     var hasPendingQuestion: Bool {
@@ -1215,6 +1385,54 @@ public struct NewTaskDraft: Sendable {
         self.permissionMode = permissionMode
         self.effort = effort
         self.serviceTier = serviceTier
+    }
+}
+
+public struct HostQuotaEntry: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { provider }
+    public let provider: String
+    public let label: String
+    public let status: String
+    public let summary: String
+    public let usedPercent: Double
+    public let resetText: String
+    public let error: String
+
+    public init(
+        provider: String,
+        label: String = "",
+        status: String = "",
+        summary: String = "",
+        usedPercent: Double = 0,
+        resetText: String = "",
+        error: String = ""
+    ) {
+        self.provider = provider
+        self.label = label.isEmpty ? provider : label
+        self.status = status
+        self.summary = summary
+        self.usedPercent = usedPercent
+        self.resetText = resetText
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case provider, label, status, summary, error
+        case usedPercent = "used_percent"
+        case resetText = "reset_text"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        self.provider = provider
+        let decodedLabel = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        self.label = decodedLabel.isEmpty ? provider : decodedLabel
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.usedPercent = try c.decodeIfPresent(Double.self, forKey: .usedPercent) ?? 0
+        self.resetText = try c.decodeIfPresent(String.self, forKey: .resetText) ?? ""
+        self.error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
     }
 }
 

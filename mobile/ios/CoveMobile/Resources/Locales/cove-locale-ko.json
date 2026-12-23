@@ -682,5 +682,17 @@
   "notes.pathRequired": "파일 경로가 필요합니다.",
   "notes.textRequired": "노트 내용이 필요합니다.",
   "notes.invalidLines": "줄 번호는 양의 정수여야 합니다.",
-  "detail.moreActions": "더 많은 작업"
+  "detail.moreActions": "더 많은 작업",
+  "chat.slashReviewDesc": "현재 브랜치 변경 사항 리뷰",
+  "chat.slashCompactDesc": "대화 컨텍스트 요약 및 압축",
+  "goal.description": "목표를 달성할 때까지 작업 계속",
+  "goal.missions": "미션 시작",
+  "chat.tokensUsed": "{count} 토큰",
+  "chat.thinkingTokensUsed": "추론 토큰 {count}개",
+  "quota.title": "계정 사용량",
+  "quota.refresh": "사용량 새로고침",
+  "quota.loading": "사용량 확인 중…",
+  "quota.empty": "사용량 추적이 켜진 에이전트가 없습니다.",
+  "quota.reset": "{time}에 초기화",
+  "chat.contextUsage": "컨텍스트 {used}/{window} ({percent}%)"
 }

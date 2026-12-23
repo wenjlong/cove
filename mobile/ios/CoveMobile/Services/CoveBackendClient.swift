@@ -44,6 +44,7 @@ public protocol CoveBackendClient: Sendable {
     func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws
     func fetchDevices() async throws -> [PairedDeviceInfo]
     func revokeDevice(id: String) async throws
+    func fetchHostQuota() async throws -> [HostQuotaEntry]?
     func pairHost(qrPayload: String) async throws -> HostProfile
 
     // Bots API (`/api/v1/bots/*`)
@@ -125,6 +126,7 @@ public extension CoveBackendClient {
     }
     func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
     func revokeDevice(id: String) async throws {}
+    func fetchHostQuota() async throws -> [HostQuotaEntry]? { nil }
 
     func fetchBotsSnapshot() async throws -> BotsSnapshot { BotsSnapshot() }
     func createBot(draft: BotCreateDraft) async throws -> BotModel {

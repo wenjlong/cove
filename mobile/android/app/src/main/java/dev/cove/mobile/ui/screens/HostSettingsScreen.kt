@@ -72,7 +72,10 @@ fun HostSettingsScreen(
     }
 
     LaunchedEffect(state.isLiveMode) {
-        if (state.isLiveMode) store.refreshDevices()
+        if (state.isLiveMode) {
+            store.refreshDevices()
+            store.refreshHostQuota()
+        }
     }
 
     Column(
@@ -216,6 +219,79 @@ fun HostSettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Icon(Icons.Rounded.QrCodeScanner, null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (state.isLiveMode && state.hostQuotaSupported) {
+                val quotaError = state.hostQuotaError
+                SettingsSectionTitle(l10n.t("quota.title"))
+                SettingsGroupCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                state.hostQuotaLoading -> l10n.t("quota.loading")
+                                quotaError != null -> quotaError
+                                state.hostQuota.isEmpty() -> l10n.t("quota.empty")
+                                else -> l10n.t("quota.title")
+                            },
+                            fontSize = 12.sp,
+                            color = if (quotaError != null) pal.danger else pal.textMuted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = l10n.t("quota.refresh"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = pal.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !state.hostQuotaLoading) {
+                                    scope.launch { store.refreshHostQuota() }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    state.hostQuota.forEach { entry ->
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = pal.borderSubtle)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = entry.label,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = pal.text
+                                )
+                                val detail = when {
+                                    entry.status == "ok" && entry.summary.isNotBlank() -> entry.summary
+                                    entry.error.isNotBlank() -> entry.error
+                                    else -> entry.status
+                                }
+                                if (detail.isNotBlank()) {
+                                    Text(detail, fontSize = 11.5.sp, color = pal.textMuted, lineHeight = 16.sp)
+                                }
+                                if (entry.resetText.isNotBlank()) {
+                                    Text(
+                                        text = l10n.tf("quota.reset", mapOf("time" to entry.resetText)),
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = pal.textMuted
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

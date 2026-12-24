@@ -325,34 +325,37 @@ func (a *App) seedEngineFromDesktopState(eng *core.Engine) {
 		return
 	}
 	a.seedEngineHostSettings(eng)
-	for _, r := range a.Repos {
+	ws := a.workspaceAdapter().engine
+	// New entries are prepended to the canonical ordered indexes, so seed in
+	// reverse order to preserve the rendered desktop order.
+	for i := len(a.Repos) - 1; i >= 0; i-- {
+		r := a.Repos[i]
 		if !r.IsDemo {
-			eng.UpsertRepo(engineRepoRecord(r))
+			_, _ = ws.UpsertRepo(context.Background(), engineRepoRecord(r))
 		}
 	}
-	for _, th := range a.Threads {
+	for i := len(a.Threads) - 1; i >= 0; i-- {
+		th := a.Threads[i]
 		if th == nil || th.IsDemo {
 			continue
 		}
-		if _, err := eng.ThreadByID(th.ID); err == nil {
+		if _, err := ws.ThreadByID(th.ID); err == nil {
 			continue
 		}
-		_, _ = eng.RegisterDesktopThread(engineThreadRecord(a, th))
+		_, _ = ws.RegisterThread(context.Background(), engineThreadRecord(a, th))
 	}
 }
 
 // persistEngineRepo records a desktop repository inspection result through
-// the Engine without echoing repo events back into the desktop UI projection.
+// the workspace mutation seam, without mutating demo fixtures.
 func (a *App) persistEngineRepo(r Repo) core.Repo {
 	if a == nil || r.IsDemo {
 		return core.Repo{}
 	}
-	eng := a.ensureEngine()
-	if eng == nil {
+	if a.ensureEngine() == nil {
 		return core.Repo{}
 	}
-	var out core.Repo
-	a.muteEngineEcho(func() { out = eng.UpsertRepo(engineRepoRecord(r)) })
+	out, _ := a.workspaceMutator().UpsertRepo(context.Background(), engineRepoRecord(r))
 	return out
 }
 
@@ -368,10 +371,11 @@ func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
 		return nil, errors.New(i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable"))
 	}
 	a.configureEnginePersistence(eng)
-	if _, err := eng.ThreadByID(t.ID); err == nil {
+	ws := a.workspaceAdapter().engine
+	if _, err := ws.ThreadByID(t.ID); err == nil {
 		return eng, nil
 	}
-	if _, err := eng.RegisterDesktopThread(engineThreadRecord(a, t)); err != nil {
+	if _, err := ws.RegisterThread(context.Background(), engineThreadRecord(a, t)); err != nil {
 		return nil, err
 	}
 	return eng, nil
@@ -388,7 +392,8 @@ func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool
 	if err != nil || eng == nil {
 		return nil
 	}
-	cur, err := eng.ThreadByID(t.ID)
+	ws := a.workspaceMutator()
+	cur, err := a.workspaceReader().ThreadByID(t.ID)
 	if err != nil {
 		return nil
 	}
@@ -440,7 +445,7 @@ func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool
 		dirty = true
 	}
 	if cur.CacheGeneration != t.cacheGeneration {
-		eng.SetThreadCacheGeneration(t.ID, t.cacheGeneration)
+		ws.SetThreadCacheGeneration(t.ID, t.cacheGeneration)
 	}
 	curGoal := (*agent.Goal)(cur.Goal)
 	if (curGoal == nil) != (t.goal == nil) || curGoal != nil && t.goal != nil && *curGoal != *t.goal {
@@ -498,7 +503,7 @@ func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool
 			patch.Status = &status
 			dirty = true
 		}
-	} else if cur.Status == "running" && !threadHasLiveMessage(t) && !eng.HasActiveRun(t.ID) {
+	} else if cur.Status == "running" && !threadHasLiveMessage(t) && !ws.HasActiveRun(t.ID) {
 		// A desktop-created thread defaults to StatusRunning(0) before any turn
 		// starts; the Engine must not treat it as an already-active queue owner.
 		ready := "ready"
@@ -507,7 +512,7 @@ func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool
 	}
 	if dirty {
 		a.muteEngineEcho(func() {
-			_, _ = eng.PatchThread(t.ID, patch)
+			_, _ = ws.PatchThread(t.ID, patch)
 		})
 	}
 	// Model/mode/tier fields go through UpdateThread so serviceTier clearing and
@@ -547,7 +552,7 @@ func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool
 	}
 	if updDirty {
 		a.muteEngineEcho(func() {
-			_, _ = eng.UpdateThread(context.Background(), t.ID, upd)
+			_, _ = ws.UpdateThread(context.Background(), t.ID, upd)
 		})
 	}
 	return eng
@@ -559,26 +564,26 @@ func (a *App) persistEngineThreadTranscript(t *Thread) bool {
 	if t == nil || t.IsDemo {
 		return false
 	}
-	eng, err := a.ensureEngineThread(t)
-	if err != nil || eng == nil {
+	if _, err := a.ensureEngineThread(t); err != nil {
 		return false
 	}
-	var err2 error
-	a.muteEngineEcho(func() { err2 = eng.ReplaceThreadTranscript(t.ID, engineMessagesFromView(t)) })
-	return err2 == nil
+	var err error
+	a.muteEngineEcho(func() { err = a.workspaceMutator().ReplaceThreadTranscript(t.ID, engineMessagesFromView(t)) })
+	return err == nil
 }
 
 func (a *App) persistEngineThreadQueue(t *Thread) bool {
 	if t == nil || t.IsDemo {
 		return false
 	}
-	eng, err := a.ensureEngineThread(t)
-	if err != nil || eng == nil {
+	if _, err := a.ensureEngineThread(t); err != nil {
 		return false
 	}
-	var ok bool
-	a.muteEngineEcho(func() { ok = eng.ReplaceThreadQueue(t.ID, engineQueueMessagesFromView(t)) == nil })
-	return ok
+	var err error
+	a.muteEngineEcho(func() {
+		err = a.workspaceMutator().ReplaceThreadQueue(t.ID, engineQueueMessagesFromView(t))
+	})
+	return err == nil
 }
 
 func (a *App) registerEngineThread(t *Thread) *core.Engine {
@@ -597,14 +602,15 @@ func (a *App) persistBackgroundThreadState(th *Thread) {
 	if eng == nil {
 		return
 	}
+	ws := a.workspaceMutator()
 	tui := ""
 	if !th.tuiStartedAt.IsZero() {
 		tui = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
 	}
 	a.muteEngineEcho(func() {
-		_, _ = eng.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui})
-		_ = eng.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-		_ = eng.ReplaceThreadQueue(th.ID, engineQueueMessagesFromView(th))
+		_, _ = ws.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui})
+		_ = ws.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
+		_ = ws.ReplaceThreadQueue(th.ID, engineQueueMessagesFromView(th))
 	})
 }
 
@@ -618,28 +624,28 @@ func (a *App) persistEngineTUIState(th *Thread) {
 	if eng == nil {
 		return
 	}
+	ws := a.workspaceMutator()
 	tui := ""
 	if !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
 		tui = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
 	}
 	session, title := th.SessionID, th.Title
 	a.muteEngineEcho(func() {
-		_, _ = eng.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui, SessionID: &session, Title: &title})
-		_ = eng.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
+		_, _ = ws.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui, SessionID: &session, Title: &title})
+		_ = ws.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
 	})
-	eng.TouchThread(th.ID)
+	ws.TouchThread(th.ID)
 }
 
 func (a *App) persistEngineThreadPatch(t *Thread, patch core.ThreadPatch) bool {
 	if t == nil || t.IsDemo {
 		return false
 	}
-	eng, err := a.ensureEngineThread(t)
-	if err != nil || eng == nil {
+	if _, err := a.ensureEngineThread(t); err != nil {
 		return false
 	}
 	var patchErr error
-	a.muteEngineEcho(func() { _, patchErr = eng.PatchThread(t.ID, patch) })
+	a.muteEngineEcho(func() { _, patchErr = a.workspaceMutator().PatchThread(t.ID, patch) })
 	return patchErr == nil
 }
 
@@ -647,13 +653,12 @@ func (a *App) persistEngineThreadUpdate(t *Thread, in core.UpdateThreadInput) (c
 	if t == nil || t.IsDemo {
 		return core.Thread{}, false
 	}
-	eng, err := a.ensureEngineThread(t)
-	if err != nil || eng == nil {
+	if _, err := a.ensureEngineThread(t); err != nil {
 		return core.Thread{}, false
 	}
 	var updated core.Thread
 	var updateErr error
-	a.muteEngineEcho(func() { updated, updateErr = eng.UpdateThread(context.Background(), t.ID, in) })
+	a.muteEngineEcho(func() { updated, updateErr = a.workspaceMutator().UpdateThread(context.Background(), t.ID, in) })
 	if updateErr != nil {
 		return core.Thread{}, false
 	}
@@ -721,15 +726,16 @@ func (a *App) persistEngineMessageSidecars(t *Thread, msg *Message) {
 	if t == nil || t.IsDemo || msg == nil || msg.ID == "" {
 		return
 	}
-	eng := a.engineThread(t)
-	if eng == nil {
+	if _, err := a.ensureEngineThread(t); err != nil {
 		return
 	}
 	patch := engineSidecarPatch(msg)
 	if patch.ChangedFiles == nil && patch.CI == nil && patch.CreatedPR == nil && patch.SavedQuestions == nil && patch.Approvals == nil {
 		return
 	}
-	a.muteEngineEcho(func() { _ = eng.PatchMessagePresentation(t.ID, msg.ID, patch) })
+	a.muteEngineEcho(func() {
+		_ = a.workspaceMutator().PatchMessagePresentation(t.ID, msg.ID, patch)
+	})
 }
 
 func filepathBaseAny(paths ...string) string {

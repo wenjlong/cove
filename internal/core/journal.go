@@ -65,9 +65,15 @@ func newJournalRun(req agent.RunRequest, started time.Time) *config.SavedAgentRu
 }
 
 func (e *Engine) resumeJournals() {
+	if e == nil || e.journal == nil {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, th := range e.threads {
+		if th == nil || e.activeRuns[th.ID] != nil {
+			continue
+		}
 		for i, m := range th.Messages {
 			if m.saved == nil || m.saved.BackgroundRun == nil {
 				continue

@@ -88,12 +88,19 @@ func (a *App) clearDemoData() {
 		}
 	}
 	hadDemo := len(realRepos) != len(a.Repos) || len(realThreads) != len(a.Threads)
-	if !hadDemo {
+	clearedDemo := false
+	if ws := a.workspaceAdapter(); ws != nil && ws.demo != nil {
+		clearedDemo = ws.demo.Clear()
+	}
+	if !hadDemo && !clearedDemo {
 		return
 	}
-	a.Repos = realRepos
-	a.Threads = realThreads
-	a.resetChatPanes()
+	if hadDemo {
+		a.Repos = realRepos
+		a.Threads = realThreads
+		a.resetChatPanes()
+	}
+	a.reconcileWorkspaceInvalidation(true)
 	a.Sync()
 }
 
@@ -196,7 +203,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			}
 			if changed {
 				if a.Engine != nil && !r.IsDemo {
-					a.Engine.UpsertRepo(engineRepoRecord(*r))
+					a.persistEngineRepo(*r)
 				}
 				a.savePreferences()
 			}
@@ -306,6 +313,7 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 	}
 	permissions := core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
 	sentExtra := extraThreadID == ""
+	ws := a.workspaceMutator()
 	for _, th := range a.Threads {
 		if th == nil || th.Provider != prov {
 			continue
@@ -314,11 +322,11 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 			if th.ID == extraThreadID {
 				sentExtra = true
 			}
-			a.muteEngineEcho(func() { a.Engine.UpdateThreadPermissions(th.ID, permissions) })
+			ws.UpdateThreadPermissions(th.ID, permissions)
 		}
 	}
 	if !sentExtra {
-		a.muteEngineEcho(func() { a.Engine.UpdateThreadPermissions(extraThreadID, permissions) })
+		ws.UpdateThreadPermissions(extraThreadID, permissions)
 	}
 }
 
@@ -796,6 +804,7 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		a.Repos = nil
 		a.Threads = nil
 		a.ActiveThreadID = ""
+		a.workspaceAdapter().demo.Clear()
 	}
 
 	subRels := repoSubRepoRels(info)
@@ -985,35 +994,6 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": errText})
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": errText})
 			}
-		})
-	}()
-}
-
-// startRealWorktreeAndBackgroundTurn creates an isolated Git worktree in the
-// background and submits the first turn to the background-run client service.
-func (a *App) startRealWorktreeAndBackgroundTurn(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
-	runSetup := a.RunSetupScript
-	go func() {
-		finalBranch, finalWt, logs, err := git.CreateWorktree(
-			context.Background(),
-			repo.Path,
-			th.WorktreePath,
-			th.Branch,
-			th.BaseBranch,
-			runSetup,
-		)
-		a.runOnUI(func() {
-			th.TerminalLogs = append(th.TerminalLogs, logs...)
-			if err != nil {
-				msg.ThinkingLive = false
-				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.worktreeFailed", map[string]any{"err": err.Error()})
-				th.Status = StatusReady
-				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
-				return
-			}
-			th.Branch = finalBranch
-			th.WorktreePath = finalWt
-			a.launchBackgroundClientTurn(th, msg, prompt, images)
 		})
 	}()
 }

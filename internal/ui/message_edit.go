@@ -70,7 +70,7 @@ func (a *App) sendMessageEdit(tab *ChatTab, t *Thread, msg QueuedMessage) {
 	// Resuming the original session would silently give the agent both requests.
 	msg.handoff = a.editHistory(t, target, msg.Text)
 	t.resetAgentSession()
-	if !t.IsDemo && !a.usingBackgroundClient() {
+	if !t.IsDemo {
 		a.persistEngineThreadTranscript(t)
 	}
 	a.finishMessageEdit(tab)

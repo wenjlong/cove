@@ -37,6 +37,18 @@ We decided to make `*core.Engine` the single canonical Workspace Engine and `Wor
 | `AgentInfo.DefaultModel` | Report `prefs.DefaultModels[id]` (fixes desktop's `m.Label` bug). |
 | `HostAgents` | Merge live `updater.ProbeInstalledVersion` fallback with cached `LatestVersion`/`UpdateAvailable` via the optional update-cache port. |
 
+## Desktop Workspace Seam (Spec #32)
+
+The desktop UI consumes canonical workspace values through the narrow seam in `internal/ui/workspace.go`:
+
+- `workspaceReader` exposes ordered repository values, the ordered thread ID index, per-ID immutable thread pulls, and index/thread revision identities. Rendering pulls by ID when invalidation is observed and skips unchanged identities.
+- `workspaceMutator` exposes typed semantic operations (rename/model/permission/session/goal/unread/pin, message/queue/approval/question actions, review notes, deletion). Mutations commit and persist before returning and before observers observe invalidation.
+- `engineWorkspaceAdapter` owns real IDs through `*core.Engine`; `demoWorkspaceAdapter` owns UI-local Demo Fixture values; `compositeWorkspace` routes by ID ownership and merges Demo Fixtures only at the read seam. Demo values never enter Engine state, persistence, or remote sync.
+- Canonical reads expose generated `Title` and `CustomTitle` separately. Desktop derives display title as custom title when non-empty, otherwise generated title. `Snapshot()` and remote wire events keep the existing display-title-in-`title` shape for mobile compatibility.
+- `sidecarStore` is the UI-thread-confined session-memory store for ephemeral Sidecar state keyed by repository/thread/message IDs. It is pruned by reconciling against the reader index whenever the index invalidates, and selection falls back safely when the active ID vanishes.
+- Detached background-client turns use `backgroundRunJournal` implementing `core.RunJournal`, so they flow through the Engine's single turn lifecycle, approvals, questions, cancellation, persistence, and events.
+- The shared adapter contract suite in `internal/ui/workspace_contract_test.go` runs the same scenarios against both the Engine adapter and Demo Fixture adapter and pins routing, revision, commit-then-publish, deletion/pruning, and demo-isolation invariants.
+
 ## Considered Options
 
 - **Keep a thinner `desktopRemoteAdapter` sharing helpers with `internal/core`**: Rejected because it leaves dual domain types, dual turn/queue/approval state machines, dual `HookServer` instances, and the `runOnUISync` 5-second timeout in place.

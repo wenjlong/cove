@@ -33,9 +33,8 @@ func (a *App) onEngineEvent(ev core.Event) {
 	switch ev.Kind {
 	case "repo.added", "repo.removed":
 		a.postOnUI(func() {
-			if eng := a.Engine; eng != nil {
-				a.renderReposFromEngine(eng.Repos())
-			}
+			a.renderReposFromWorkspace()
+			a.reconcileWorkspaceInvalidation(false)
 			a.markSidebar()
 		})
 	case "workspace.updated":
@@ -51,6 +50,7 @@ func (a *App) onEngineEvent(ev core.Event) {
 			if len(deletedIDs) > 0 {
 				a.removeRenderedThreads(deletedIDs)
 			}
+			a.reconcileWorkspaceInvalidation(true)
 			a.markSidebar()
 			a.markTabs()
 			a.markChat()
@@ -141,7 +141,14 @@ func (a *App) onEngineEvent(ev core.Event) {
 			a.markChat()
 			a.markSidebar()
 		})
-	case "thread.updated", "thread.status", "thread.finished", "thread.deleted", "thread.error", "thread.queue",
+	case "thread.deleted":
+		a.postOnUI(func() {
+			a.reconcileWorkspaceInvalidation(true)
+			a.markSidebar()
+			a.markTabs()
+			a.markChat()
+		})
+	case "thread.updated", "thread.status", "thread.finished", "thread.error", "thread.queue",
 		"message.added", "message.created", "message.delta", "message.thinking", "message.plan",
 		"tool.started", "tool.updated", "tool.finished":
 		tid := engineEventThreadID(ev.Payload)
@@ -269,10 +276,10 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 // markLegacyEngineQuestionsResolved handles UI-built question cards that were
 // mirrored into Engine before the first Engine projection assigned IDs.
 func (a *App) markLegacyEngineQuestionsResolved(th *Thread) {
-	if a == nil || th == nil || a.Engine == nil {
+	if a == nil || th == nil {
 		return
 	}
-	canonical, err := a.Engine.ThreadByID(th.ID)
+	canonical, err := a.workspaceReader().ThreadByID(th.ID)
 	if err != nil {
 		return
 	}

@@ -22,7 +22,7 @@ func (n desktopNotifier) OnApprovalRequested(ap core.Approval, _, _ int) {
 	}
 	var thSnap core.Thread
 	if a.Engine != nil {
-		thSnap, _ = a.Engine.ThreadByID(ap.ThreadID)
+		thSnap, _ = a.workspaceReader().ThreadByID(ap.ThreadID)
 	}
 	a.postOnUI(func() {
 		if !a.NotifyApproval {

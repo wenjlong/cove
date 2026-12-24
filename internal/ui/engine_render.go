@@ -40,11 +40,8 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	}
 	dst.ID = src.ID
 	dst.RepoID = src.RepoID
-	// core.Thread snapshots use the custom title as their display Title. Preserve
-	// the UI's underlying generated/session title when a custom override is set.
-	if src.CustomTitle == "" || dst.Title == "" {
-		dst.Title = src.Title
-	}
+	// Canonical reads expose generated and custom titles separately.
+	dst.Title = src.Title
 	dst.CustomTitle = src.CustomTitle
 	dst.Branch = src.Branch
 	dst.BaseBranch = src.BaseBranch
@@ -206,22 +203,20 @@ func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
 	th.refreshRequestStatus()
 }
 
-// renderReposFromEngine updates non-demo repos in App.Repos from core.Engine
-// while keeping all demo fixtures intact.
-func (a *App) renderReposFromEngine(repos []core.Repo) {
+// renderReposFromWorkspace composes repository views from the workspace read
+// seam (Engine values plus Demo Fixture overlay). UI-only repo sidecar state is
+// preserved by ID.
+func (a *App) renderReposFromWorkspace() {
 	if a == nil {
 		return
 	}
+	repos := a.workspaceReader().Repos()
 	prevByID := make(map[string]Repo, len(a.Repos))
-	var demos []Repo
 	for _, r := range a.Repos {
-		if r.IsDemo {
-			demos = append(demos, r)
-			continue
-		}
 		prevByID[r.ID] = r
 	}
-	next := make([]Repo, 0, len(repos)+len(demos))
+	next := make([]Repo, 0, len(repos))
+	ws := a.workspaceAdapter()
 	for _, cr := range repos {
 		ui := prevByID[cr.ID]
 		ui.ID = cr.ID
@@ -239,10 +234,12 @@ func (a *App) renderReposFromEngine(repos []core.Repo) {
 		ui.Pinned = cr.Pinned
 		ui.ExternalSource = cr.ExternalSource
 		ui.ExternalID = cr.ExternalID
-		ui.IsDemo = false
+		ui.IsDemo = ws.ownsDemoRepo(cr.ID)
+		if !ui.IsDemo {
+			a.sidecarStore().repo(cr.ID)
+		}
 		next = append(next, ui)
 	}
-	next = append(next, demos...)
 	a.Repos = next
 }
 
@@ -586,13 +583,17 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 // transcript) from App.Engine into App.Threads while preserving UI sidecars.
 // Demo fixture threads are never modified or removed.
 func (a *App) renderThreadFromEngine(threadID string) bool {
-	if a == nil || a.Engine == nil || threadID == "" {
+	if a == nil || threadID == "" {
 		return false
 	}
-	src, err := a.Engine.ThreadByID(threadID)
+	if a.workspaceAdapter().ownsDemoThread(threadID) {
+		return false
+	}
+	src, err := a.workspaceReader().ThreadByID(threadID)
 	if err != nil {
 		return false
 	}
+	a.sidecarStore().thread(threadID)
 	for i, th := range a.Threads {
 		if th != nil && th.ID == threadID {
 			if th.IsDemo {
@@ -606,29 +607,53 @@ func (a *App) renderThreadFromEngine(threadID string) bool {
 	return true
 }
 
-// renderThreadsFromEngine renders all real threads from App.Engine into
-// App.Threads while preserving existing UI sidecars and all IsDemo fixtures.
+// renderThreadsFromEngine renders real threads from the workspace read seam
+// while preserving UI sidecars and Demo Fixture views. It pulls per-ID values
+// instead of cloning the whole workspace transcript snapshot.
 func (a *App) renderThreadsFromEngine() {
-	if a == nil || a.Engine == nil {
+	if a == nil {
 		return
 	}
-	snap := a.Engine.Snapshot()
+	reader := a.workspaceReader()
+	ws := a.workspaceAdapter()
 	prevByID := make(map[string]*Thread, len(a.Threads))
 	var demos []*Thread
 	for _, th := range a.Threads {
 		if th == nil {
 			continue
 		}
-		if th.IsDemo {
+		if th.IsDemo || ws.ownsDemoThread(th.ID) {
 			demos = append(demos, th)
 			continue
 		}
 		prevByID[th.ID] = th
 	}
-	next := make([]*Thread, 0, len(snap.Threads)+len(demos))
-	for _, st := range snap.Threads {
-		next = append(next, applyEngineThreadView(prevByID[st.ID], st))
+	ids := reader.ThreadIDs()
+	next := make([]*Thread, 0, len(ids))
+	for _, id := range ids {
+		if ws.ownsDemoThread(id) {
+			if prev := prevByID[id]; prev != nil {
+				prev.IsDemo = true
+				next = append(next, prev)
+			} else if st, err := reader.ThreadByID(id); err == nil {
+				demoThread := applyEngineThreadView(prevByID[id], st)
+				demoThread.IsDemo = true
+				next = append(next, demoThread)
+			}
+			continue
+		}
+		st, err := reader.ThreadByID(id)
+		if err != nil {
+			continue
+		}
+		a.sidecarStore().thread(id)
+		next = append(next, applyEngineThreadView(prevByID[id], st))
 	}
-	next = append(next, demos...)
+	// Preserve demo fixtures loaded before the composite adapter knew them.
+	for _, demo := range demos {
+		if !ws.ownsDemoThread(demo.ID) {
+			next = append(next, demo)
+		}
+	}
 	a.Threads = next
 }

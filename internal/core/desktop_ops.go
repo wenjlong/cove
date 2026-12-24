@@ -176,6 +176,8 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 	}
 	_ = e.persistLocked()
 	snapshot := cloneThread(th, true)
+	e.bumpIndexRevision()
+	e.bumpThreadRevision(th.ID)
 	e.mu.Unlock()
 	return snapshot, nil
 }
@@ -443,6 +445,7 @@ func (e *Engine) PatchMessagePresentation(threadID, messageID string, in Message
 	}
 	e.markThreadDirtyLocked(threadID)
 	_ = e.persistThreadMessagesLocked(th)
+	e.bumpThreadRevision(threadID)
 	e.mu.Unlock()
 	return nil
 }
@@ -476,7 +479,9 @@ func (e *Engine) UpsertRepo(in Repo) Repo {
 	}
 	cp := in
 	cp.saved = saved
-	e.repos = append(e.repos, cp)
+	// New repositories appear at the top of the ordered workspace index,
+	// matching the desktop sidebar's newest-first project ordering.
+	e.repos = append([]Repo{cp}, e.repos...)
 	e.persistLocked()
 	e.mu.Unlock()
 	e.publishEvent("repo.added", cp)

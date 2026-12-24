@@ -87,6 +87,9 @@ type App struct {
 	closeOnce               sync.Once
 	engineMu                sync.Mutex
 	Engine                  *core.Engine
+	ws                      *compositeWorkspace
+	sidecars                *sidecarStore
+	reconciledIndexRevision uint64
 	openURLFunc             func(string)
 	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
 	attachmentDir           string
@@ -382,6 +385,9 @@ func NewApp() *App {
 		MobileSyncEnabled:     true,
 	}
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
+	a.ws = newCompositeWorkspace(demoWorkspaceFromViews(repos, threads))
+	a.sidecars = newSidecarStore()
+	a.reconciledIndexRevision = a.ws.IndexRevision()
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
@@ -803,6 +809,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	if repairedIDs {
 		a.savePreferences()
 	}
+	a.resetWorkspaceDemoFixtures()
 	a.Sync()
 }
 
@@ -914,6 +921,7 @@ func (a *App) configureEnginePersistence(eng *core.Engine) {
 		return
 	}
 	eng.SetRunner(a.Runner)
+	eng.SetJournal(a.backgroundRunJournalForEngine())
 	eng.SetAttachmentCacheDir(a.attachmentDir)
 	eng.SetPrefsPath(a.PrefsPath)
 	var delegate func(config.WorkspaceUpdate) error
@@ -2626,7 +2634,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
 		return false
 	}
-	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+	if a.engineThread(t) != nil {
 		if a.engineQueueAction(t, qm.ID, engineQueueSend) {
 			if c != nil {
 				c.Toast(a.t("toast.steeredMessage"))
@@ -2652,7 +2660,7 @@ func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 	if t == nil || from < 0 || from >= len(t.Queue) || to < 0 || to >= len(t.Queue) || from == to {
 		return
 	}
-	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+	if a.engineThread(t) != nil {
 		a.engineMoveQueuedMessage(t, t.Queue[from].ID, to)
 		return
 	}
@@ -2668,7 +2676,7 @@ func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 
 func (a *App) promoteQueuedMessage(t *Thread, idx int) {
 	if t != nil && idx > 0 && idx < len(t.Queue) {
-		if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+		if a.engineThread(t) != nil {
 			a.engineQueueAction(t, t.Queue[idx].ID, engineQueuePromote)
 			return
 		}
@@ -2681,7 +2689,7 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 		return
 	}
 	qm := t.Queue[idx]
-	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+	if a.engineThread(t) != nil {
 		if a.engineQueueAction(t, qm.ID, engineQueueRemove) {
 			tab.ComposerInput = qm.Text
 			tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
@@ -2702,7 +2710,7 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 	if t == nil || idx < 0 || idx >= len(t.Queue) {
 		return
 	}
-	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+	if a.engineThread(t) != nil {
 		a.engineQueueAction(t, t.Queue[idx].ID, engineQueueRemove)
 		return
 	}
@@ -2738,7 +2746,6 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		t.Mode = msg.PermissionMode
 	}
 	displayText := formatPromptDisplay(text, msg.QuotedRefs)
-	agentPrompt, imagePaths, filePaths := buildAgentPromptWithFiles(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
 	if len(t.Messages) == 0 {
@@ -2780,17 +2787,6 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 				}
 			}
 		}
-	}
-
-	if !t.IsDemo && a.usingBackgroundClient() {
-		reply := &Message{
-			handoff:      msg.handoff,
-			ID:           a.nextID("msg-a"),
-			ThinkingLive: true,
-		}
-		t.Messages = append(t.Messages, reply)
-		a.launchBackgroundClientTurn(t, reply, agentPrompt, imagePaths, filePaths)
-		return
 	}
 
 	t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("$ %s %q", t.Provider, text))
@@ -3030,7 +3026,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		titleSrc = atts[0].Name
 	}
 	title := promptTitle(titleSrc)
-	agentPrompt, imagePaths := buildAgentPromptWithAttachments(prompt, atts)
 
 	id := a.nextID("th")
 	modelID := strings.TrimSpace(tab.NewModelID)
@@ -3046,10 +3041,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 
 	// Case 0: Lightweight conversation without a repository or Git worktree.
 	if effectiveMode == NewSessionQuick {
-		isDemo := a.Runner == nil && a.hasOnlyDemoRepos()
+		isDemo := a.Runner == nil && !a.usingBackgroundClient() && a.hasOnlyDemoRepos()
 		a.rememberModelSelection(model.Provider, modelID, effort, !isDemo)
 		a.rememberModeSelection(model.Provider, mode, !isDemo)
-		if !isDemo && a.Runner != nil && !a.usingBackgroundClient() {
+		if !isDemo && (a.Runner != nil || a.usingBackgroundClient()) {
 			a.openEngineNewThread(tab, newEngineThreadSpec{
 				ID:          id,
 				Title:       title,
@@ -3065,7 +3060,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
-			ThinkingLive: !isDemo && a.Runner != nil,
+			ThinkingLive: !isDemo && (a.Runner != nil || a.usingBackgroundClient()),
 		}
 		th := &Thread{
 			ID:          id,
@@ -3099,10 +3094,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		if !th.IsDemo && a.usingBackgroundClient() {
-			a.launchBackgroundClientTurn(th, reply, agentPrompt, imagePaths)
-			return
-		}
 		if !th.IsDemo {
 			a.savePreferences()
 		}
@@ -3142,7 +3133,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 				mainBase = base
 			}
 		}
-		if !repo.IsDemo && a.Runner != nil && !a.usingBackgroundClient() {
+		if !repo.IsDemo && (a.Runner != nil || a.usingBackgroundClient()) {
 			a.openEngineNewThread(tab, newEngineThreadSpec{
 				ID:           id,
 				RepoID:       repo.ID,
@@ -3163,7 +3154,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
-			ThinkingLive: !repo.IsDemo && a.Runner != nil,
+			ThinkingLive: !repo.IsDemo && (a.Runner != nil || a.usingBackgroundClient()),
 		}
 		th := &Thread{
 			ID:           id,
@@ -3210,13 +3201,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		if !th.IsDemo && a.usingBackgroundClient() {
-			a.launchBackgroundClientTurn(th, reply, agentPrompt, imagePaths)
-			if a.threadHasGitDiffs(th) {
-				a.refreshThreadDiffsAsync(th, nil, false)
-			}
-			return
-		}
 		if !th.IsDemo {
 			a.savePreferences()
 		}
@@ -3243,7 +3227,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		if targetBase == "" {
 			targetBase = base
 		}
-		if !tab.TargetIsDemo && a.Runner != nil && !a.usingBackgroundClient() {
+		if !tab.TargetIsDemo && (a.Runner != nil || a.usingBackgroundClient()) {
 			a.openEngineNewThread(tab, newEngineThreadSpec{
 				ID:           id,
 				RepoID:       targetRepoID,
@@ -3264,7 +3248,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
-			ThinkingLive: !tab.TargetIsDemo && a.Runner != nil,
+			ThinkingLive: !tab.TargetIsDemo && (a.Runner != nil || a.usingBackgroundClient()),
 		}
 		th := &Thread{
 			ID:           id,
@@ -3303,11 +3287,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		if !th.IsDemo && a.usingBackgroundClient() {
-			a.launchBackgroundClientTurn(th, reply, agentPrompt, imagePaths)
-			a.refreshThreadDiffsAsync(th, nil, false)
-			return
-		}
 		if !th.IsDemo {
 			a.savePreferences()
 		}
@@ -3317,7 +3296,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	a.rememberRepoBranch(repo, base)
 
 	// Case 3: New isolated Git worktree.
-	if !repo.IsDemo && a.Runner != nil {
+	if !repo.IsDemo && (a.Runner != nil || a.usingBackgroundClient()) {
 		wt := a.computeWorktreePath(repo, slug)
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
@@ -3352,11 +3331,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		if a.engineTurnEligible(th) {
-			a.startRealWorktreeAndEngineTurn(repo, th, reply, QueuedMessage{Text: prompt, Attachments: atts})
-		} else {
-			a.startRealWorktreeAndBackgroundTurn(repo, th, reply, agentPrompt, imagePaths)
-		}
+		a.startRealWorktreeAndEngineTurn(repo, th, reply, QueuedMessage{Text: prompt, Attachments: atts})
 		return
 	}
 
@@ -3983,12 +3958,11 @@ func (a *App) removeRepo(repoID string) {
 	a.Repos = removeRepoByID(a.Repos, repoID)
 	a.cleanupRepoState(repoID)
 	if !isDemo {
-		eng := a.ensureEngine()
 		for _, tid := range removedIDs {
 			a.deleteEngineThreadRecord(tid)
 		}
-		if eng != nil {
-			a.muteEngineEcho(func() { _ = eng.RemoveRepo(context.Background(), repoID) })
+		if a.ensureEngine() != nil {
+			_ = a.workspaceMutator().RemoveRepo(context.Background(), repoID)
 		}
 	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {

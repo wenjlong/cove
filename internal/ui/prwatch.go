@@ -130,8 +130,8 @@ func (a *App) recordCI(raw string, pr git.PullRequest) {
 
 // syncMissingEngineCISidecars mirrors only CI watches the Engine does not yet
 // know about, avoiding overwriting newer canonical results from another host.
-func (a *App) syncMissingEngineCISidecars(eng *core.Engine, th *Thread) {
-	canonical, err := eng.ThreadByID(th.ID)
+func (a *App) syncMissingEngineCISidecars(_ *core.Engine, th *Thread) {
+	canonical, err := a.workspaceReader().ThreadByID(th.ID)
 	if err != nil {
 		return
 	}
@@ -177,7 +177,7 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		}
 		// Engine-owned threads apply CI state and unread transitions inside
 		// the Engine so paired clients observe the same state.
-		if !th.IsDemo && !a.usingBackgroundClient() {
+		if !th.IsDemo {
 			eng, err := a.ensureEngineThread(th)
 			if err == nil && eng != nil {
 				a.syncMissingEngineCISidecars(eng, th)
@@ -185,7 +185,7 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 				if current != nil {
 					in.Branch = current.HeadRefName
 				}
-				if engineChanged, err := eng.ApplyCIResult(th.ID, in); err == nil && engineChanged {
+				if engineChanged, err := a.workspaceMutator().ApplyCIResult(th.ID, in); err == nil && engineChanged {
 					a.renderThreadFromEngine(th.ID)
 					if a.canSyncSignals() {
 						bumpSig(th.turnRev)

@@ -53,6 +53,7 @@ func (a *App) EnableBackgroundRuns(client backgroundClient) {
 	}
 	if a.Engine != nil {
 		a.Engine.SetSessionCacheGeneration(a.background.sessionCacheGeneration)
+		a.Engine.SetJournal(a.backgroundRunJournalForEngine())
 	}
 }
 
@@ -70,6 +71,7 @@ func (a *App) setBackgroundRuns(on bool) {
 	a.background.sessionCacheGeneration = rand.Text()
 	if a.Engine != nil {
 		a.Engine.SetSessionCacheGeneration(a.background.sessionCacheGeneration)
+		a.Engine.SetJournal(a.backgroundRunJournalForEngine())
 	}
 	a.savePreferences()
 }
@@ -79,6 +81,15 @@ func (a *App) setBackgroundRuns(on bool) {
 func (a *App) ResumeBackgroundRuns() {
 	if a.background.client == nil {
 		return
+	}
+	if a.usingBackgroundClient() {
+		// The Workspace Engine owns background-client journals and replay.
+		if a.ensureEngine() != nil {
+			a.renderThreadsFromEngine()
+			a.markChat()
+			a.markSidebar()
+			return
+		}
 	}
 	for _, th := range a.Threads {
 		if th.background != nil {

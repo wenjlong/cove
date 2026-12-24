@@ -29,6 +29,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
 		DisableDefaultRunner:   a.Runner == nil,
+		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,
 		HookPort:               a.HookPort,
 		HostName:               a.WorkspaceName,
@@ -60,6 +61,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		return nil
 	}
 	a.Engine = eng
+	a.workspaceAdapter().setEngine(eng)
 	a.engineMu.Unlock()
 	a.configureEnginePersistence(eng)
 	a.muteEngineEcho(func() { a.seedEngineFromDesktopState(eng) })

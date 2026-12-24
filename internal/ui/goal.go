@@ -167,8 +167,7 @@ func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
 			a.sendOrQueuePrompt(tab, t, text, nil, nil)
 			return
 		}
-		eng := a.engineThread(t)
-		if eng == nil {
+		if a.engineThread(t) == nil {
 			a.sendOrQueuePrompt(tab, t, text, nil, nil)
 			return
 		}
@@ -181,7 +180,7 @@ func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
 			bumpSig(t.goalRev)
 		}
 		go func() {
-			ok := eng.SteerThread(t.ID, text)
+			ok := a.workspaceMutator().SteerThread(t.ID, text)
 			a.postOnUI(func() {
 				if a.threadByID(t.ID) != t {
 					return

@@ -58,6 +58,10 @@ _Avoid_: Backend, workspace daemon
 The single canonical runtime that owns workspace state, turn execution, queues, approvals, questions, and persistence for a Workspace Host.
 _Avoid_: Desktop runtime, headless engine, workspace adapter
 
+**Sidecar**:
+Ephemeral desktop UI state attached by ID to a canonical Workspace value, such as open flags, scroll position, drafts, terminals, and rendering caches. Never persisted, synced, or treated as domain truth.
+_Avoid_: Mirror, shadow copy, view model
+
 **Demo Fixture**:
 An ephemeral sample repository or thread shown during onboarding or previews that never enters persisted workspace state or remote sync.
 _Avoid_: Mock thread, seed workspace, demo repo

@@ -183,7 +183,7 @@ func (a *App) discardGoalControls(t *Thread, all bool) {
 	if t == nil {
 		return
 	}
-	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+	if a.engineThread(t) != nil {
 		var removeIDs []string
 		for _, m := range slices.Clone(t.Queue) {
 			key := t.goalControlKey(m.Text)

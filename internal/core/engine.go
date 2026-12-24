@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cove/internal/agent"
@@ -160,6 +161,8 @@ type Engine struct {
 	saveDelegate           func(config.WorkspaceUpdate) error
 	dirtyThreads           map[string]bool
 	prunePending           bool
+	indexRevision          atomic.Uint64
+	threadRevisions        sync.Map // map[string]*atomic.Uint64
 }
 
 // NewEngine loads persisted Cove preferences/threads, optionally starts the
@@ -401,6 +404,7 @@ func (e *Engine) Host() HostInfo {
 }
 
 func (e *Engine) publishEvent(kind string, payload any) Event {
+	e.recordEventRevision(kind, payload)
 	ev := e.bus.Publish(kind, payload)
 	e.mu.RLock()
 	obs := e.observer
@@ -474,6 +478,22 @@ func (e *Engine) SetRunner(r agent.Runner) {
 	e.mu.Unlock()
 }
 
+// SetJournal installs or clears the detached background-run journal adapter.
+// When a journal is present, new turns submit through it instead of starting a
+// local runner process in this Engine process.
+func (e *Engine) SetJournal(j RunJournal) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.journal = j
+	closed := e.closed
+	e.mu.Unlock()
+	if j != nil && !closed {
+		e.resumeJournals()
+	}
+}
+
 // SetPrefsPath sets the preferences file path owned by this engine without
 // re-reading or overwriting existing on-disk state.
 func (e *Engine) SetPrefsPath(path string) {
@@ -523,6 +543,7 @@ func (e *Engine) SetThreadCacheGeneration(threadID, generation string) {
 	e.mu.Lock()
 	if th := e.findThreadLocked(threadID); th != nil {
 		th.CacheGeneration = strings.TrimSpace(generation)
+		e.bumpThreadRevision(threadID)
 	}
 	e.mu.Unlock()
 }
@@ -599,7 +620,7 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 		RemoteHost:    info.RemoteHost,
 		RemoteSlug:    info.RemoteSlug,
 	}
-	e.repos = append(e.repos, repo)
+	e.repos = append([]Repo{repo}, e.repos...)
 	e.persistLocked()
 	e.mu.Unlock()
 

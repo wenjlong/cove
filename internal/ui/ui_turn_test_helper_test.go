@@ -64,12 +64,14 @@ func (a *App) seedEngineForTest(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
-	for _, r := range a.Repos {
+	for i := len(a.Repos) - 1; i >= 0; i-- {
+		r := a.Repos[i]
 		if !r.IsDemo {
 			eng.UpsertRepo(engineRepoRecord(r))
 		}
 	}
-	for _, th := range a.Threads {
+	for i := len(a.Threads) - 1; i >= 0; i-- {
+		th := a.Threads[i]
 		if th == nil || th.IsDemo {
 			continue
 		}

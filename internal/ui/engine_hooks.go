@@ -30,13 +30,11 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 	)
 	// Prefer the canonical raw user prompt so hidden handoff context never
 	// leaks into the desktop terminal log.
-	if eng := a.Engine; eng != nil {
-		if canonical, err := eng.ThreadByID(threadID); err == nil {
-			for i := len(canonical.Messages) - 1; i >= 0; i-- {
-				if m := canonical.Messages[i]; m.Role == "user" && strings.TrimSpace(m.Text) != "" {
-					prompt = m.Text
-					break
-				}
+	if canonical, err := a.workspaceReader().ThreadByID(threadID); err == nil {
+		for i := len(canonical.Messages) - 1; i >= 0; i-- {
+			if m := canonical.Messages[i]; m.Role == "user" && strings.TrimSpace(m.Text) != "" {
+				prompt = m.Text
+				break
 			}
 		}
 	}
@@ -71,10 +69,8 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), logPrompt))
 		// Only TUI close rotates the warm-worker generation; expose that side
 		// effect to the Engine before it rebuilds the outgoing request.
-		if th.cacheGeneration != cacheGeneration {
-			if eng := a.Engine; eng != nil && !th.IsDemo {
-				eng.SetThreadCacheGeneration(threadID, th.cacheGeneration)
-			}
+		if th.cacheGeneration != cacheGeneration && !th.IsDemo {
+			a.workspaceMutator().SetThreadCacheGeneration(threadID, th.cacheGeneration)
 		}
 	})
 	if terminalDone != nil {
@@ -107,11 +103,22 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		if isDemo || !hasGitDiffs {
 			return
 		}
+		// Resolve the completed assistant message synchronously before a queued
+		// follow-up can append new messages; the UI callback may run after it.
+		msgID := ""
+		if canonical, err := a.workspaceReader().ThreadByID(threadID); err == nil {
+			for i := len(canonical.Messages) - 1; i >= 0; i-- {
+				if canonical.Messages[i].Role == "assistant" {
+					msgID = canonical.Messages[i].ID
+					break
+				}
+			}
+		}
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
-				var msg *Message
-				if n := len(th.Messages); n > 0 {
-					msg = th.Messages[n-1]
+				msg := threadMessageByID(th, msgID)
+				if msg == nil && len(th.Messages) > 0 {
+					msg = th.Messages[len(th.Messages)-1]
 				}
 				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
 			}

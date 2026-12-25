@@ -89,6 +89,11 @@ type workspaceMutator interface {
 	CancelThread(threadID string) error
 	ApplyCIResult(threadID string, in core.CIResult) (bool, error)
 	HasActiveRun(threadID string) bool
+
+	SyncTUISession(ctx context.Context, threadID string, in core.TUISyncInput) (core.TUISyncResult, error)
+	ImportExternalThread(ctx context.Context, in core.ExternalThreadInput) (core.Thread, error)
+	SyncExternalThread(ctx context.Context, threadID string, in core.ExternalThreadSyncInput) (core.ExternalThreadSyncResult, error)
+	ImportLocalSession(ctx context.Context, in core.LocalSessionImportInput) (core.Thread, error)
 }
 
 type threadModelSelection struct {
@@ -773,4 +778,36 @@ func (w *engineWorkspaceAdapter) HasActiveRun(threadID string) bool {
 		return false
 	}
 	return eng.HasActiveRun(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SyncTUISession(ctx context.Context, threadID string, in core.TUISyncInput) (core.TUISyncResult, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.TUISyncResult{}, err
+	}
+	return eng.SyncTUISession(normalizeWorkspaceContext(ctx), threadID, in)
+}
+
+func (w *engineWorkspaceAdapter) ImportExternalThread(ctx context.Context, in core.ExternalThreadInput) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	return eng.ImportExternalThread(normalizeWorkspaceContext(ctx), in)
+}
+
+func (w *engineWorkspaceAdapter) SyncExternalThread(ctx context.Context, threadID string, in core.ExternalThreadSyncInput) (core.ExternalThreadSyncResult, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.ExternalThreadSyncResult{}, err
+	}
+	return eng.SyncExternalThread(normalizeWorkspaceContext(ctx), threadID, in)
+}
+
+func (w *engineWorkspaceAdapter) ImportLocalSession(ctx context.Context, in core.LocalSessionImportInput) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	return eng.ImportLocalSession(normalizeWorkspaceContext(ctx), in)
 }

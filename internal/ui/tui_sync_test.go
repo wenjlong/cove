@@ -9,6 +9,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -24,7 +25,9 @@ func (r *trackingCloseRunner) Start(_ context.Context, req agent.RunRequest, _ f
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reqs = append(r.reqs, req)
-	h := agent.NewRunHandle(nil, make(chan struct{}))
+	done := make(chan struct{})
+	var once sync.Once
+	h := agent.NewRunHandle(func() { once.Do(func() { close(done) }) }, done)
 	r.handles = append(r.handles, h)
 	return h, nil
 }
@@ -52,6 +55,19 @@ func clickModeSegment(t *testing.T, tester *ui.Tester, label string) {
 	tester.ClickAt(ui.Point{X: el.Bounds.X + el.Bounds.W/2, Y: el.Bounds.Y + el.Bounds.H/2})
 }
 
+func seedTUIThread(t *testing.T, app *App, in core.Thread) *Thread {
+	t.Helper()
+	app.ensureEngine()
+	th, err := app.workspaceMutator().RegisterThread(context.Background(), in)
+	if err != nil {
+		t.Fatalf("RegisterThread(%s): %v", in.ID, err)
+	}
+	app.renderReposFromWorkspace()
+	app.renderThreadsFromEngine()
+	app.selectThread(th.ID)
+	return app.threadByID(th.ID)
+}
+
 func TestTUIToChatSyncIncrementalAndIdempotent(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		name := "light"
@@ -60,24 +76,27 @@ func TestTUIToChatSyncIncrementalAndIdempotent(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			app, tester := newHeadlessApp(dark, "en")
+			defer app.Close()
+			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			app.clearDemoData()
 			runner := &trackingCloseRunner{}
 			app.Runner = runner
 
-			th := app.activeThread()
-			th.IsDemo = false
-			th.Provider = ProviderClaude
-			th.SessionID = "mock-session-sync-1"
-			th.Status = StatusReady
-			origReply := &Message{
-				ID:           "msg-orig-a1",
-				Text:         "Initial reply from Chat.",
-				WorkDuration: "3s",
-				Usage:        &MessageUsage{TotalTokens: 120},
-			}
-			th.Messages = []*Message{
-				{ID: "msg-orig-u1", IsUser: true, Text: "Initial prompt from Chat"},
-				origReply,
-			}
+			repo := seedThreadWorkspaceRepo(t, app, "repo-tui-sync", "TUI Sync")
+			th := seedTUIThread(t, app, core.Thread{
+				ID: "th-tui-sync", RepoID: repo.ID, RepoName: repo.Name,
+				Title: "feat/tui-sync", Branch: "feat/tui-sync",
+				WorktreePath: filepath.Join(repo.Path, "tui-sync"), Workspace: "worktree",
+				Provider: "claude", SessionID: "mock-session-sync-1", Status: "ready",
+				Messages: []core.Message{
+					{ID: "msg-orig-u1", Role: "user", Text: "Initial prompt from Chat"},
+					{ID: "msg-orig-a1", Role: "assistant", Text: "Initial reply from Chat.", WorkDuration: "3s", Usage: &config.SavedUsage{TotalTokens: 120}},
+				},
+			})
+			frameUntil(t, tester, "seeded TUI thread rendered", func() bool {
+				return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+			})
+			origReply := th.Messages[1]
 
 			var mu sync.Mutex
 			snapshot := agent.SessionTranscript{
@@ -178,11 +197,19 @@ func TestTUIToChatSyncIncrementalAndIdempotent(t *testing.T) {
 
 func TestTUIToChatSyncUpdatesGrowingTailTurn(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
-	th := app.activeThread()
-	th.IsDemo = false
-	th.SessionID = "mock-growing-1"
-	th.Messages = nil
-	th.Status = StatusReady
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-growing", "Growing")
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-growing", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Growing", Branch: "feat/growing",
+		WorktreePath: filepath.Join(repo.Path, "growing"), Workspace: "worktree",
+		Provider: "claude", SessionID: "mock-growing-1", Status: "ready",
+	})
+	frameUntil(t, tester, "seeded growing thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
 
 	callCount := 0
 	app.loadSessionTranscript = func(_ context.Context, _ agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
@@ -233,14 +260,19 @@ func TestTUIToChatSyncUpdatesGrowingTailTurn(t *testing.T) {
 
 func TestTUIToChatSyncFreshSessionDiscoveryAndTitleUpgrade(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
-	th := app.activeThread()
-	th.IsDemo = false
-	th.Provider = ProviderCodex
-	th.SessionID = ""
-	th.Branch = "feat/fresh-tui"
-	th.Title = th.shortBranch()
-	th.Messages = nil
-	th.Status = StatusReady
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-fresh", "Fresh")
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-fresh", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "fresh-tui", Branch: "feat/fresh-tui",
+		WorktreePath: filepath.Join(repo.Path, "fresh"), Workspace: "worktree",
+		Provider: "codex", SessionID: "", Status: "ready",
+	})
+	frameUntil(t, tester, "seeded fresh thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
 
 	var gotReq agent.SessionHistoryRequest
 	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
@@ -270,24 +302,32 @@ func TestTUIToChatSyncFreshSessionDiscoveryAndTitleUpgrade(t *testing.T) {
 
 func TestTUIToChatSyncCancelledByNewChatTurn(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
 	runner := &trackingCloseRunner{}
 	app.Runner = runner
 
-	th, tab := app.activeThread(), app.activeTab()
-	th.IsDemo = false
-	th.Workspace = WorkspaceQuick
-	th.WorktreePath = ""
-	th.SessionID = "mock-cancel-sync"
-	th.Messages = nil
-	th.Status = StatusReady
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-cancel-sync", Title: "Cancel sync", Branch: "feat/cancel",
+		Workspace: "quick", Provider: "claude", SessionID: "mock-cancel-sync", Status: "ready",
+	})
+	frameUntil(t, tester, "seeded cancel thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
+	tab := app.activeTab()
 
 	started := make(chan struct{})
 	release := make(chan struct{})
 	cancelledCh := make(chan bool, 1)
+	var startOnce sync.Once
 	app.loadSessionTranscript = func(ctx context.Context, _ agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
-		close(started)
+		startOnce.Do(func() { close(started) })
 		<-release
-		cancelledCh <- ctx.Err() != nil
+		select {
+		case cancelledCh <- ctx.Err() != nil:
+		default:
+		}
 		return agent.SessionTranscript{
 			SessionID: "mock-cancel-sync",
 			Turns: []agent.SessionTurn{
@@ -315,17 +355,27 @@ func TestTUIToChatSyncCancelledByNewChatTurn(t *testing.T) {
 	if len(th.Messages) != 2 || th.Messages[0].Text != "Live chat message" {
 		t.Fatalf("stale TUI sync overwrote active Chat turn: %+v", th.Messages)
 	}
+	if err := app.workspaceMutator().CancelThread(th.ID); err != nil {
+		t.Fatalf("cancel active chat turn: %v", err)
+	}
 }
 
 func TestTUIStopHookTriggersSyncWhenViewingChat(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
-	th := app.activeThread()
-	th.IsDemo = false
-	th.Provider = ProviderClaude
-	th.SessionID = ""
-	th.Messages = nil
-	th.Status = StatusReady
-	th.tuiUsed = true
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-stop-hook", "Stop Hook")
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-stop-hook", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Stop hook", Branch: "feat/stop-hook",
+		WorktreePath: filepath.Join(repo.Path, "stop-hook"), Workspace: "worktree",
+		Provider: "claude", SessionID: "", Status: "ready",
+	})
+	frameUntil(t, tester, "seeded stop-hook thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
+	app.ensureAgentTUI(th, false)
 	th.agentTermToken = "mock-tok-1"
 
 	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
@@ -354,38 +404,81 @@ func TestTUIStopHookTriggersSyncWhenViewingChat(t *testing.T) {
 	})
 }
 
-func TestUpdateSyncedAssistantMessageUpdatesLateToolDetailAndPreservesOpenState(t *testing.T) {
-	app, _ := newHeadlessApp(false, "en")
-	msg := &Message{
-		ID:        "msg-tui-a-1",
-		Text:      "Checking status",
-		tuiSynced: true,
-		Reasoning: &ReasoningBlock{ID: "rs-1", Steps: []string{"Inspecting"}, Open: true},
-		Tools: &ToolCallGroup{
-			ID:   "tg-1",
-			Open: true,
-			Items: []*ToolCallItem{
-				{ID: "rs-item-1", Kind: "reasoning", Detail: "Inspecting"},
-				{ID: "tc-1", Kind: "command", Label: "Run tests", Detail: "", Open: true},
+func TestTUIToChatSyncUpdatesLateToolDetailAndPreservesOpenState(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-open-state", "Open State")
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-open-state", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Open state", Branch: "feat/open-state",
+		WorktreePath: filepath.Join(repo.Path, "open-state"), Workspace: "worktree",
+		Provider: "claude", SessionID: "mock-open-state", Status: "ready",
+	})
+	frameUntil(t, tester, "seeded open-state thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
+
+	callCount := 0
+	app.loadSessionTranscript = func(_ context.Context, _ agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+		callCount++
+		detail, failed := "", false
+		if callCount > 1 {
+			detail, failed = "FAIL: mock error", true
+		}
+		return agent.SessionTranscript{
+			SessionID: "mock-open-state",
+			Turns: []agent.SessionTurn{
+				{IsUser: true, Text: "Run diagnostics"},
+				{
+					IsUser:   false,
+					Text:     "Checking status",
+					Thinking: []string{"Inspecting"},
+					Tools: []agent.SessionToolCall{{
+						ID: "tc-1", Kind: "command", Label: "Run tests", Detail: detail, Failed: failed,
+					}},
+				},
 			},
-		},
+		}, nil
+	}
+	app.Sync()
+	tester.Frame()
+
+	clickModeSegment(t, tester, "TUI")
+	clickModeSegment(t, tester, "Chat")
+	frameUntil(t, tester, "initial open-state sync", func() bool { return len(th.Messages) == 2 })
+	msg := th.Messages[1]
+	if msg.Tools == nil || msg.Reasoning == nil {
+		t.Fatalf("expected tools and reasoning after initial sync: %+v", msg)
+	}
+	msg.Tools.Open = true
+	msg.Reasoning.Open = true
+	for _, it := range msg.Tools.Items {
+		if it.ID == "tc-1" {
+			it.Open = true
+		}
 	}
 
-	updated := app.updateSyncedAssistantMessage(msg, agent.SessionTurn{
-		Text:     "Checking status",
-		Thinking: []string{"Inspecting"},
-		Tools: []agent.SessionToolCall{
-			{ID: "tc-1", Kind: "command", Label: "Run tests", Detail: "FAIL: mock error", Failed: true},
-		},
+	clickModeSegment(t, tester, "TUI")
+	clickModeSegment(t, tester, "Chat")
+	frameUntil(t, tester, "late tool detail update", func() bool {
+		if len(th.Messages) != 2 || th.Messages[1].Tools == nil {
+			return false
+		}
+		for _, it := range th.Messages[1].Tools.Items {
+			if it.ID == "tc-1" {
+				return it.Detail == "FAIL: mock error" && it.Failed
+			}
+		}
+		return false
 	})
-	if !updated {
-		t.Fatal("expected late tool Detail/Failed update to refresh synced assistant message")
-	}
-	if !msg.Tools.Open || !msg.Reasoning.Open {
-		t.Fatalf("expected expanded disclosure state preserved, got tools.Open=%v reasoning.Open=%v", msg.Tools.Open, msg.Reasoning.Open)
+	updated := th.Messages[1]
+	if !updated.Tools.Open || !updated.Reasoning.Open {
+		t.Fatalf("expected expanded disclosure state preserved, got tools.Open=%v reasoning.Open=%v", updated.Tools.Open, updated.Reasoning.Open)
 	}
 	var found *ToolCallItem
-	for _, it := range msg.Tools.Items {
+	for _, it := range updated.Tools.Items {
 		if it.ID == "tc-1" {
 			found = it
 		}
@@ -397,17 +490,25 @@ func TestUpdateSyncedAssistantMessageUpdatesLateToolDetailAndPreservesOpenState(
 
 func TestTUIStopHookDoesNotForceScrollBottomOnExistingChat(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
-	th := app.activeThread()
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-bg-stop", "BG Stop")
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-bg-stop", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Background stop", Branch: "feat/bg-stop",
+		WorktreePath: filepath.Join(repo.Path, "bg-stop"), Workspace: "worktree",
+		Provider: "claude", SessionID: "sess-existing", Status: "ready",
+		Messages: []core.Message{
+			{ID: "m-1", Role: "user", Text: "Initial prompt"},
+			{ID: "m-2", Role: "assistant", Text: "Initial reply"},
+		},
+	})
+	frameUntil(t, tester, "seeded background stop thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
 	tab := app.activeTab()
-	th.IsDemo = false
-	th.Provider = ProviderClaude
-	th.SessionID = "sess-existing"
-	th.Messages = []*Message{
-		{ID: "m-1", IsUser: true, Text: "Initial prompt"},
-		{ID: "m-2", IsUser: false, Text: "Initial reply"},
-	}
-	th.Status = StatusReady
-	th.tuiUsed = true
+	app.ensureAgentTUI(th, false)
 	th.agentTermToken = "mock-tok-bg"
 	tab.ForceScrollBottom = false
 
@@ -445,19 +546,15 @@ func TestAppCloseSyncsTUIAndPersistsAcrossRestart(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.PrefsPath = prefsPath
 	app.ShowOnboarding = false
-	for _, r := range app.repos() {
-		promoteTestRepoReal(t, app, r.ID)
-	}
-
-	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Provider = ProviderAntigravity
-	th.Branch = "feat/mock-update"
-	th.Title = th.shortBranch()
-	th.SessionID = ""
-	th.Messages = nil
-	th.Status = StatusReady
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-close-sync", "Close Sync")
+	worktree := t.TempDir()
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-close-sync", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "mock-update", Branch: "feat/mock-update",
+		WorktreePath: worktree, Workspace: "worktree",
+		Provider: "antigravity", SessionID: "", Status: "ready",
+	})
 
 	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
 		if req.Provider != agent.ProviderAntigravity || req.DiscoveredAfter.IsZero() {
@@ -530,6 +627,7 @@ func TestStartupRecoversCrashedTUISessionFromPersistedTimestamp(t *testing.T) {
 	}
 
 	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
 	app.ApplyPreferences(prefsPath, saved)
 	th := app.threadByID("th-crashed-tui")
 	if th == nil || !th.tuiUsed || th.tuiStartedAt.IsZero() {
@@ -559,13 +657,19 @@ func TestStartupRecoversCrashedTUISessionFromPersistedTimestamp(t *testing.T) {
 
 func TestLinkSessionSyncsTranscriptIntoChat(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
-	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Provider = ProviderAntigravity
-	th.SessionID = ""
-	th.Messages = nil
-	th.Status = StatusReady
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, app, "repo-link-session", "Link Session")
+	th := seedTUIThread(t, app, core.Thread{
+		ID: "th-link-session", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Linked thread", Branch: "feat/linked-thread",
+		WorktreePath: t.TempDir(), Workspace: "worktree",
+		Provider: "antigravity", SessionID: "", Status: "ready",
+	})
+	frameUntil(t, tester, "seeded link-session thread rendered", func() bool {
+		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
+	})
 
 	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
 		if req.SessionID != "ses-linked-42" {

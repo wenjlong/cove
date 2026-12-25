@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"cove/internal/core"
 	"path/filepath"
 	"slices"
@@ -136,38 +137,39 @@ func (a *App) importSessions() {
 		a.runOnUI(func() {
 			// A session can be linked or synced while the picker is open.
 			seen := a.existingSessions(p)
-			var added []*Thread
+			added := 0
 			for _, item := range loaded {
 				s := item.Session
 				if seen[s.ID] {
 					continue
 				}
 				seen[s.ID] = true
-				th := &Thread{
-					ID:           a.nextID("th"),
-					Title:        item.Transcript.Title,
-					Workspace:    WorkspaceQuick,
-					Provider:     p,
-					SessionID:    s.ID,
-					ImportedDir:  new(s.Dir),
-					Status:       StatusReady,
-					Mode:         a.defaultModeFor(p),
-					ModelID:      a.defaultModelIDFor(p),
-					Effort:       a.defaultEffortFor(p),
-					lastActivity: s.Updated,
+				modelID := a.defaultModelIDFor(p)
+				effort := a.defaultEffortFor(p)
+				out, err := a.workspaceMutator().ImportLocalSession(context.Background(), core.LocalSessionImportInput{
+					ID:             a.nextID("th"),
+					Title:          item.Transcript.Title,
+					Provider:       string(p),
+					SessionID:      s.ID,
+					ImportedDir:    s.Dir,
+					ModelID:        modelID,
+					ModelLabel:     a.composerModelLabel(p, modelID, effort, false),
+					Effort:         effort,
+					PermissionMode: string(a.defaultModeFor(p)),
+					UpdatedAt:      s.Updated,
+					Turns:          item.Transcript.Turns,
+				})
+				if err != nil {
+					a.reportMutationFailure(nil, err)
+					continue
 				}
-				th.ModelLabel = a.composerModelLabel(p, th.ModelID, th.Effort, false)
-				if a.mergeSessionTranscript(th, item.Transcript) {
-					added = append(added, th)
-				}
+				a.renderThreadFromEngine(out.ID)
+				added++
 			}
-			if len(added) > 0 {
-				for i := len(added) - 1; i >= 0; i-- {
-					a.publishNewThread(added[i])
-				}
+			if added > 0 {
 				a.savePreferences()
 			}
-			a.toast(a.tf("history.result", map[string]any{"count": len(added), "skipped": len(chosen) - len(added)}))
+			a.toast(a.tf("history.result", map[string]any{"count": added, "skipped": len(chosen) - added}))
 			a.finishHistoryImport()
 		})
 	}()

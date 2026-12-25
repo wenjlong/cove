@@ -607,29 +607,6 @@ func (a *App) persistBackgroundThreadState(th *Thread) {
 	})
 }
 
-// persistEngineTUIState records desktop TUI transcript capture and session
-// recovery metadata through the Engine single writer.
-func (a *App) persistEngineTUIState(th *Thread) {
-	if a == nil || th == nil || th.IsDemo {
-		return
-	}
-	eng := a.prepareEngineThreadForTurn(th)
-	if eng == nil {
-		return
-	}
-	ws := a.workspaceMutator()
-	tui := ""
-	if !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
-		tui = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
-	}
-	session, title := th.SessionID, th.Title
-	a.muteEngineEcho(func() {
-		_, _ = ws.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui, SessionID: &session, Title: &title})
-		_ = ws.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-	})
-	ws.TouchThread(th.ID)
-}
-
 func (a *App) persistEngineThreadPatch(t *Thread, patch core.ThreadPatch) bool {
 	if t == nil || t.IsDemo {
 		return false

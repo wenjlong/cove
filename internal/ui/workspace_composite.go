@@ -422,3 +422,25 @@ func (w *compositeWorkspace) ApplyCIResult(threadID string, in core.CIResult) (b
 func (w *compositeWorkspace) HasActiveRun(threadID string) bool {
 	return w.routeThread(threadID).HasActiveRun(threadID)
 }
+
+func (w *compositeWorkspace) SyncTUISession(ctx context.Context, threadID string, in core.TUISyncInput) (core.TUISyncResult, error) {
+	return w.routeThread(threadID).SyncTUISession(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) ImportExternalThread(ctx context.Context, in core.ExternalThreadInput) (core.Thread, error) {
+	if w.ownsDemoThread(in.ID) || !w.engineAvailable() {
+		return w.demo.ImportExternalThread(ctx, in)
+	}
+	return w.engine.ImportExternalThread(ctx, in)
+}
+
+func (w *compositeWorkspace) SyncExternalThread(ctx context.Context, threadID string, in core.ExternalThreadSyncInput) (core.ExternalThreadSyncResult, error) {
+	return w.routeThread(threadID).SyncExternalThread(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) ImportLocalSession(ctx context.Context, in core.LocalSessionImportInput) (core.Thread, error) {
+	if w.ownsDemoThread(in.ID) || !w.engineAvailable() {
+		return w.demo.ImportLocalSession(ctx, in)
+	}
+	return w.engine.ImportLocalSession(ctx, in)
+}

@@ -828,19 +828,10 @@ func (w *demoWorkspaceAdapter) SetThreadPermission(_ context.Context, threadID, 
 	return cloneCoreThreadView(th), nil
 }
 
-func (w *demoWorkspaceAdapter) SetThreadSession(_ context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error) {
-	if w == nil {
-		return core.Thread{}, core.ErrThreadNotFound
-	}
+func applyDemoThreadSessionLocked(th *core.Thread, sessionID string, forkPending bool) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		forkPending = false
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	th, ok := w.threads[threadID]
-	if !ok {
-		return core.Thread{}, core.ErrThreadNotFound
 	}
 	changed := false
 	if th.SessionID != sessionID {
@@ -868,7 +859,20 @@ func (w *demoWorkspaceAdapter) SetThreadSession(_ context.Context, threadID, ses
 		th.ForkPending = forkPending
 		changed = true
 	}
-	if changed {
+	return changed
+}
+
+func (w *demoWorkspaceAdapter) SetThreadSession(_ context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if applyDemoThreadSessionLocked(&th, sessionID, forkPending) {
 		w.threads[threadID] = th
 		w.bumpThreadRevision(threadID)
 	}
@@ -2325,4 +2329,356 @@ func (w *demoWorkspaceAdapter) HasActiveRun(threadID string) bool {
 	defer w.mu.RUnlock()
 	th, ok := w.threads[threadID]
 	return ok && th.Status == "running"
+}
+
+func (w *demoWorkspaceAdapter) SyncTUISession(ctx context.Context, threadID string, in core.TUISyncInput) (core.TUISyncResult, error) {
+	if err := ctx.Err(); err != nil {
+		return core.TUISyncResult{}, err
+	}
+	if w == nil {
+		return core.TUISyncResult{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.TUISyncResult{}, core.ErrThreadNotFound
+	}
+	if th.Status == "running" {
+		return core.TUISyncResult{}, core.ErrThreadBusy
+	}
+	changed := false
+	transcriptChanged := false
+	sessionBound := false
+	titleChanged := false
+	if sid := strings.TrimSpace(in.SessionID); sid != "" && strings.TrimSpace(th.SessionID) == "" {
+		if applyDemoThreadSessionLocked(&th, sid, false) {
+			changed = true
+			sessionBound = true
+		}
+	}
+	hadMessages := len(th.Messages) > 0
+	if len(in.Turns) > 0 {
+		merged, mergedChanged := core.MergeSessionTurns(th.Messages, in.Turns)
+		if mergedChanged {
+			oldByID := make(map[string]core.Message, len(th.Messages))
+			for _, m := range th.Messages {
+				if m.ID != "" {
+					oldByID[m.ID] = m
+				}
+			}
+			th.Messages = merged
+			for _, m := range th.Messages {
+				if old, ok := oldByID[m.ID]; ok && core.MessagesEqual(old, m) {
+					continue
+				}
+				w.bumpMessageRevisionLocked(threadID, m.ID)
+			}
+			if len(th.Messages) > 0 {
+				th.Snippet = core.CleanSnippet(th.Messages)
+			}
+			transcriptChanged = true
+			changed = true
+			if !hadMessages {
+				if title, ok := core.UpgradeSessionTitle(th.Title, th.Branch, th.Messages); ok {
+					th.Title = title
+					titleChanged = true
+				}
+			}
+		}
+	}
+	tui := strings.TrimSpace(in.TUIStartedAt)
+	if th.TUIStartedAt != tui {
+		th.TUIStartedAt = tui
+		changed = true
+	}
+	if gen := strings.TrimSpace(in.CacheGeneration); gen != "" && th.CacheGeneration != gen {
+		th.CacheGeneration = gen
+		changed = true
+	}
+	if changed {
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return core.TUISyncResult{
+		Thread:            cloneCoreThreadView(th),
+		TranscriptChanged: transcriptChanged,
+		SessionBound:      sessionBound,
+		TitleChanged:      titleChanged,
+	}, nil
+}
+
+func demoExternalThreadFromInput(in core.ExternalThreadInput, id string) core.Thread {
+	worktreePath := strings.TrimSpace(in.WorktreePath)
+	provider := core.NormalizeProvider(in.Provider)
+	workspace := strings.TrimSpace(in.Workspace)
+	if workspace == "" {
+		workspace = "worktree"
+	}
+	baseBranch := strings.TrimSpace(in.BaseBranch)
+	if baseBranch == "" {
+		baseBranch = "main"
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = strings.TrimSpace(in.Branch)
+	}
+	if title == "" {
+		title = filepath.Base(worktreePath)
+	}
+	modelLabel := strings.TrimSpace(in.ModelLabel)
+	if modelLabel == "" {
+		modelLabel = strings.TrimSpace(in.ModelID)
+	}
+	if modelLabel == "" {
+		modelLabel = string(provider)
+	}
+	permissionMode := agent.DefaultPermissionMode(provider)
+	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+		permissionMode = agent.NormalizePermissionMode(provider, core.ParsePermissionMode(raw))
+	}
+	updatedAt := in.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	msgs := core.MessagesFromExternalInput(in.Messages)
+	return core.Thread{
+		ID:                id,
+		RepoID:            strings.TrimSpace(in.RepoID),
+		RepoName:          strings.TrimSpace(in.RepoName),
+		Title:             title,
+		Branch:            strings.TrimSpace(in.Branch),
+		BaseBranch:        baseBranch,
+		WorktreePath:      worktreePath,
+		Workspace:         workspace,
+		Provider:          string(provider),
+		Model:             modelLabel,
+		ModelID:           strings.TrimSpace(in.ModelID),
+		Effort:            strings.TrimSpace(in.Effort),
+		ServiceTier:       strings.TrimSpace(in.ServiceTier),
+		SessionID:         strings.TrimSpace(in.SessionID),
+		PermissionMode:    permissionMode,
+		Pinned:            in.Pinned,
+		Status:            "ready",
+		UpdatedAt:         updatedAt,
+		ExternalSource:    strings.TrimSpace(in.ExternalSource),
+		ExternalID:        strings.TrimSpace(in.ExternalID),
+		ExternalUpdatedAt: strings.TrimSpace(in.ExternalUpdatedAt),
+		ExternalMsgCount:  len(msgs),
+		Messages:          msgs,
+		Snippet:           core.CleanSnippet(msgs),
+	}
+}
+
+func (w *demoWorkspaceAdapter) ImportExternalThread(ctx context.Context, in core.ExternalThreadInput) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	if strings.TrimSpace(in.ExternalSource) == "" || strings.TrimSpace(in.ExternalID) == "" {
+		return core.Thread{}, errors.New("external source and id are required")
+	}
+	if strings.TrimSpace(in.WorktreePath) == "" {
+		return core.Thread{}, errors.New("worktree path is required")
+	}
+	if strings.TrimSpace(in.Provider) == "" {
+		return core.Thread{}, errors.New("provider is required")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		id = "th-" + rand.Text()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, exists := w.threads[id]; exists {
+		return core.Thread{}, errors.New("thread already exists")
+	}
+	th := demoExternalThreadFromInput(in, id)
+	w.threadOrder = append([]string{th.ID}, w.threadOrder...)
+	w.threads[th.ID] = cloneCoreThreadView(th)
+	w.bumpThreadRevision(th.ID)
+	for _, m := range th.Messages {
+		w.bumpMessageRevisionLocked(th.ID, m.ID)
+	}
+	w.indexRevision.Add(1)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SyncExternalThread(ctx context.Context, threadID string, in core.ExternalThreadSyncInput) (core.ExternalThreadSyncResult, error) {
+	if err := ctx.Err(); err != nil {
+		return core.ExternalThreadSyncResult{}, err
+	}
+	if strings.TrimSpace(in.ExternalSource) == "" || strings.TrimSpace(in.ExternalID) == "" {
+		return core.ExternalThreadSyncResult{}, errors.New("external source and id are required")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.ExternalThreadSyncResult{}, core.ErrThreadNotFound
+	}
+	if th.Status == "running" {
+		return core.ExternalThreadSyncResult{Thread: cloneCoreThreadView(th)}, nil
+	}
+	changed := false
+	extSource := strings.TrimSpace(in.ExternalSource)
+	extID := strings.TrimSpace(in.ExternalID)
+	if th.ExternalSource == "" {
+		th.ExternalSource = extSource
+		th.ExternalID = extID
+		changed = true
+	}
+	if th.SessionID == "" && strings.TrimSpace(in.NativeSessionID) != "" {
+		if applyDemoThreadSessionLocked(&th, in.NativeSessionID, false) {
+			changed = true
+		}
+	}
+	if th.Branch == "" && strings.TrimSpace(in.Branch) != "" {
+		th.Branch = strings.TrimSpace(in.Branch)
+		changed = true
+	}
+	if th.ModelID == "" && strings.TrimSpace(in.ModelID) != "" {
+		th.ModelID = strings.TrimSpace(in.ModelID)
+		if th.Model == "" {
+			th.Model = strings.TrimSpace(in.ModelLabel)
+			if th.Model == "" {
+				th.Model = th.ModelID
+			}
+		}
+		changed = true
+	}
+	if th.Effort == "" && strings.TrimSpace(in.Effort) != "" {
+		th.Effort = strings.TrimSpace(in.Effort)
+		changed = true
+	}
+	if th.ServiceTier == "" && strings.TrimSpace(in.ServiceTier) != "" {
+		th.ServiceTier = strings.TrimSpace(in.ServiceTier)
+		changed = true
+	}
+	if th.CustomTitle == "" && strings.TrimSpace(in.Title) != "" && th.Title != strings.TrimSpace(in.Title) {
+		th.Title = strings.TrimSpace(in.Title)
+		changed = true
+	}
+	extUpdated := strings.TrimSpace(in.ExternalUpdatedAt)
+	localUntouched := len(th.Messages) == 0 || len(th.Messages) <= th.ExternalMsgCount
+	if localUntouched && len(in.Messages) > 0 {
+		hasNewer := len(in.Messages) > len(th.Messages) ||
+			(extUpdated != "" && extUpdated != th.ExternalUpdatedAt && len(in.Messages) >= len(th.Messages))
+		if hasNewer {
+			oldByID := make(map[string]core.Message, len(th.Messages))
+			for _, m := range th.Messages {
+				if m.ID != "" {
+					oldByID[m.ID] = m
+				}
+			}
+			th.Messages = core.MessagesFromExternalInput(in.Messages)
+			for _, m := range th.Messages {
+				if old, ok := oldByID[m.ID]; ok && core.MessagesEqual(old, m) {
+					continue
+				}
+				w.bumpMessageRevisionLocked(threadID, m.ID)
+			}
+			th.ExternalMsgCount = len(th.Messages)
+			th.ExternalUpdatedAt = extUpdated
+			if len(th.Messages) > 0 {
+				th.Snippet = core.CleanSnippet(th.Messages)
+			}
+			changed = true
+		}
+	}
+	if changed {
+		th.UpdatedAt = time.Now().UTC()
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return core.ExternalThreadSyncResult{Thread: cloneCoreThreadView(th), Updated: changed}, nil
+}
+
+func (w *demoWorkspaceAdapter) ImportLocalSession(ctx context.Context, in core.LocalSessionImportInput) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	sessionID := strings.TrimSpace(in.SessionID)
+	if sessionID == "" {
+		return core.Thread{}, errors.New("session id is required")
+	}
+	if strings.TrimSpace(in.Provider) == "" {
+		return core.Thread{}, errors.New("provider is required")
+	}
+	provider := core.NormalizeProvider(in.Provider)
+	msgs := core.MessagesFromSessionTurns(in.Turns)
+	if len(msgs) == 0 {
+		return core.Thread{}, errors.New("session transcript is empty")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		id = "th-" + rand.Text()
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		for _, m := range msgs {
+			if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
+				title = strings.TrimSpace(m.Text)
+				if rs := []rune(title); len(rs) > 44 {
+					title = string(rs[:44]) + "…"
+				}
+				break
+			}
+		}
+	}
+	if title == "" {
+		title = "Session"
+	}
+	modelLabel := strings.TrimSpace(in.ModelLabel)
+	if modelLabel == "" {
+		modelLabel = strings.TrimSpace(in.ModelID)
+	}
+	if modelLabel == "" {
+		modelLabel = string(provider)
+	}
+	permissionMode := agent.DefaultPermissionMode(provider)
+	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+		permissionMode = agent.NormalizePermissionMode(provider, core.ParsePermissionMode(raw))
+	}
+	updatedAt := in.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	var importedDir *string
+	if dir := strings.TrimSpace(in.ImportedDir); dir != "" {
+		importedDir = &dir
+	}
+	th := core.Thread{
+		ID:             id,
+		Title:          title,
+		Workspace:      "quick",
+		Provider:       string(provider),
+		Model:          modelLabel,
+		ModelID:        strings.TrimSpace(in.ModelID),
+		Effort:         strings.TrimSpace(in.Effort),
+		SessionID:      sessionID,
+		ImportedDir:    importedDir,
+		PermissionMode: permissionMode,
+		Status:         "ready",
+		UpdatedAt:      updatedAt,
+		Messages:       msgs,
+		Snippet:        core.CleanSnippet(msgs),
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, exists := w.threads[id]; exists {
+		return core.Thread{}, errors.New("thread already exists")
+	}
+	for _, existing := range w.threads {
+		if core.NormalizeProvider(existing.Provider) == provider && strings.TrimSpace(existing.SessionID) == sessionID {
+			return core.Thread{}, core.ErrSessionAlreadyImported
+		}
+	}
+	w.threadOrder = append([]string{th.ID}, w.threadOrder...)
+	w.threads[th.ID] = cloneCoreThreadView(th)
+	w.bumpThreadRevision(th.ID)
+	for _, m := range th.Messages {
+		w.bumpMessageRevisionLocked(th.ID, m.ID)
+	}
+	w.indexRevision.Add(1)
+	return cloneCoreThreadView(th), nil
 }

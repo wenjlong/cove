@@ -134,6 +134,7 @@ type Message struct {
 	QuestionHistory []QuestionHistoryEntry `json:"-"` // Canonical resolved/dismissed questionnaire history.
 	activities       []ToolCall
 	timelineRecorded bool
+	tuiSynced        bool                  // Created or updated by TUI session capture.
 	PermissionMode   agent.PermissionMode `json:"-"` // Preserved on queued messages for UI projection.
 }
 

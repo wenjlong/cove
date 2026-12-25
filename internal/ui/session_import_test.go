@@ -10,6 +10,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -204,12 +205,13 @@ func TestSessionImportFirstEnableQueue(t *testing.T) {
 func TestSessionImportTUIMissingDir(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()
-	th := a.activeThread()
+	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	a.clearDemoData()
+	th := seedTUIThread(t, a, core.Thread{
+		ID: "th-tui-missing-dir", Title: "TUI missing dir", Branch: "feat/tui-missing-dir",
+		Workspace: "quick", Provider: "claude", SessionID: "mock", ImportedDir: new(""), Status: "ready",
+	})
 	a.loadSessionTranscript = nil
-	th.IsDemo = false
-	th.Workspace = WorkspaceQuick
-	th.SessionID = "mock"
-	th.ImportedDir = new("")
 	a.pickHistoryDir = func(string) string { return "" }
 	a.Sync()
 	tester.Frame()

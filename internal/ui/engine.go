@@ -35,7 +35,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		}
 		return eng
 	}
-	initialPrefs := a.hydratePrefs
+	initialPrefs := a.engineInitialPrefs()
 	a.hydratePrefs = nil
 	bus := a.ensureRemoteBus()
 	eng, err := core.NewEngine(core.Options{
@@ -80,6 +80,5 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.engineMu.Unlock()
 	a.workspaceAdapter().setEngine(eng)
 	a.configureEnginePersistence(eng)
-	a.muteEngineEcho(func() { a.seedEngineHostSettings(eng) })
 	return eng
 }

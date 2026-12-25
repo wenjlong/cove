@@ -170,7 +170,7 @@ func TestEditLastMessageGuards(t *testing.T) {
 	if _, err := a.workspaceMutator().AddQueuedMessage(context.Background(), th.ID, core.SendMessageInput{Text: "Pending"}); err != nil {
 		t.Fatalf("AddQueuedMessage: %v", err)
 	}
-	a.syncQueuedMessagesFromWorkspace(th)
+	a.renderThreadFromEngine(th.ID)
 	up()
 	if !a.engineClearQueue(th) {
 		t.Fatal("failed to clear queued prompt through workspace seam")

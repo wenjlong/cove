@@ -133,15 +133,11 @@ func (a *App) applySyncedTranscript(th *Thread, tr agent.SessionTranscript, scro
 		tui = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
 	}
 	hadMessages := len(th.Messages) > 0
-	var result core.TUISyncResult
-	var err error
-	a.muteEngineEcho(func() {
-		result, err = a.workspaceMutator().SyncTUISession(context.Background(), th.ID, core.TUISyncInput{
-			SessionID:       tr.SessionID,
-			Turns:           tr.Turns,
-			TUIStartedAt:    tui,
-			CacheGeneration: th.cacheGeneration,
-		})
+	result, err := a.workspaceMutator().SyncTUISession(context.Background(), th.ID, core.TUISyncInput{
+		SessionID:       tr.SessionID,
+		Turns:           tr.Turns,
+		TUIStartedAt:    tui,
+		CacheGeneration: th.cacheGeneration,
 	})
 	if err != nil {
 		a.reportMutationFailure(th, err)

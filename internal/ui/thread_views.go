@@ -447,27 +447,13 @@ func (a *App) deleteThreadsCanonical(ids ...string) {
 	}
 	ws := a.workspaceAdapter()
 	ctx := context.Background()
-	a.muteEngineEcho(func() {
-		for _, id := range ids {
-			if id == "" || !ws.HasThread(id) {
-				continue
-			}
-			_ = ws.DeleteThread(ctx, id, false, false)
+	for _, id := range ids {
+		if id == "" || !ws.HasThread(id) {
+			continue
 		}
-	})
+		_ = ws.DeleteThread(ctx, id, false, false)
+	}
 	a.reconcileWorkspaceInvalidation(true)
-}
-
-// markThreadViewSynced records that the Sidecar view already reflects the
-// canonical mutation at the current per-thread revision, so the next render
-// does not redundantly re-pull the whole thread transcript.
-func (a *App) markThreadViewSynced(id string) {
-	if a == nil || id == "" {
-		return
-	}
-	if sc := a.sidecarStore().thread(id); sc != nil {
-		sc.revision = a.workspaceReader().ThreadRevision(id)
-	}
 }
 
 // syncThreadViewRevisions refreshes only views whose canonical revision moved,

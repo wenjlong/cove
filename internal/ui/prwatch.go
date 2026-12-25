@@ -137,17 +137,13 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		if current != nil {
 			in.Branch = current.HeadRefName
 		}
-		var engineChanged bool
-		var err error
-		a.muteEngineEcho(func() {
-			engineChanged, err = a.workspaceMutator().ApplyCIResult(th.ID, in)
-		})
+		engineChanged, err := a.workspaceMutator().ApplyCIResult(th.ID, in)
 		if err != nil {
 			a.reportMutationFailure(th, err)
 			continue
 		}
 		if engineChanged {
-			a.applyCIResultToView(th)
+			a.renderThreadFromEngine(th.ID)
 			if cur := a.threadByID(th.ID); cur != nil && a.canSyncSignals() {
 				bumpSig(cur.turnRev)
 			}
@@ -157,39 +153,6 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 	if changed {
 		a.savePreferences()
 	}
-}
-
-// applyCIResultToView copies the committed unread/CI result onto the composited
-// thread view without replacing ephemeral transcript presentation fields.
-func (a *App) applyCIResultToView(th *Thread) {
-	if th == nil {
-		return
-	}
-	canonical, err := a.workspaceReader().ThreadByID(th.ID)
-	if err != nil {
-		return
-	}
-	apply := func(view *Thread) {
-		if view == nil {
-			return
-		}
-		view.Unread = canonical.Unread
-		for _, msg := range view.Messages {
-			if msg == nil || msg.ID == "" {
-				continue
-			}
-			cm, err := a.workspaceReader().ThreadMessageByID(th.ID, msg.ID)
-			if err != nil {
-				continue
-			}
-			msg.CI = slices.Clone(cm.CI)
-		}
-	}
-	apply(th)
-	if cur := a.threadByID(th.ID); cur != nil && cur != th {
-		apply(cur)
-	}
-	a.markThreadViewSynced(th.ID)
 }
 
 // The PR rollup follows only the latest commit. Keep checking earlier pushes

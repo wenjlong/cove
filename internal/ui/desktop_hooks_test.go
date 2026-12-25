@@ -29,21 +29,18 @@ func TestDesktopGoalStatusHookUpdatesSidecarView(t *testing.T) {
 	ctx := context.Background()
 	oldGoal := &agent.Goal{ID: "g-1", Objective: "Old objective", Status: "active"}
 	oldSaved := config.SavedGoal(*oldGoal)
-	app.muteEngineEcho(func() {
-		if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &oldSaved); err != nil {
-			t.Fatalf("SetThreadGoal seed: %v", err)
-		}
-	})
+	if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &oldSaved); err != nil {
+		t.Fatalf("SetThreadGoal seed: %v", err)
+	}
 	app.renderThreadFromEngine(th.ID)
+	tester.Frame()
 	newGoal := &agent.Goal{ID: "g-2", Objective: "Ship hooks", Status: "active"}
 	saved := config.SavedGoal(*newGoal)
-	app.muteEngineEcho(func() {
-		if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &saved); err != nil {
-			t.Fatalf("SetThreadGoal new: %v", err)
-		}
-	})
 	beforeRev := th.goalRev.Peek()
 	app.onEngineGoal(th.ID, "m-1", newGoal, "goal unsupported")
+	if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &saved); err != nil {
+		t.Fatalf("SetThreadGoal new: %v", err)
+	}
 	frameUntil(t, tester, "goal status hook applied", func() bool {
 		return th.goal != nil && th.goal.ID == "g-2" && th.goalUnsupported && th.pendingGoal == "" && !th.resumeOnQuota
 	})

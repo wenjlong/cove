@@ -746,7 +746,6 @@ func (a *App) commitRenameTab() {
 				return ws.RenameThread(context.Background(), th.ID, a.RenameTab.Draft)
 			}); ok {
 				applyThreadTitleView(th, updated)
-				a.markThreadViewSynced(th.ID)
 				if a.engineBackedThread(th) {
 					a.savePreferences()
 				}
@@ -790,7 +789,6 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 	if sc != nil {
 		sc.ManualUnread = unread
 	}
-	a.markThreadViewSynced(th.ID)
 	// Bump only the thread's turn signal so fine-grained unread watchers update
 	// without rebuilding the sidebar or tab strip mid-click.
 	bumpSig(th.turnRev)
@@ -818,7 +816,6 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 	if sc := a.sidecarStore().thread(th.ID); sc != nil {
 		sc.ManualUnread = false
 	}
-	a.markThreadViewSynced(th.ID)
 	bumpSig(th.turnRev)
 	if persist && a.engineBackedThread(th) {
 		a.savePreferences()

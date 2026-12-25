@@ -22,7 +22,6 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 		return
 	} else {
 		applyThreadSessionConfigView(th, updated)
-		a.markThreadViewSynced(th.ID)
 	}
 	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
 		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
@@ -65,7 +64,6 @@ func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
 						return ws.SetThreadContextWindow(context.Background(), th.ID, choice.Value)
 					}); ok {
 						th.ContextWindowID = updated.ContextWindowID
-						a.markThreadViewSynced(th.ID)
 						if a.engineBackedThread(th) {
 							a.savePreferences()
 						}

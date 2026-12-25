@@ -130,11 +130,10 @@ type Message struct {
 	QuotedFiles       []string               `json:"-"`
 	StagedAttachments []StagedAttachment     `json:"-"`
 
-	SavedQuestions []byte `json:"-"` // Legacy raw presentation history; migrated into QuestionHistory on hydration.
-	QuestionHistory []QuestionHistoryEntry `json:"-"` // Canonical resolved/dismissed questionnaire history.
+	QuestionHistory  []QuestionHistoryEntry `json:"-"` // Canonical resolved/dismissed questionnaire history.
 	activities       []ToolCall
 	timelineRecorded bool
-	tuiSynced        bool                  // Created or updated by TUI session capture.
+	tuiSynced        bool                 // Created or updated by TUI session capture.
 	PermissionMode   agent.PermissionMode `json:"-"` // Preserved on queued messages for UI projection.
 }
 

@@ -200,7 +200,6 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 	if th == nil || !a.engineTurnEligible(th) {
 		return false
 	}
-	th.Status = StatusReady
 	eng := a.prepareEngineThreadForTurn(th)
 	if eng == nil {
 		return false
@@ -358,41 +357,23 @@ func (a *App) ensureQueueWorkspaceThread(t *Thread) error {
 	return err
 }
 
-// syncQueuedMessagesFromWorkspace refreshes only the transient queue
-// projection from the committed canonical thread value.
-func (a *App) syncQueuedMessagesFromWorkspace(t *Thread) bool {
-	if a == nil || t == nil || t.ID == "" {
-		return false
-	}
-	header, err := a.workspaceReader().ThreadHeaderByID(t.ID)
-	if err != nil {
-		return false
-	}
-	applyEngineQueuedMessages(t, header.QueuedMessages)
-	return true
-}
-
-func (a *App) finishQueueMutation(t *Thread, fullRender bool) {
+func (a *App) finishQueueMutation(t *Thread) {
 	if a == nil || t == nil {
 		return
 	}
-	if fullRender {
-		a.renderThreadFromEngine(t.ID)
-	} else {
-		a.syncQueuedMessagesFromWorkspace(t)
-	}
+	a.renderThreadFromEngine(t.ID)
 	a.markChat()
 	a.markSidebar()
 }
 
-// reportQueueMutationFailure refreshes the canonical queue into the visible
-// view and shows feedback without leaving speculative state behind.
+// reportQueueMutationFailure refreshes the committed canonical thread into the
+// visible view and shows feedback without leaving speculative state behind.
 func (a *App) reportQueueMutationFailure(t *Thread, err error) {
 	if a == nil {
 		return
 	}
-	if t != nil {
-		a.syncQueuedMessagesFromWorkspace(t)
+	if t != nil && t.ID != "" {
+		a.reloadThreadFromEngine(t.ID)
 	}
 	if err != nil {
 		a.toast(i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()}))
@@ -417,14 +398,14 @@ func (a *App) addQueuedMessage(t *Thread, msg QueuedMessage) (core.Message, bool
 		a.reportQueueMutationFailure(t, err)
 		return core.Message{}, false
 	}
-	a.syncQueuedMessagesFromWorkspace(t)
+	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, added.ID, msg, input)
 	a.markChat()
 	a.markSidebar()
 	return added, true
 }
 
-func (a *App) mutateQueueThread(t *Thread, fullRender bool, fn func(ws workspaceMutator, ctx context.Context) (bool, error)) bool {
+func (a *App) mutateQueueThread(t *Thread, fn func(ws workspaceMutator, ctx context.Context) (bool, error)) bool {
 	if a == nil || t == nil {
 		return false
 	}
@@ -438,27 +419,27 @@ func (a *App) mutateQueueThread(t *Thread, fullRender bool, fn func(ws workspace
 		return false
 	}
 	if !ok {
-		a.syncQueuedMessagesFromWorkspace(t)
+		a.renderThreadFromEngine(t.ID)
 		return false
 	}
-	a.finishQueueMutation(t, fullRender)
+	a.finishQueueMutation(t)
 	return true
 }
 
 func (a *App) engineMoveQueuedMessage(t *Thread, messageID string, to int) bool {
-	return a.mutateQueueThread(t, false, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
 		return ws.MoveQueuedMessage(ctx, t.ID, messageID, to)
 	})
 }
 
 func (a *App) enginePromoteQueuedMessage(t *Thread, messageID string) bool {
-	return a.mutateQueueThread(t, false, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
 		return ws.PromoteQueuedMessage(ctx, t.ID, messageID)
 	})
 }
 
 func (a *App) engineRemoveQueuedMessage(t *Thread, messageID string) bool {
-	return a.mutateQueueThread(t, false, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
 		return ws.RemoveQueuedMessage(ctx, t.ID, messageID)
 	})
 }
@@ -495,7 +476,7 @@ func (a *App) deliverQueuedMessage(t *Thread, messageID string, steer bool) bool
 		return false
 	}
 	if !ok {
-		a.syncQueuedMessagesFromWorkspace(t)
+		a.renderThreadFromEngine(t.ID)
 		return false
 	}
 	a.renderThreadFromEngine(t.ID)
@@ -517,7 +498,7 @@ func (a *App) engineSteerQueuedMessage(t *Thread, messageID string) bool {
 }
 
 func (a *App) engineClearQueue(t *Thread) bool {
-	return a.mutateQueueThread(t, false, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
 		return ws.ClearQueue(ctx, t.ID)
 	})
 }
@@ -671,14 +652,12 @@ func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 			a.appendAgentStatus(m, a.t("reply.agentStopped"))
 		}
 		th.runningMessage = nil
-		th.Status = StatusReady
+		a.syncThreadStatusFromWorkspace(th)
 		th.touchActivity()
 		th.appendTerminalLog("■ " + a.t("reply.agentStopped"))
 		if !a.engineOwnsThreadID(th.ID) && a.workspaceReader().HasThread(th.ID) {
-			a.muteEngineEcho(func() {
-				_ = a.workspaceMutator().CancelThread(th.ID)
-			})
-			a.markThreadViewSynced(th.ID)
+			_ = a.workspaceMutator().CancelThread(th.ID)
+			a.renderThreadFromEngine(th.ID)
 		}
 		a.syncThreadTurn(th)
 	}
@@ -705,9 +684,7 @@ func (a *App) deleteEngineThreadRecord(threadID string) bool {
 	if _, err := a.workspaceReader().ThreadByID(threadID); err != nil {
 		return false
 	}
-	a.muteEngineEcho(func() {
-		_ = ws.DeleteThread(context.Background(), threadID, false, false)
-	})
+	_ = ws.DeleteThread(context.Background(), threadID, false, false)
 	return true
 }
 

@@ -326,6 +326,7 @@ func TestCodexAsyncQuestionAfterTurn(t *testing.T) {
 	th.Provider, th.Status = ProviderCodex, StatusRunning
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages = []*Message{msg}
+	persistTestThread(t, app, th)
 	ev := mockAsyncQuestion()
 	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
 	app.applyDesktopEventForTest(th, msg, ev, nil, false)
@@ -344,7 +345,11 @@ func TestCodexAsyncQuestionAfterTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(th.Messages) < 2 || th.Messages[1].Text != "> Which shape?\n\nTriangle" {
-		t.Fatalf("expected custom answer as a follow-up, got %+v", th.Messages)
+		var texts []string
+		for _, m := range th.Messages {
+			texts = append(texts, m.ID+":"+m.Text)
+		}
+		t.Fatalf("expected custom answer as a follow-up, got %+v (%q)", th.Messages, texts)
 	}
 }
 

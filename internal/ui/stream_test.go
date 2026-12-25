@@ -67,7 +67,7 @@ func TestClicksDuringAgentOutput(t *testing.T) {
 		th := app.activeThread()
 		msg := &Message{ID: "mock-response"}
 		th.Messages = []*Message{msg}
-		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, Status: StatusReady}
+		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, Workspace: WorkspaceQuick, Status: StatusReady}
 		appendTestThreads(app, other)
 		app.launchLocalTurnForTest(th, msg, "Sample prompt")
 		emit := runner.awaitStart(t)
@@ -1103,21 +1103,24 @@ func TestFailedTurnDoesNotReportSuccess(t *testing.T) {
 
 func TestParallelApprovalKeepsRequests(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
-	th := a.activeThread()
-	msg := &Message{ID: "synthetic-parallel-approval"}
-	th.Messages = []*Message{msg}
-	persistTestThread(t, a, th)
-	var decisions []string
-	th.RunHandle = agent.NewInteractiveRunHandle(func() {}, make(chan struct{}), func(id string, _ agent.ApprovalDecision) bool {
-		decisions = append(decisions, id)
-		return true
-	})
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalID: "one", ApprovalHeadline: "First synthetic request"}, nil, false)
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalID: "two", ApprovalHeadline: "Second synthetic request"}, nil, false)
+	defer a.Close()
+	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	a.clearDemoData()
+	runner := newDesktopEngineRunner()
+	a.Runner = runner
+	th, tab := prepareEngineTurnTestThread(a)
 	tester.Frame()
-	if !tester.HasText("First synthetic request") {
-		t.Fatal("first request was hidden by the second request")
-	}
+	tab.ComposerInput = "run parallel approvals"
+	a.Sync()
+	tester.Frame()
+	a.sendMessageInTab(a.focusedPane(), tab)
+	turn := nextDesktopEngineTurn(t, tester, runner)
+	turn.emitEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "one", ApprovalHeadline: "First synthetic request"})
+	turn.emitEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "two", ApprovalHeadline: "Second synthetic request"})
+	frameUntil(t, tester, "parallel approval cards rendered", func() bool {
+		return len(a.workspaceReader().PendingApprovals(th.ID)) == 2 && th.Status == StatusWaiting &&
+			tester.HasText("Second synthetic request")
+	})
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-stream-approval-light.png"), tester.Image())
 		a.ThemeMode = 2
@@ -1128,16 +1131,19 @@ func TestParallelApprovalKeepsRequests(t *testing.T) {
 	if err := tester.Click("Deny"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
-	if len(decisions) != 1 || decisions[0] != "one" || th.Status != StatusWaiting || !tester.HasText("Second synthetic request") {
-		t.Fatalf("first decision must leave the second request pending, got %v and status %v", decisions, th.Status)
-	}
+	frameUntil(t, tester, "first parallel approval resolved", func() bool {
+		pending := a.workspaceReader().PendingApprovals(th.ID)
+		return len(pending) == 1 && pending[0].ID == "one" && th.Status == StatusWaiting &&
+			tester.HasText("First synthetic request")
+	})
 	if err := tester.Click("Approve tool call"); err != nil {
 		t.Fatal(err)
 	}
-	if len(decisions) != 2 || decisions[1] != "two" || th.Status != StatusRunning {
-		t.Fatalf("second request was not resolved, got %v and status %v", decisions, th.Status)
-	}
+	frameUntil(t, tester, "second parallel approval resolved", func() bool {
+		return len(a.workspaceReader().PendingApprovals(th.ID)) == 0 && th.Status == StatusRunning
+	})
+	turn.finish()
+	frameUntil(t, tester, "parallel approval turn finished", func() bool { return th.Status == StatusReady })
 }
 
 func TestStreamHistoryRoundTrip(t *testing.T) {

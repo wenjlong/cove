@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
@@ -191,10 +190,12 @@ func TestWorkspaceUIReviewDiffApprovalPersistenceAndFailureFeedback(t *testing.T
 				t.Fatalf("persisted review notes = %+v, %v", persisted.Threads, err)
 			}
 			// Approval history is stored on the canonical message and survives reload.
-			msg := th.Messages[0]
-			card := &ApprovalCard{ID: "ap-review", ToolID: "tool-1", Headline: "Run checks", State: ApprovalPending}
-			msg.Approvals = []*ApprovalCard{card}
-			app.applyApprovalDecision(th, msg, card, agent.ApprovalAllowOnce)
+			if _, err := app.workspaceMutator().SetMessageApprovals(context.Background(), threadID, "msg-"+threadID, []config.SavedApproval{{
+				ToolID: "tool-1", Headline: "Run checks", Decision: "approved",
+			}}); err != nil {
+				t.Fatalf("SetMessageApprovals: %v", err)
+			}
+			app.renderThreadFromEngine(threadID)
 			canonicalMsg, err := app.workspaceReader().ThreadMessageByID(threadID, "msg-"+threadID)
 			if err != nil || len(canonicalMsg.Approvals) != 1 || canonicalMsg.Approvals[0].Decision != "approved" {
 				t.Fatalf("canonical approval history = %+v, %v", canonicalMsg.Approvals, err)

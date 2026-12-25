@@ -590,7 +590,6 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 				return ws.SetThreadPermission(context.Background(), boundThread.ID, string(mode))
 			}); ok {
 				applyThreadPermissionView(boundThread, updated)
-				a.markThreadViewSynced(boundThread.ID)
 			} else {
 				applied = false
 			}
@@ -1027,7 +1026,6 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 				return ws.SetThreadModel(context.Background(), th.ID, selection)
 			}); ok {
 				applyThreadModelView(th, updated)
-				a.markThreadViewSynced(th.ID)
 				a.rememberModelSelection(prov, modelID, effort, false)
 				if a.engineBackedThread(th) {
 					a.savePreferences()
@@ -1332,7 +1330,6 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 									return ws.SetThreadServiceTier(context.Background(), boundThread.ID, value)
 								}); ok {
 									boundThread.ServiceTier = updated.ServiceTier
-									a.markThreadViewSynced(boundThread.ID)
 									if a.engineBackedThread(boundThread) {
 										a.savePreferences()
 									}

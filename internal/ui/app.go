@@ -252,29 +252,28 @@ type App struct {
 	seq int
 
 	// pendingToast delivers background goroutine feedback on the next frame.
-	pendingToast       string
-	lastLocale         atomic.Value
-	pendingTabDrop     *tabDropAction
-	chatAreaBounds     ui.Rect
-	rootEl             ui.Element
-	chatWrapEl         ui.Element
-	copiedUntil        map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
-	confirmUntil       map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
-	uiCtx              *ui.Context
-	sig                appSignals
-	testMu             sync.Mutex
-	deferSignalSync    atomic.Bool
-	suppressEngineEcho atomic.Bool
-	backgroundJournal  *backgroundRunJournal
-	backgroundMu       sync.Mutex
-	closeMu            sync.Mutex
-	closeCtx           context.Context
-	closeCancel        context.CancelFunc
-	persistMu          sync.Mutex
-	persistWG          sync.WaitGroup
-	diffRefreshWG      sync.WaitGroup
-	tuiSyncWG          sync.WaitGroup
-	persistJobs        []persistJob
+	pendingToast      string
+	lastLocale        atomic.Value
+	pendingTabDrop    *tabDropAction
+	chatAreaBounds    ui.Rect
+	rootEl            ui.Element
+	chatWrapEl        ui.Element
+	copiedUntil       map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
+	confirmUntil      map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
+	uiCtx             *ui.Context
+	sig               appSignals
+	testMu            sync.Mutex
+	deferSignalSync   atomic.Bool
+	backgroundJournal *backgroundRunJournal
+	backgroundMu      sync.Mutex
+	closeMu           sync.Mutex
+	closeCtx          context.Context
+	closeCancel       context.CancelFunc
+	persistMu         sync.Mutex
+	persistWG         sync.WaitGroup
+	diffRefreshWG     sync.WaitGroup
+	tuiSyncWG         sync.WaitGroup
+	persistJobs       []persistJob
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -2567,7 +2566,6 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		},
 	}
 	t.Messages = append(t.Messages, reply)
-	t.Status = StatusReady
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
 	// Keep UI-local fixture transcripts addressable through the typed workspace
 	// mutation seam so later invalidation/reconcile renders see the committed
@@ -2597,7 +2595,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 				},
 			}
 			if _, err := ws.RecordLocalTurn(context.Background(), t.ID, localTurn); err == nil {
-				a.markThreadViewSynced(t.ID)
+				a.syncThreadStatusFromWorkspace(t)
 			}
 		}
 	}
@@ -2847,7 +2845,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ServiceTier: tab.NewServiceTier,
 			ModelLabel:  displayLabel,
 			Mode:        mode,
-			Status:      StatusRunning,
+			Status:      StatusReady,
 			Elapsed:     "0m 00s",
 			Messages: []*Message{
 				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
@@ -2857,7 +2855,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		reply.Text = a.tf("reply.startedQuickChat", map[string]any{
 			"model": displayLabel,
 		})
-		th.Status = StatusReady
 		tab.bindThread(th)
 		a.publishNewThread(th)
 		tab.NewPrompt = ""
@@ -2943,7 +2940,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ServiceTier:  tab.NewServiceTier,
 			ModelLabel:   displayLabel,
 			Mode:         mode,
-			Status:       StatusRunning,
+			Status:       StatusReady,
 			Elapsed:      "0m 00s",
 			Messages: []*Message{
 				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
@@ -2962,7 +2959,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 				"model":  displayLabel,
 			})
 		}
-		th.Status = StatusReady
 		tab.bindThread(th)
 		a.publishNewThread(th)
 		tab.NewPrompt = ""
@@ -3034,7 +3030,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ServiceTier:  tab.NewServiceTier,
 			ModelLabel:   displayLabel,
 			Mode:         mode,
-			Status:       StatusRunning,
+			Status:       StatusReady,
 			Elapsed:      "0m 00s",
 			Messages: []*Message{
 				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
@@ -3045,7 +3041,6 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			"branch": targetBranch,
 			"model":  displayLabel,
 		})
-		th.Status = StatusReady
 		tab.bindThread(th)
 		a.publishNewThread(th)
 		tab.NewPrompt = ""
@@ -3186,26 +3181,23 @@ func (a *App) simulateBackgroundHook() {
 		return
 	}
 	headline := "Run git push -u origin " + target.Branch
-	target.Status = StatusWaiting
-	target.touchActivity()
-	target.Messages = append(target.Messages, &Message{
-		ID:   a.nextID("msg-hook"),
-		Text: a.t("reply.hookPushPrompt"),
-		Approvals: []*ApprovalCard{{
-			ID:       a.nextID("ap"),
-			Risk:     "high",
-			Headline: headline,
-			Note:     a.t("reply.hookPushNote"),
-			Params: []ApprovalParam{
-				{Key: "Worktree", Value: target.WorktreePath},
-				{Key: "Branch", Value: target.Branch},
-			},
-			State: ApprovalPending,
-		}},
-	})
 	tid := target.ID
+	message := core.Message{ID: a.nextID("msg-hook"), Text: a.t("reply.hookPushPrompt")}
+	approval := core.Approval{
+		ID:       a.nextID("ap"),
+		ThreadID: tid,
+		ToolName: "PreToolUse",
+		Command:  headline,
+		Branch:   target.Branch,
+	}
+	if _, err := a.workspaceMutator().RecordLocalHookPrompt(context.Background(), tid, message, approval); err != nil {
+		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+		return
+	}
+	a.renderThreadFromEngine(tid)
+	target.touchActivity()
 	c.ToastAction(
-		a.tf("toast.hookWaiting", map[string]any{"title": target.Title}),
+		a.tf("toast.hookWaiting", map[string]any{"title": target.displayTitle()}),
 		a.t("toast.hookAction"),
 		func() { a.selectThread(tid) },
 	)
@@ -3547,7 +3539,6 @@ func (a *App) togglePinThread(id string) {
 	} else {
 		t.Pinned = updated.Pinned
 	}
-	a.markThreadViewSynced(id)
 	if a.engineBackedThread(t) {
 		a.savePreferences()
 	}

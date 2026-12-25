@@ -39,16 +39,11 @@ func (a *App) mutateThreadThroughSeam(t *Thread, fn func(context.Context, worksp
 		a.reportMutationFailure(t, err)
 		return core.Thread{}, false
 	}
-	var updated core.Thread
-	var err error
-	a.muteEngineEcho(func() {
-		updated, err = fn(context.Background(), a.workspaceMutator(), t.ID)
-	})
+	updated, err := fn(context.Background(), a.workspaceMutator(), t.ID)
 	if err != nil {
 		a.reportMutationFailure(t, err)
 		return core.Thread{}, false
 	}
-	a.markThreadViewSynced(t.ID)
 	return updated, true
 }
 
@@ -61,16 +56,11 @@ func (a *App) mutateMessageThroughSeam(t *Thread, msg *Message, fn func(context.
 		a.reportMutationFailure(t, err)
 		return core.Message{}, false
 	}
-	var updated core.Message
-	var err error
-	a.muteEngineEcho(func() {
-		updated, err = fn(context.Background(), a.workspaceMutator(), t.ID, msg.ID)
-	})
+	updated, err := fn(context.Background(), a.workspaceMutator(), t.ID, msg.ID)
 	if err != nil {
 		a.reportMutationFailure(t, err)
 		return core.Message{}, false
 	}
-	a.markThreadViewSynced(t.ID)
 	return updated, true
 }
 
@@ -264,66 +254,4 @@ func (a *App) setMessageCreatedPRCanonical(t *Thread, msg *Message, pr *PRBadge)
 	}
 	a.applyMessageMetadataToView(t, msg, updated)
 	return true
-}
-
-func savedApprovalsFromCards(cards []*ApprovalCard, override *ApprovalCard, overrideOutcome string) []config.SavedApproval {
-	out := make([]config.SavedApproval, 0, len(cards))
-	for _, card := range cards {
-		if card == nil {
-			continue
-		}
-		decision := ""
-		if card == override {
-			decision = overrideOutcome
-		} else {
-			switch card.State {
-			case ApprovalApproved:
-				decision = "approved"
-			case ApprovalDenied:
-				decision = "denied"
-			case ApprovalCancelled:
-				decision = "cancelled"
-			}
-		}
-		if decision == "" {
-			continue
-		}
-		out = append(out, config.SavedApproval{ToolID: card.ToolID, Headline: card.Headline, Decision: decision})
-	}
-	return out
-}
-
-func savedApprovalsFromMessage(m *Message) []config.SavedApproval {
-	if m == nil {
-		return nil
-	}
-	return savedApprovalsFromCards(m.Approvals, nil, "")
-}
-
-func (a *App) setMessageApprovalsCanonical(t *Thread, msg *Message, approvals []config.SavedApproval) bool {
-	_, ok := a.mutateMessageThroughSeam(t, msg, func(ctx context.Context, ws workspaceMutator, threadID, messageID string) (core.Message, error) {
-		return ws.SetMessageApprovals(ctx, threadID, messageID, approvals)
-	})
-	return ok
-}
-
-// persistResolvedApprovalHistory writes resolved approval cards back into the
-// canonical message history so decisions made by any client survive reload.
-func (a *App) persistResolvedApprovalHistory(th *Thread) {
-	if a == nil || th == nil {
-		return
-	}
-	targets := make([]*Message, 0, len(th.Messages))
-	for _, m := range th.Messages {
-		if m != nil && m.ID != "" {
-			targets = append(targets, m)
-		}
-	}
-	for _, msg := range targets {
-		history := savedApprovalsFromMessage(msg)
-		if len(history) == 0 {
-			continue
-		}
-		a.setMessageApprovalsCanonical(th, msg, history)
-	}
 }

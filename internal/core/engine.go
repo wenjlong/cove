@@ -2795,11 +2795,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				prURL = sm.CreatedPR.URL
 			}
 			var questionHistory []QuestionHistoryEntry
-			var legacyQuestions []byte
 			if len(sm.Questions) > 0 {
-				if parseErr := json.Unmarshal(sm.Questions, &questionHistory); parseErr != nil {
-					legacyQuestions = slices.Clone(sm.Questions)
-				}
+				_ = json.Unmarshal(sm.Questions, &questionHistory)
 			}
 			msgs = append(msgs, Message{
 				saved:             &sm,
@@ -2813,7 +2810,6 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				CI:                slices.Clone(sm.CI),
 				Approvals:         append([]config.SavedApproval(nil), sm.Approvals...),
 				QuestionHistory:   questionHistory,
-				SavedQuestions:    legacyQuestions,
 				BackgroundRun:     sm.BackgroundRun,
 				ReasoningDuration: sm.ReasoningDuration,
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
@@ -3090,8 +3086,6 @@ func (e *Engine) savedThreadMessagesLocked(th *Thread) []config.SavedMessage {
 			if raw, marshalErr := json.Marshal(m.QuestionHistory); marshalErr == nil {
 				questions = raw
 			}
-		} else if len(m.SavedQuestions) > 0 {
-			questions = slices.Clone(m.SavedQuestions)
 		}
 		saved = append(saved, config.SavedMessage{
 			BackgroundRun:     pending,

@@ -488,9 +488,6 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) {
 	card.setAnswers(answers, cancel)
 	card.Responder = nil
-	if a.engineThread(thread) == nil || !a.workspaceMutator().HasActiveRun(thread.ID) {
-		thread.refreshRequestStatus()
-	}
 	card.bump()
 }
 
@@ -1077,24 +1074,6 @@ func (t *Thread) pendingQuestionCards(m *Message) []*QuestionCardState {
 		}
 	}
 	return cards
-}
-
-func (t *Thread) refreshRequestStatus() {
-	prev := t.Status
-	for _, m := range t.Messages {
-		if m.pendingApproval() != nil || m.hasPendingQuestionRPC() {
-			t.Status = StatusWaiting
-			if prev != StatusWaiting {
-				t.touchActivity()
-			}
-			return
-		}
-	}
-	if busy, _ := threadActiveRun(t); busy {
-		t.Status = StatusRunning
-	} else {
-		t.Status = StatusReady
-	}
 }
 
 func (t *Thread) pendingAsyncQuestions() int {

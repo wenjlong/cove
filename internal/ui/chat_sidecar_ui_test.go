@@ -281,102 +281,109 @@ func TestChatStreamingKeepsDraftScrollAndRunningPointerInSidecars(t *testing.T) 
 }
 
 func TestChatConcurrentThreadUpdatesKeepSidecarStateIndependent(t *testing.T) {
-	app, tester := newHeadlessApp(false, "en")
-	defer app.Close()
-	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
-	app.clearDemoData()
-	runner := newDesktopEngineRunner()
-	app.Runner = runner
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, "en")
+			defer app.Close()
+			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			app.clearDemoData()
+			runner := newDesktopEngineRunner()
+			app.Runner = runner
 
-	thA := seedSidecarChatThread(t, app, "th-concurrent-a",
-		core.Message{ID: "a-u1", Role: "user", Text: "Prompt A"},
-		core.Message{ID: "a-a1", Role: "assistant", Text: "Reply A"},
-	)
-	thB := seedSidecarChatThread(t, app, "th-concurrent-b",
-		core.Message{ID: "b-u1", Role: "user", Text: "Prompt B"},
-		core.Message{ID: "b-a1", Role: "assistant", Text: "Reply B"},
-	)
-	app.selectThread(thA.ID)
-	frameUntil(t, tester, "thread A rendered", func() bool { return tester.HasText("Reply A") })
-	revAU := app.sidecarStore().message(thA.ID, "a-u1").revision
-	tabA := app.activeTab()
-	tabA.ComposerInput = "first A"
-	app.Sync()
-	tester.Frame()
-	app.sendMessageInTab(app.focusedPane(), tabA)
-	turnA := nextDesktopEngineTurn(t, tester, runner)
+			thA := seedSidecarChatThread(t, app, "th-concurrent-a",
+				core.Message{ID: "a-u1", Role: "user", Text: "Prompt A"},
+				core.Message{ID: "a-a1", Role: "assistant", Text: "Reply A"},
+			)
+			thB := seedSidecarChatThread(t, app, "th-concurrent-b",
+				core.Message{ID: "b-u1", Role: "user", Text: "Prompt B"},
+				core.Message{ID: "b-a1", Role: "assistant", Text: "Reply B"},
+			)
+			app.selectThread(thA.ID)
+			frameUntil(t, tester, "thread A rendered", func() bool { return tester.HasText("Reply A") })
+			revAU := app.sidecarStore().message(thA.ID, "a-u1").revision
+			tabA := app.activeTab()
+			tabA.ComposerInput = "first A"
+			app.Sync()
+			tester.Frame()
+			app.sendMessageInTab(app.focusedPane(), tabA)
+			turnA := nextDesktopEngineTurn(t, tester, runner)
 
-	app.selectThread(thB.ID)
-	frameUntil(t, tester, "thread B rendered", func() bool { return tester.HasText("Reply B") })
-	revBU := app.sidecarStore().message(thB.ID, "b-u1").revision
-	tabB := app.activeTab()
-	tabB.ComposerInput = "first B"
-	app.Sync()
-	tester.Frame()
-	app.sendMessageInTab(app.focusedPane(), tabB)
-	turnB := nextDesktopEngineTurn(t, tester, runner)
+			app.selectThread(thB.ID)
+			frameUntil(t, tester, "thread B rendered", func() bool { return tester.HasText("Reply B") })
+			revBU := app.sidecarStore().message(thB.ID, "b-u1").revision
+			tabB := app.activeTab()
+			tabB.ComposerInput = "first B"
+			app.Sync()
+			tester.Frame()
+			app.sendMessageInTab(app.focusedPane(), tabB)
+			turnB := nextDesktopEngineTurn(t, tester, runner)
 
-	frameUntil(t, tester, "both turns started", func() bool {
-		return len(app.threadByID(thA.ID).Messages) == 4 && len(app.threadByID(thB.ID).Messages) == 4
-	})
-	tabA.ComposerInput = "draft A"
-	tabB.ComposerInput = "draft B"
-	app.Sync()
-	tester.Frame()
-	scrollA := tabA.chatScroll()
-	scrollB := tabB.chatScroll()
+			frameUntil(t, tester, "both turns started", func() bool {
+				return len(app.threadByID(thA.ID).Messages) == 4 && len(app.threadByID(thB.ID).Messages) == 4
+			})
+			tabA.ComposerInput = "draft A"
+			tabB.ComposerInput = "draft B"
+			app.Sync()
+			tester.Frame()
+			scrollA := tabA.chatScroll()
+			scrollB := tabB.chatScroll()
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		turnA.emitEvent(agent.Event{Kind: agent.EventText, Text: "concurrent alpha"})
-	}()
-	go func() {
-		defer wg.Done()
-		turnB.emitEvent(agent.Event{Kind: agent.EventText, Text: "concurrent beta"})
-	}()
-	wg.Wait()
-	frameUntil(t, tester, "concurrent deltas rendered", func() bool {
-		va, vb := app.threadByID(thA.ID), app.threadByID(thB.ID)
-		return len(va.Messages) == 4 && len(vb.Messages) == 4 &&
-			va.Messages[3].Text == "concurrent alpha" && vb.Messages[3].Text == "concurrent beta"
-	})
-	if app.sidecarStore().thread(thA.ID).ComposerDraft != "draft A" ||
-		app.sidecarStore().thread(thB.ID).ComposerDraft != "draft B" {
-		t.Fatal("concurrent updates corrupted thread composer drafts")
-	}
-	if tabA.ComposerInput != "draft A" || tabB.ComposerInput != "draft B" {
-		t.Fatal("concurrent updates corrupted tab composer drafts")
-	}
-	if tabA.chatScroll() != scrollA || tabB.chatScroll() != scrollB {
-		t.Fatal("concurrent updates replaced sidecar scroll state")
-	}
-	if got := app.sidecarStore().message(thA.ID, "a-u1").revision; got != revAU {
-		t.Fatalf("thread A unchanged message revision moved: %d -> %d", revAU, got)
-	}
-	if got := app.sidecarStore().message(thB.ID, "b-u1").revision; got != revBU {
-		t.Fatalf("thread B unchanged message revision moved: %d -> %d", revBU, got)
-	}
-	if app.sidecarStore().thread(thA.ID).RunningMessageID != app.threadByID(thA.ID).Messages[3].ID ||
-		app.sidecarStore().thread(thB.ID).RunningMessageID != app.threadByID(thB.ID).Messages[3].ID {
-		t.Fatal("concurrent updates crossed running message pointers")
-	}
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				turnA.emitEvent(agent.Event{Kind: agent.EventText, Text: "concurrent alpha"})
+			}()
+			go func() {
+				defer wg.Done()
+				turnB.emitEvent(agent.Event{Kind: agent.EventText, Text: "concurrent beta"})
+			}()
+			wg.Wait()
+			frameUntil(t, tester, "concurrent deltas rendered", func() bool {
+				va, vb := app.threadByID(thA.ID), app.threadByID(thB.ID)
+				return len(va.Messages) == 4 && len(vb.Messages) == 4 &&
+					va.Messages[3].Text == "concurrent alpha" && vb.Messages[3].Text == "concurrent beta"
+			})
+			if app.sidecarStore().thread(thA.ID).ComposerDraft != "draft A" ||
+				app.sidecarStore().thread(thB.ID).ComposerDraft != "draft B" {
+				t.Fatal("concurrent updates corrupted thread composer drafts")
+			}
+			if tabA.ComposerInput != "draft A" || tabB.ComposerInput != "draft B" {
+				t.Fatal("concurrent updates corrupted tab composer drafts")
+			}
+			if tabA.chatScroll() != scrollA || tabB.chatScroll() != scrollB {
+				t.Fatal("concurrent updates replaced sidecar scroll state")
+			}
+			if got := app.sidecarStore().message(thA.ID, "a-u1").revision; got != revAU {
+				t.Fatalf("thread A unchanged message revision moved: %d -> %d", revAU, got)
+			}
+			if got := app.sidecarStore().message(thB.ID, "b-u1").revision; got != revBU {
+				t.Fatalf("thread B unchanged message revision moved: %d -> %d", revBU, got)
+			}
+			if app.sidecarStore().thread(thA.ID).RunningMessageID != app.threadByID(thA.ID).Messages[3].ID ||
+				app.sidecarStore().thread(thB.ID).RunningMessageID != app.threadByID(thB.ID).Messages[3].ID {
+				t.Fatal("concurrent updates crossed running message pointers")
+			}
 
-	wg.Add(2)
-	go func() { defer wg.Done(); turnA.finish() }()
-	go func() { defer wg.Done(); turnB.finish() }()
-	wg.Wait()
-	frameUntil(t, tester, "both turns finished", func() bool {
-		return app.threadByID(thA.ID).Status == StatusReady && app.threadByID(thB.ID).Status == StatusReady
-	})
-	if app.sidecarStore().thread(thA.ID).RunningMessageID != "" ||
-		app.sidecarStore().thread(thB.ID).RunningMessageID != "" {
-		t.Fatal("finished concurrent turns left running message pointers")
-	}
-	if app.sidecarStore().thread(thA.ID).ComposerDraft != "draft A" ||
-		app.sidecarStore().thread(thB.ID).ComposerDraft != "draft B" {
-		t.Fatal("completion corrupted sidecar drafts")
+			wg.Add(2)
+			go func() { defer wg.Done(); turnA.finish() }()
+			go func() { defer wg.Done(); turnB.finish() }()
+			wg.Wait()
+			frameUntil(t, tester, "both turns finished", func() bool {
+				return app.threadByID(thA.ID).Status == StatusReady && app.threadByID(thB.ID).Status == StatusReady
+			})
+			if app.sidecarStore().thread(thA.ID).RunningMessageID != "" ||
+				app.sidecarStore().thread(thB.ID).RunningMessageID != "" {
+				t.Fatal("finished concurrent turns left running message pointers")
+			}
+			if app.sidecarStore().thread(thA.ID).ComposerDraft != "draft A" ||
+				app.sidecarStore().thread(thB.ID).ComposerDraft != "draft B" {
+				t.Fatal("completion corrupted sidecar drafts")
+			}
+		})
 	}
 }
 

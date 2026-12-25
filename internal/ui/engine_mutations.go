@@ -11,26 +11,6 @@ import (
 	"cove/internal/i18n"
 )
 
-func (a *App) muteEngineEcho(fn func()) {
-	if a == nil {
-		fn()
-		return
-	}
-	prev := a.suppressEngineEcho.Swap(true)
-	defer a.suppressEngineEcho.Store(prev)
-	fn()
-}
-
-// withEngineThreadEchoMuted runs a semantic thread mutation while the caller
-// applies its returned canonical values locally, avoiding a duplicate
-// invalidation render.
-func (a *App) withEngineThreadEchoMuted(fn func() (core.Thread, error)) (core.Thread, error) {
-	var value core.Thread
-	var err error
-	a.muteEngineEcho(func() { value, err = fn() })
-	return value, err
-}
-
 func savedAttachmentsFromView(atts []Attachment) []core.StagedAttachment {
 	if len(atts) == 0 {
 		return nil

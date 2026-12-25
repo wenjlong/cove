@@ -3880,6 +3880,7 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
+	th.Status = StatusReady
 	promoteTestThread(app, th)
 	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 

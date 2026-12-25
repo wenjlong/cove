@@ -70,6 +70,7 @@ func TestReviewPanelBatchesAcrossFiles(t *testing.T) {
 				newDiffFile("sample.go", "pkg/sample.go", "M", "old\nafter", "first\nsecond\nafter"),
 				newDiffFile("other.go", "pkg/other.go", "M", "remove this\ncontext", "context"),
 			}
+			persistTestThread(t, app, thread)
 			app.ShowDiff = true
 			app.ActiveFileIdx = 0
 			app.Sync()
@@ -105,7 +106,11 @@ func TestReviewPanelBatchesAcrossFiles(t *testing.T) {
 			click("Send to agent")
 			if len(thread.Messages) <= count || !strings.Contains(thread.Messages[count].Text, "pkg/sample.go:1–2 (new)") ||
 				!strings.Contains(thread.Messages[count].Text, "pkg/other.go:1 (old)") || app.activeTab().ComposerInput != "keep the draft" {
-				t.Fatal("batch did not reach the active conversation with both anchors and an intact composer draft")
+				var msgs []string
+				for _, m := range thread.Messages {
+					msgs = append(msgs, m.ID+":"+m.Text)
+				}
+				t.Fatalf("batch did not reach the active conversation with both anchors and an intact composer draft: count=%d len=%d status=%v composer=%q msg=%q", count, len(thread.Messages), thread.Status, app.activeTab().ComposerInput, msgs)
 			}
 			click("Mark resolved")
 			if !thread.ReviewNotes[0].Resolved || thread.ReviewNotes[1].Resolved {

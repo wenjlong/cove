@@ -289,11 +289,6 @@ func TestAsyncQuestionAbnormalExit(t *testing.T) {
 			if th.pendingAsyncQuestions() != 0 || len(snap.Questions) != 0 {
 				t.Fatal("question still pending after abnormal exit")
 			}
-			var restored Message
-			restored.restoreQuestions(m.savedQuestions())
-			if len(restored.LiveQuestions) != 1 || !restored.LiveQuestions[0].Skipped {
-				t.Fatal("cancelled question should remain read-only in history")
-			}
 		})
 	}
 }

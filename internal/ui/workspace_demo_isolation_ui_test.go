@@ -98,7 +98,6 @@ func TestWorkspaceUIDemoFixtureInteractionsStayInLocalAdapterLightAndDark(t *tes
 				t.Fatalf("demo pin mutation = %+v, ok=%v", updated, ok)
 			} else {
 				th.Pinned = updated.Pinned
-				app.markThreadViewSynced(th.ID)
 			}
 			canonical, err := app.workspaceReader().ThreadByID(th.ID)
 			if err != nil || canonical.CustomTitle != "Demo rename" || canonical.PermissionMode != agent.ModePlan || !canonical.Pinned {

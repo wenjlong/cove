@@ -245,7 +245,6 @@ func cloneCoreMessage(m core.Message) core.Message {
 	mc.Files = append([]core.MessageFile(nil), m.Files...)
 	mc.AttachmentFiles = append([]string(nil), m.AttachmentFiles...)
 	mc.Suggestions = append([]string(nil), m.Suggestions...)
-	mc.SavedQuestions = append([]byte(nil), m.SavedQuestions...)
 	mc.QuotedFiles = append([]string(nil), m.QuotedFiles...)
 	mc.StagedAttachments = append([]core.StagedAttachment(nil), m.StagedAttachments...)
 	mc.Approvals = append([]config.SavedApproval(nil), m.Approvals...)
@@ -1454,6 +1453,48 @@ func (w *demoWorkspaceAdapter) RecordLocalTurn(ctx context.Context, threadID str
 	if len(th.Messages) > 0 {
 		th.Snippet = core.CleanSnippet(th.Messages)
 	}
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) RecordLocalHookPrompt(ctx context.Context, threadID string, message core.Message, approval core.Approval) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if message.ID == "" {
+		message.ID = w.nextDemoMessageID(threadID)
+	}
+	if message.Role == "" {
+		message.Role = "assistant"
+	}
+	th.Messages = append(th.Messages, message)
+	w.bumpMessageRevisionLocked(threadID, message.ID)
+	if approval.ID == "" {
+		approval.ID = "ap-demo-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	approval.ThreadID = threadID
+	approval.Decision = ""
+	if approval.MessageID == "" {
+		approval.MessageID = message.ID
+	}
+	if w.pendingApprovals == nil {
+		w.pendingApprovals = make(map[string]core.Approval)
+	}
+	w.pendingApprovals[approval.ID] = approval
+	th.Status = "waiting"
+	th.Unread = true
+	th.Snippet = core.CleanSnippet(th.Messages)
+	th.UpdatedAt = time.Now().UTC()
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
 	return cloneCoreThreadView(th), nil

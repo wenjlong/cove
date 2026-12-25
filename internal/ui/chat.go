@@ -3950,27 +3950,9 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 		outcome = "approved"
 		targetState = ApprovalApproved
 	}
-	if t != nil && m != nil && m.ID != "" {
-		history := savedApprovalsFromCards(m.Approvals, ap, outcome)
-		alreadyCommitted := false
-		canonical, readErr := a.workspaceReader().ThreadMessageByID(t.ID, m.ID)
-		if readErr == nil {
-			if normalized, err := core.NormalizeApprovalHistory(history); err == nil && slices.Equal(canonical.Approvals, normalized) {
-				alreadyCommitted = true
-			} else if a.engineThread(t) != nil && len(canonical.Approvals) > 0 {
-				alreadyCommitted = true
-			}
-		}
-		if !alreadyCommitted && !a.setMessageApprovalsCanonical(t, m, history) {
-			return
-		}
-	}
 	ap.State = targetState
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
-	}
-	if a.engineThread(t) == nil || !a.workspaceMutator().HasActiveRun(t.ID) {
-		t.refreshRequestStatus()
 	}
 	a.markChat()
 	a.markSidebar()

@@ -27,7 +27,7 @@ func engineEventThreadID(payload any) string {
 }
 
 func (a *App) onEngineEvent(ev core.Event) {
-	if a == nil || a.suppressEngineEcho.Load() {
+	if a == nil {
 		return
 	}
 	switch ev.Kind {

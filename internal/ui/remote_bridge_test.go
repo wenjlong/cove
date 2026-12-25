@@ -749,15 +749,25 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	defer app.Close()
-	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning}
-	setTestThreads(app, thread)
-	msg := &Message{ID: "mock-message", ThinkingLive: true}
-	thread.Messages = []*Message{msg}
 	reply := &captureQuestionReply{pending: true}
-	app.applyDesktopEventForTest(thread, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
-		{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
-	}}, nil, false)
-	app.seedThreadViewForTest(thread)
+	app.ensureEngine()
+	if _, err := app.workspaceMutator().RegisterThread(context.Background(), core.Thread{
+		ID: "mock-thread", Provider: string(ProviderCodex), Status: "waiting",
+		Messages: []core.Message{{
+			ID: "mock-message", Role: "assistant", IsStreaming: true,
+			Questions: []core.Questionnaire{core.NewQuestionnaire("mock-question", []agent.QuestionItem{{
+				Prompt: "Which color?", Required: true,
+				Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}},
+			}}, reply)},
+		}},
+	}); err != nil {
+		t.Fatalf("RegisterThread: %v", err)
+	}
+	app.renderThreadFromEngine("mock-thread")
+	thread := app.threadByID("mock-thread")
+	if thread == nil || len(thread.Messages) != 1 || len(thread.Messages[0].LiveQuestions) != 1 {
+		t.Fatalf("canonical question view = %+v", thread)
+	}
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
 	if err != nil {
 		t.Fatal(err)

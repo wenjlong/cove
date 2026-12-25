@@ -92,7 +92,6 @@ func (a *App) switchAgent(t *Thread, h *handoffInput) bool {
 		return false
 	} else {
 		applyThreadModelView(t, updated)
-		a.markThreadViewSynced(t.ID)
 	}
 	if updated, ok := a.commitThreadMutation(t, func(ws workspaceMutator) (core.Thread, error) {
 		return ws.SetThreadPermission(context.Background(), t.ID, string(h.mode))
@@ -100,7 +99,6 @@ func (a *App) switchAgent(t *Thread, h *handoffInput) bool {
 		return false
 	} else {
 		applyThreadPermissionView(t, updated)
-		a.markThreadViewSynced(t.ID)
 	}
 	return true
 }
@@ -122,7 +120,6 @@ func (a *App) startHandoff(pane *ChatPane, src *Thread, h *handoffInput, text st
 		return nil
 	} else {
 		applyThreadHandoffView(target, updated)
-		a.markThreadViewSynced(target.ID)
 	}
 	title := ""
 	switch h.kind {
@@ -138,7 +135,6 @@ func (a *App) startHandoff(pane *ChatPane, src *Thread, h *handoffInput, text st
 			return nil
 		} else {
 			applyThreadGeneratedTitleView(target, updated)
-			a.markThreadViewSynced(target.ID)
 		}
 	}
 	if updated, ok := a.commitThreadMutation(target, func(ws workspaceMutator) (core.Thread, error) {
@@ -147,7 +143,6 @@ func (a *App) startHandoff(pane *ChatPane, src *Thread, h *handoffInput, text st
 		return nil
 	} else {
 		applyThreadPermissionView(target, updated)
-		a.markThreadViewSynced(target.ID)
 	}
 	a.dispatchQueuedMessage(a.activeTab(), target, QueuedMessage{Text: text, handoff: h})
 	a.Sync()

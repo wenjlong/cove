@@ -49,7 +49,6 @@ func cloneNotificationMessage(m Message) Message {
 	cp.Files = append([]MessageFile(nil), m.Files...)
 	cp.AttachmentFiles = append([]string(nil), m.AttachmentFiles...)
 	cp.Suggestions = append([]string(nil), m.Suggestions...)
-	cp.SavedQuestions = append([]byte(nil), m.SavedQuestions...)
 	cp.QuestionHistory = cloneQuestionHistory(m.QuestionHistory)
 	cp.Approvals = append([]config.SavedApproval(nil), m.Approvals...)
 	if m.Usage != nil {

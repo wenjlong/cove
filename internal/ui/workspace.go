@@ -72,6 +72,9 @@ type workspaceMutator interface {
 	// RecordLocalTurn commits a UI-local preview prompt/reply turn (used only
 	// by the Demo Fixture adapter) as a typed semantic operation.
 	RecordLocalTurn(ctx context.Context, threadID string, in localTurnInput) (core.Thread, error)
+	// RecordLocalHookPrompt commits a UI-local preview hook notification and
+	// pending approval message (used only by the Demo Fixture adapter).
+	RecordLocalHookPrompt(ctx context.Context, threadID string, message core.Message, approval core.Approval) (core.Thread, error)
 	EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error)
 	RetryMessage(ctx context.Context, threadID, messageID string, in core.RetryMessageInput) (core.Thread, error)
 	DeleteMessage(ctx context.Context, threadID, messageID string) (core.Thread, error)
@@ -623,6 +626,10 @@ func (w *engineWorkspaceAdapter) SendMessage(ctx context.Context, threadID strin
 
 func (w *engineWorkspaceAdapter) RecordLocalTurn(context.Context, string, localTurnInput) (core.Thread, error) {
 	return core.Thread{}, errors.New("local preview turns require the demo workspace adapter")
+}
+
+func (w *engineWorkspaceAdapter) RecordLocalHookPrompt(context.Context, string, core.Message, core.Approval) (core.Thread, error) {
+	return core.Thread{}, errors.New("local preview hooks require the demo workspace adapter")
 }
 
 func (w *engineWorkspaceAdapter) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {

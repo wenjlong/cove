@@ -84,7 +84,6 @@ func (a *App) applyGoalReport(t *Thread, msg *Message, ev agent.Event) {
 		return
 	} else {
 		applyThreadGoalView(t, updated)
-		a.markThreadViewSynced(t.ID)
 	}
 	// Render the committed canonical goal (including provider-specific time
 	// preservation and normalization) as the basis for UI transitions.

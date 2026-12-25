@@ -70,6 +70,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			next := runSyntheticGit(t, dir, "rev-parse", "HEAD")
 			msg := pusher.Messages[0]
 			msg.ThinkingLive = true
+			persistTestThread(t, a, pusher)
 			output := "  " + head[:7] + ".." + next[:7] + " HEAD -> fix/widgets"
 			emitPRTool(a, pusher, msg, "rejected", "git push", output, true)
 			if len(msg.CI) > 0 {
@@ -97,6 +98,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			}
 			pusher.Status = StatusReady
 			msg.ThinkingLive = false
+			persistTestThread(t, a, pusher)
 			a.Sync()
 			tester.Frame()
 			tester.Advance(300 * time.Millisecond)
@@ -194,6 +196,7 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 	a.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
 	a.commitAndPushThread(th, "fixture", true)
 	th.Messages = append(th.Messages, &Message{ID: "later", Text: "later reply"})
+	persistTestThread(t, a, th)
 	frameUntil(t, tester, "push recorded", func() bool { return len(msg.CI) == 1 && msg.CI[0].Result == "failed" })
 	if len(th.Messages[1].CI) != 0 {
 		t.Fatal("push assigned to later reply")

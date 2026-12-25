@@ -228,7 +228,7 @@ func TestDesktopQueueFailedMutationKeepsCanonicalQueueAndShowsFeedback(t *testin
 			if err != nil {
 				t.Fatalf("seed AddQueuedMessage: %v", err)
 			}
-			app.syncQueuedMessagesFromWorkspace(th)
+			app.renderThreadFromEngine(th.ID)
 			frameUntil(t, tester, "seeded queued prompt rendered", func() bool {
 				return tester.HasText("committed queued prompt")
 			})

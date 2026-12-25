@@ -560,9 +560,6 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 		}
 	}
 
-	if len(src.QuestionHistory) == 0 && len(src.SavedQuestions) > 0 && len(dst.LiveQuestions) == 0 && dst.Questions == nil {
-		dst.restoreQuestions(src.SavedQuestions)
-	}
 	renderEngineQuestions(dst, src)
 
 	dst.applyEphemeralSidecar()
@@ -627,19 +624,12 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 		}
 	}
 	if len(src.QuestionHistory) == 0 && len(src.Questions) == 0 {
-		// No canonical question state on this message.
-		if len(dst.LiveQuestions) > 0 {
-			legacy := make([]*QuestionCardState, 0, len(dst.LiveQuestions))
-			for _, card := range dst.LiveQuestions {
-				if card != nil && card.engineQuestionID == "" {
-					legacy = append(legacy, card)
-				}
-			}
-			dst.LiveQuestions = legacy
-		}
+		// No canonical question state on this message: drop any non-canonical
+		// card state instead of repairing it from the UI transcript.
 		if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
 			dst.Questions = nil
 		}
+		dst.LiveQuestions = nil
 		return
 	}
 
@@ -738,6 +728,23 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 		dst.Questions = nil
 	}
 	dst.LiveQuestions = live
+}
+
+// syncThreadStatusFromWorkspace projects the committed canonical status onto
+// the transient view after a UI-local side effect that cannot change status.
+func (a *App) syncThreadStatusFromWorkspace(th *Thread) {
+	if a == nil || th == nil || th.ID == "" {
+		return
+	}
+	header, err := a.workspaceReader().ThreadHeaderByID(th.ID)
+	if err != nil {
+		return
+	}
+	next := uiThreadStatusFromCore(header.Status)
+	th.Status = next
+	if cur := a.threadByID(th.ID); cur != nil && cur != th {
+		cur.Status = next
+	}
 }
 
 // renderThreadFromEngine refreshes one canonical thread's transient UI view

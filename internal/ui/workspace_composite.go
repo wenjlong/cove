@@ -376,6 +376,10 @@ func (w *compositeWorkspace) RecordLocalTurn(ctx context.Context, threadID strin
 	return w.routeThread(threadID).RecordLocalTurn(ctx, threadID, in)
 }
 
+func (w *compositeWorkspace) RecordLocalHookPrompt(ctx context.Context, threadID string, message core.Message, approval core.Approval) (core.Thread, error) {
+	return w.routeThread(threadID).RecordLocalHookPrompt(ctx, threadID, message, approval)
+}
+
 func (w *compositeWorkspace) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {
 	return w.routeThread(threadID).EditMessage(ctx, threadID, messageID, in)
 }

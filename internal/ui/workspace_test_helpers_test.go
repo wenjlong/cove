@@ -179,10 +179,8 @@ func (a *App) seedThreadViewForTest(th *Thread) {
 		}
 	} else {
 		a.ensureEngine()
-		a.muteEngineEcho(func() {
-			_ = ws.DeleteThread(ctx, th.ID, false, false)
-			_, _ = ws.adoptRealThread(ctx, rec)
-		})
+		_ = ws.DeleteThread(ctx, th.ID, false, false)
+		_, _ = ws.adoptRealThread(ctx, rec)
 	}
 	a.installThreadView(th)
 }
@@ -205,10 +203,8 @@ func persistTestThread(t *testing.T, app *App, th *Thread) {
 		app.ensureEngine()
 	}
 	var err error
-	app.muteEngineEcho(func() {
-		_ = ws.DeleteThread(ctx, th.ID, false, false)
-		_, err = ws.adoptRealThread(ctx, fixtureThreadRecord(app, th))
-	})
+	_ = ws.DeleteThread(ctx, th.ID, false, false)
+	_, err = ws.adoptRealThread(ctx, fixtureThreadRecord(app, th))
 	if err != nil {
 		t.Fatalf("persistTestThread(%s): %v", th.ID, err)
 	}
@@ -239,11 +235,9 @@ func refreshTestThreadRecord(app *App, th *Thread) {
 	app.ensureEngine()
 	ws := app.workspaceAdapter()
 	if !ws.ownsDemoThread(th.ID) {
-		app.muteEngineEcho(func() {
-			if eng := app.engineSnapshot(); eng != nil {
-				_ = eng.DeleteThread(context.Background(), th.ID, false, false)
-			}
-		})
+		if eng := app.engineSnapshot(); eng != nil {
+			_ = eng.DeleteThread(context.Background(), th.ID, false, false)
+		}
 		if _, err := ws.adoptRealThread(context.Background(), fixtureThreadRecord(app, th)); err != nil {
 			_, _ = ws.RegisterThread(context.Background(), fixtureThreadRecord(app, th))
 		}
@@ -258,13 +252,11 @@ func clearTestWorkspaceThreads(app *App) {
 	}
 	ws := app.workspaceAdapter()
 	ctx := context.Background()
-	app.muteEngineEcho(func() {
-		for _, id := range ws.ThreadIDs() {
-			if ws.HasThread(id) {
-				_ = ws.DeleteThread(ctx, id, false, false)
-			}
+	for _, id := range ws.ThreadIDs() {
+		if ws.HasThread(id) {
+			_ = ws.DeleteThread(ctx, id, false, false)
 		}
-	})
+	}
 	store := app.sidecarStore()
 	for id := range store.threads {
 		delete(store.threads, id)

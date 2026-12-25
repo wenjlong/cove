@@ -18,9 +18,7 @@ func (a *App) commitThreadMutation(th *Thread, fn func(workspaceMutator) (core.T
 	if a == nil || th == nil || th.ID == "" {
 		return core.Thread{}, false
 	}
-	updated, err := a.withEngineThreadEchoMuted(func() (core.Thread, error) {
-		return fn(a.workspaceMutator())
-	})
+	updated, err := fn(a.workspaceMutator())
 	if err != nil {
 		if a.workspaceReader().HasThread(th.ID) {
 			a.syncThreadView(th.ID, true)
@@ -139,7 +137,6 @@ func (a *App) setThreadPermissionUI(th *Thread, mode string) bool {
 		return false
 	}
 	applyThreadPermissionView(th, updated)
-	a.markThreadViewSynced(th.ID)
 	return true
 }
 
@@ -156,7 +153,6 @@ func (a *App) setThreadGeneratedTitleUI(th *Thread, title string) bool {
 		return false
 	}
 	applyThreadGeneratedTitleView(th, updated)
-	a.markThreadViewSynced(th.ID)
 	return true
 }
 
@@ -173,7 +169,6 @@ func (a *App) resetThreadAgentSession(th *Thread) bool {
 		return false
 	}
 	applyThreadSessionView(th, updated)
-	a.markThreadViewSynced(th.ID)
 	a.discardGoalControls(th, true)
 	th.resetAgentSessionEphemeral()
 	return true

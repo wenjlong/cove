@@ -129,7 +129,7 @@ func fixtureMessagesFromView(th *Thread) []core.Message {
 			continue
 		}
 		message := fixtureMessageFromView(m)
-		message.QuestionHistory = m.questionHistoryFromView()
+		message.QuestionHistory = questionHistoryFromViewForTest(m)
 		last := m == th.Messages[len(th.Messages)-1]
 		if last {
 			for _, card := range th.pendingQuestionCards(m) {
@@ -288,4 +288,31 @@ func fixtureToolFromView(item *ToolCallItem) core.ToolCall {
 		TextOffset: item.textOffset, Action: item.Action,
 		ParentID: item.ParentID,
 	}
+}
+
+func questionHistoryFromViewForTest(m *Message) []core.QuestionHistoryEntry {
+	if m == nil {
+		return nil
+	}
+	var out []core.QuestionHistoryEntry
+	for _, c := range m.questionCards() {
+		if c == nil || (!c.Submitted && !c.Skipped) {
+			continue
+		}
+		entry := core.QuestionHistoryEntry{
+			ID:        questionCardID(m, c),
+			Items:     agent.PublicQuestions(c.Questions),
+			Submitted: c.Submitted,
+			Skipped:   c.Skipped,
+			Async:     c.ReplyAsMessage,
+			Echo:      c.SourceText,
+			Offset:    c.offset,
+			ToolIndex: c.toolIndex,
+		}
+		if c.Submitted {
+			entry.Answers = agent.PublicAnswers(entry.Items, c.questionAnswers())
+		}
+		out = append(out, entry)
+	}
+	return out
 }

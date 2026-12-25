@@ -1,7 +1,6 @@
 package core
 
 import (
-	"slices"
 	"sync/atomic"
 )
 
@@ -195,13 +194,4 @@ func eventThreadID(payload any) string {
 		}
 	}
 	return ""
-}
-
-// cloneWorkspaceIndex returns a defensive copy of an index.
-func cloneWorkspaceIndex(in WorkspaceIndex) WorkspaceIndex {
-	return WorkspaceIndex{
-		RepoIDs:   slices.Clone(in.RepoIDs),
-		ThreadIDs: slices.Clone(in.ThreadIDs),
-		Revision:  in.Revision,
-	}
 }

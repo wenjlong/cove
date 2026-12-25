@@ -65,11 +65,15 @@ func newJournalRun(req agent.RunRequest, started time.Time) *config.SavedAgentRu
 }
 
 func (e *Engine) resumeJournals() {
-	if e == nil || e.journal == nil {
+	if e == nil {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	journal := e.journal
+	if journal == nil {
+		return
+	}
 	for _, th := range e.threads {
 		if th == nil || e.activeRuns[th.ID] != nil {
 			continue
@@ -84,11 +88,11 @@ func (e *Engine) resumeJournals() {
 			th.Messages = th.Messages[:i+1]
 			th.Messages[i] = Message{ID: m.ID, Role: "assistant", IsStreaming: true}
 			ctx, cancel := context.WithCancel(context.Background())
-			run := &activeRun{journal: pending, messageID: m.ID, startedAt: pending.StartedAt, cancel: cancel}
+			run := &activeRun{journal: pending, journalRunner: journal, messageID: m.ID, startedAt: pending.StartedAt, cancel: cancel}
 			th.Status = "running"
 			e.activeRuns[th.ID] = run
 			e.bgWG.Add(1)
-			e.attachReader(ctx, th.ID, run)
+			e.attachReader(ctx, th.ID, run, journal)
 			break
 		}
 	}
@@ -98,25 +102,31 @@ func (e *Engine) watchJournal(ctx context.Context, threadID string, run *activeR
 	e.mu.Lock()
 	if e.activeRuns[threadID] != run {
 		closed := e.closed
+		journal := run.journalRunner
 		e.mu.Unlock()
 		// Cancellation may win while the private start request is in flight.
-		if !closed {
-			_ = e.journal.Action(context.Background(), run.journal.ID, JournalAction{Cancel: true})
+		if !closed && journal != nil {
+			_ = journal.Action(context.Background(), run.journal.ID, JournalAction{Cancel: true})
 		}
 		run.cancel()
 		e.bgWG.Done()
 		return
 	}
-	e.attachReader(ctx, threadID, run)
+	journal := run.journalRunner
+	e.attachReader(ctx, threadID, run, journal)
 	e.mu.Unlock()
 }
 
-func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeRun) {
+func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeRun, journal RunJournal) {
 	done := make(chan struct{})
 	id := run.journal.ID
-	action := func(a JournalAction) bool { return e.journal.Action(ctx, id, a) == nil }
+	action := func(a JournalAction) bool {
+		return journal != nil && journal.Action(ctx, id, a) == nil
+	}
 	run.handle = agent.NewInteractiveRunHandle(func() {
-		_ = e.journal.Action(context.Background(), id, JournalAction{Cancel: true})
+		if journal != nil {
+			_ = journal.Action(context.Background(), id, JournalAction{Cancel: true})
+		}
 	}, done, func(key string, decision agent.ApprovalDecision) bool {
 		return action(JournalAction{ApprovalID: key, Decision: decision})
 	}).WithUserInputResolver(func(key, text string) bool {
@@ -126,7 +136,12 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 		defer e.bgWG.Done()
 		defer run.cancel()
 		defer close(done)
-		err := e.journal.ReadRun(ctx, threadID, run.journal, func(frame JournalEvent) {
+		if journal == nil {
+			e.applyAgentEvent(threadID, run.messageID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
+			e.finishTurn(threadID, run)
+			return
+		}
+		err := journal.ReadRun(ctx, threadID, run.journal, func(frame JournalEvent) {
 			if frame.Agent != nil {
 				ev := *frame.Agent
 				if frame.StructuredQuestion {

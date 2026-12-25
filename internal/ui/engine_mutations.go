@@ -325,24 +325,22 @@ func (a *App) seedEngineFromDesktopState(eng *core.Engine) {
 		return
 	}
 	a.seedEngineHostSettings(eng)
-	ws := a.workspaceAdapter().engine
-	// New entries are prepended to the canonical ordered indexes, so seed in
-	// reverse order to preserve the rendered desktop order.
-	for i := len(a.Repos) - 1; i >= 0; i-- {
-		r := a.Repos[i]
+	ws := a.workspaceAdapter()
+	// Seed in desktop display order. The read seam preserves this order for
+	// already-rendered repositories while keeping canonical insertion order.
+	for _, r := range a.Repos {
 		if !r.IsDemo {
-			_, _ = ws.UpsertRepo(context.Background(), engineRepoRecord(r))
+			_, _ = ws.adoptRealRepo(context.Background(), engineRepoRecord(r))
 		}
 	}
-	for i := len(a.Threads) - 1; i >= 0; i-- {
-		th := a.Threads[i]
+	for _, th := range a.Threads {
 		if th == nil || th.IsDemo {
 			continue
 		}
-		if _, err := ws.ThreadByID(th.ID); err == nil {
+		if ws.engineOwnsThread(th.ID) {
 			continue
 		}
-		_, _ = ws.RegisterThread(context.Background(), engineThreadRecord(a, th))
+		_, _ = ws.adoptRealThread(context.Background(), engineThreadRecord(a, th))
 	}
 }
 
@@ -355,7 +353,7 @@ func (a *App) persistEngineRepo(r Repo) core.Repo {
 	if a.ensureEngine() == nil {
 		return core.Repo{}
 	}
-	out, _ := a.workspaceMutator().UpsertRepo(context.Background(), engineRepoRecord(r))
+	out, _ := a.workspaceAdapter().adoptRealRepo(context.Background(), engineRepoRecord(r))
 	return out
 }
 
@@ -371,11 +369,11 @@ func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
 		return nil, errors.New(i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable"))
 	}
 	a.configureEnginePersistence(eng)
-	ws := a.workspaceAdapter().engine
-	if _, err := ws.ThreadByID(t.ID); err == nil {
+	ws := a.workspaceAdapter()
+	if ws.engineOwnsThread(t.ID) {
 		return eng, nil
 	}
-	if _, err := ws.RegisterThread(context.Background(), engineThreadRecord(a, t)); err != nil {
+	if _, err := ws.adoptRealThread(context.Background(), engineThreadRecord(a, t)); err != nil {
 		return nil, err
 	}
 	return eng, nil

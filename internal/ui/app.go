@@ -86,10 +86,12 @@ type App struct {
 	quitAppFunc             func()
 	closeOnce               sync.Once
 	engineMu                sync.Mutex
+	wsMu                    sync.Mutex
 	Engine                  *core.Engine
 	ws                      *compositeWorkspace
 	sidecars                *sidecarStore
 	reconciledIndexRevision uint64
+	renderedThreadRevisions map[string]uint64
 	openURLFunc             func(string)
 	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
 	attachmentDir           string
@@ -806,10 +808,10 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.restorePaneLayout(p.ChatLayout)
 		}
 	}
+	a.resetWorkspaceDemoFixtures()
 	if repairedIDs {
 		a.savePreferences()
 	}
-	a.resetWorkspaceDemoFixtures()
 	a.Sync()
 }
 

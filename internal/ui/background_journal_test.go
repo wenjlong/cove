@@ -162,7 +162,7 @@ func TestBackgroundClientTurnRunsThroughWorkspaceEngine(t *testing.T) {
 			return false
 		}
 	})
-	if req.ThreadID != th.ID || req.Prompt != "Run through journal" {
+	if req.ThreadID != th.ID || req.Prompt != "Run through journal" || req.Baseline == nil {
 		t.Fatalf("journal request = %+v", req)
 	}
 	if app.Runner != nil {

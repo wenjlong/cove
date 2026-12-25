@@ -272,6 +272,29 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 	}
 }
 
+// ClearQueue removes every queued follow-up message on threadID atomically.
+func (e *Engine) ClearQueue(ctx context.Context, threadID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return false, ErrThreadNotFound
+	}
+	if len(th.queue) == 0 {
+		e.mu.Unlock()
+		return true, nil
+	}
+	th.queue = nil
+	e.persistLocked()
+	e.mu.Unlock()
+	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
+	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
+	return true, nil
+}
+
 // MoveQueuedMessage reorders a queued follow-up to final position index.
 func (e *Engine) MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error) {
 	if err := ctx.Err(); err != nil {

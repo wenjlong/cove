@@ -479,9 +479,7 @@ func (e *Engine) UpsertRepo(in Repo) Repo {
 	}
 	cp := in
 	cp.saved = saved
-	// New repositories appear at the top of the ordered workspace index,
-	// matching the desktop sidebar's newest-first project ordering.
-	e.repos = append([]Repo{cp}, e.repos...)
+	e.repos = append(e.repos, cp)
 	e.persistLocked()
 	e.mu.Unlock()
 	e.publishEvent("repo.added", cp)

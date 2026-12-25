@@ -9,6 +9,16 @@ func (a *App) ensureEngine() *core.Engine {
 	return a.ensureEngineWithHooks(false)
 }
 
+func (a *App) engineSnapshot() *core.Engine {
+	if a == nil {
+		return nil
+	}
+	a.engineMu.Lock()
+	eng := a.Engine
+	a.engineMu.Unlock()
+	return eng
+}
+
 func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	if a == nil {
 		return nil
@@ -61,8 +71,8 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		return nil
 	}
 	a.Engine = eng
-	a.workspaceAdapter().setEngine(eng)
 	a.engineMu.Unlock()
+	a.workspaceAdapter().setEngine(eng)
 	a.configureEnginePersistence(eng)
 	a.muteEngineEcho(func() { a.seedEngineFromDesktopState(eng) })
 	return eng

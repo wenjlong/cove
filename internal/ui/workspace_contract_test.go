@@ -54,7 +54,7 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 				t.Fatalf("UpsertRepo B: %v", err)
 			}
 			repos := ws.Repos()
-			if len(repos) != 2 || repos[0].ID != "repo-b" || repos[1].ID != "repo-a" {
+			if len(repos) != 2 || repos[0].ID != "repo-a" || repos[1].ID != "repo-b" {
 				t.Fatalf("repo order = %+v", repos)
 			}
 			indexRev := ws.IndexRevision()
@@ -105,7 +105,9 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			}
 
 			// Typed semantic edits persist through the adapter and return canonical values.
-			updated, err := ws.SetThreadModel(ctx, "thread-a", "model-x", "Model X", "high", "priority")
+			updated, err := ws.SetThreadModel(ctx, "thread-a", threadModelSelection{
+				ModelID: "model-x", ModelLabel: "Model X", Effort: "high", ServiceTier: "priority",
+			})
 			if err != nil || updated.ModelID != "model-x" || updated.Model != "Model X" || updated.Effort != "high" || updated.ServiceTier != "priority" {
 				t.Fatalf("SetThreadModel = %+v, %v", updated, err)
 			}
@@ -154,6 +156,20 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			}
 			if len(ws.Repos()) != 2 {
 				t.Fatalf("repo count after remove = %d", len(ws.Repos()))
+			}
+
+			// Queue clear is a single canonical operation and keeps the thread intact.
+			if err := ws.ReplaceThreadQueue("thread-a", []core.Message{
+				{ID: "q-1", Role: "user", Text: "first"},
+				{ID: "q-2", Role: "user", Text: "second"},
+			}); err != nil {
+				t.Fatalf("ReplaceThreadQueue: %v", err)
+			}
+			if ok, err := ws.ClearQueue(ctx, "thread-a"); err != nil || !ok {
+				t.Fatalf("ClearQueue = (%v, %v)", ok, err)
+			}
+			if queued, err := ws.ThreadByID("thread-a"); err != nil || len(queued.QueuedMessages) != 0 {
+				t.Fatalf("queued messages after ClearQueue = %+v, %v", queued.QueuedMessages, err)
 			}
 		})
 	}
@@ -209,10 +225,10 @@ func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	if len(ids) != 2 || ids[0] != "real-thread" || ids[1] != "demo-thread" {
 		t.Fatalf("composite thread ids = %v", ids)
 	}
-	if !composite.OwnsRepo("demo-repo") || composite.OwnsRepo("real-repo") {
+	if !composite.ownsDemoRepo("demo-repo") || composite.ownsDemoRepo("real-repo") {
 		t.Fatal("repo ownership routing is wrong")
 	}
-	if !composite.OwnsThread("demo-thread") || composite.OwnsThread("real-thread") {
+	if !composite.ownsDemoThread("demo-thread") || composite.ownsDemoThread("real-thread") {
 		t.Fatal("thread ownership routing is wrong")
 	}
 
@@ -242,6 +258,25 @@ func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	}
 	if len(eng.Repos()) != 1 || eng.Repos()[0].ID != "real-repo" {
 		t.Fatalf("real engine repo changed after demo removal: %+v", eng.Repos())
+	}
+}
+
+func TestCompositeWorkspaceRoutesNewIDsToDemoWhenEngineUnavailable(t *testing.T) {
+	composite := newCompositeWorkspace(newDemoWorkspaceAdapter())
+	ctx := context.Background()
+	repo, err := composite.UpsertRepo(ctx, core.Repo{ID: "demo-new-repo", Name: "New Demo", Path: "/demo"})
+	if err != nil || repo.ID != "demo-new-repo" {
+		t.Fatalf("demo UpsertRepo = %+v, %v", repo, err)
+	}
+	th, err := composite.RegisterThread(ctx, core.Thread{ID: "demo-new-thread", RepoID: repo.ID, Title: "New Demo Thread", Status: "ready"})
+	if err != nil || th.ID != "demo-new-thread" {
+		t.Fatalf("demo RegisterThread = %+v, %v", th, err)
+	}
+	if !composite.ownsDemoRepo(repo.ID) || !composite.ownsDemoThread(th.ID) {
+		t.Fatal("new demo IDs did not route to the Demo Fixture adapter")
+	}
+	if _, err := composite.ThreadByID(th.ID); err != nil {
+		t.Fatalf("new demo thread not readable: %v", err)
 	}
 }
 

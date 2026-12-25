@@ -179,8 +179,9 @@ func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
 			t.pendingGoal = key
 			bumpSig(t.goalRev)
 		}
+		ws := a.workspaceMutator()
 		go func() {
-			ok := a.workspaceMutator().SteerThread(t.ID, text)
+			ok := ws.SteerThread(t.ID, text)
 			a.postOnUI(func() {
 				if a.threadByID(t.ID) != t {
 					return

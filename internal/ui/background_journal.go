@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/git"
 	"cove/internal/remote"
 )
 
@@ -30,7 +32,56 @@ func (j *backgroundRunJournal) Submit(ctx context.Context, id string, req agent.
 	if j == nil || j.client == nil {
 		return errors.New("background run client unavailable")
 	}
-	return j.client.Start(ctx, id, remote.DesktopRunRequest{RunRequest: req})
+	baseline := j.captureBaseline(ctx, req)
+	return j.client.Start(ctx, id, remote.DesktopRunRequest{RunRequest: req, Baseline: &baseline})
+}
+
+// captureBaseline snapshots git state before the detached run starts, matching
+// the legacy background path so inline turn diffs stay scoped to this turn.
+func (j *backgroundRunJournal) captureBaseline(ctx context.Context, req agent.RunRequest) core.JournalDiffBaseline {
+	baseline := core.JournalDiffBaseline{StartedAt: time.Now().UTC()}
+	if j == nil || j.app == nil || req.WorktreePath == "" {
+		return baseline
+	}
+	reader := j.app.workspaceReader()
+	baseBranch := ""
+	isMultiRepo := false
+	var multiSubRepos []string
+	hasGitDiffs := true
+	if th, err := reader.ThreadByID(req.ThreadID); err == nil {
+		baseBranch = th.BaseBranch
+		for _, repo := range reader.Repos() {
+			if repo.ID != th.RepoID {
+				continue
+			}
+			hasGitDiffs = !repo.NonGit || len(repo.SubRepos) > 0
+			isMultiRepo = repo.NonGit && len(repo.SubRepos) > 0
+			multiSubRepos = append([]string(nil), repo.SubRepos...)
+			break
+		}
+	}
+	if !hasGitDiffs {
+		return baseline
+	}
+	wtPath := expandHome(req.WorktreePath)
+	if acquireDiffWorker(ctx) != nil {
+		return baseline
+	}
+	defer releaseDiffWorker()
+	if isMultiRepo {
+		if changes, err := git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos); err == nil {
+			baseline.Snap = fileChangesSnapshot(changes)
+			baseline.Valid = true
+		}
+	} else {
+		baseline.Head = git.HeadSHA(ctx, wtPath)
+		baseline.ReflogCount = git.HeadReflogCount(ctx, wtPath)
+		if changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch); err == nil {
+			baseline.Snap = fileChangesSnapshot(changes)
+			baseline.Valid = true
+		}
+	}
+	return baseline
 }
 
 func (j *backgroundRunJournal) ReadRun(ctx context.Context, _ string, saved *config.SavedAgentRun, emit func(core.JournalEvent)) error {

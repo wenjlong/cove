@@ -89,20 +89,21 @@ type queuedMessage struct {
 }
 
 type activeRun struct {
-	journal     *config.SavedAgentRun
-	messageID   string
-	cancel      context.CancelFunc
-	handle      *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
-	outcome     agent.TurnOutcome
-	errText     string
-	reason      string
-	startedAt   time.Time
-	stream      agent.TurnStream
-	afterTurn   func()
-	input       SendMessageInput
-	userMsg     Message
-	attachments []StagedAttachment
-	forkSession bool
+	journal       *config.SavedAgentRun
+	journalRunner RunJournal
+	messageID     string
+	cancel        context.CancelFunc
+	handle        *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+	outcome       agent.TurnOutcome
+	errText       string
+	reason        string
+	startedAt     time.Time
+	stream        agent.TurnStream
+	afterTurn     func()
+	input         SendMessageInput
+	userMsg       Message
+	attachments   []StagedAttachment
+	forkSession   bool
 }
 
 func (r *activeRun) stop() {
@@ -620,7 +621,7 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 		RemoteHost:    info.RemoteHost,
 		RemoteSlug:    info.RemoteSlug,
 	}
-	e.repos = append([]Repo{repo}, e.repos...)
+	e.repos = append(e.repos, repo)
 	e.persistLocked()
 	e.mu.Unlock()
 
@@ -1246,6 +1247,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	if e.journal != nil {
 		req.HookURL = ""
 		run.journal = newJournalRun(req, run.startedAt)
+		run.journalRunner = e.journal
 	}
 	runner := e.runner
 	beforeTurn := e.beforeTurn
@@ -1281,14 +1283,26 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		if hook := e.onTurnStart; hook != nil {
 			hook(threadID, assistantID, cloneRunRequest(req))
 		}
-		if err := e.journal.Submit(runCtx, run.journal.ID, req); err != nil {
-			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+		journal := run.journalRunner
+		if journal == nil {
+			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
 			e.finishTurn(threadID, run)
 			cancel()
 			e.bgWG.Done()
-			return err
+			return nil
 		}
-		e.watchJournal(runCtx, threadID, run)
+		// Capture baselines and submit off the engine/UI caller thread; failures
+		// surface through the normal turn error lifecycle.
+		go func() {
+			if err := journal.Submit(runCtx, run.journal.ID, req); err != nil {
+				e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+				e.finishTurn(threadID, run)
+				cancel()
+				e.bgWG.Done()
+				return
+			}
+			e.watchJournal(runCtx, threadID, run)
+		}()
 		return nil
 	}
 	launch := func(req agent.RunRequest) error {
@@ -2529,14 +2543,14 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 			return
 		}
 		err := e.startTurnLocked(e.closeCtx, cur, next.message, next.input, next.attachments, false)
-		if err == nil && run.journal != nil {
-			e.journal.Acknowledge(run.journal.ID)
+		if err == nil && run.journal != nil && run.journalRunner != nil {
+			run.journalRunner.Acknowledge(run.journal.ID)
 		}
 		return
 	}
 
-	if run.journal != nil && saveErr == nil {
-		e.journal.Acknowledge(run.journal.ID)
+	if run.journal != nil && saveErr == nil && run.journalRunner != nil {
+		run.journalRunner.Acknowledge(run.journal.ID)
 	}
 	if run.afterTurn != nil {
 		run.afterTurn()

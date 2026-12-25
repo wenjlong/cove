@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"slices"
+
+	"cove/internal/core"
 )
 
 // RepoSidecar stores ephemeral desktop state attached to one repository ID.
@@ -119,6 +121,32 @@ func (s *sidecarStore) len() (repos, threads, messages int) {
 	return len(s.repos), len(s.threads), messages
 }
 
+// pruneThreadMessages removes message Sidecars that no longer exist in the
+// canonical transcript for threadID.
+func (s *sidecarStore) pruneThreadMessages(threadID string, msgs []core.Message) {
+	if s == nil || threadID == "" {
+		return
+	}
+	threadMsgs := s.messages[threadID]
+	if len(threadMsgs) == 0 {
+		return
+	}
+	alive := make(map[string]bool, len(msgs))
+	for _, msg := range msgs {
+		if msg.ID != "" {
+			alive[msg.ID] = true
+		}
+	}
+	for messageID := range threadMsgs {
+		if !alive[messageID] {
+			delete(threadMsgs, messageID)
+		}
+	}
+	if len(threadMsgs) == 0 {
+		delete(s.messages, threadID)
+	}
+}
+
 // reconcile prunes sidecars whose canonical IDs vanished from the workspace
 // reader and also prunes message sidecars missing from their canonical thread.
 // Callers invoke it on the UI thread whenever the workspace index invalidates.
@@ -195,16 +223,4 @@ func fallbackSelection(preferred string, ids []string) string {
 		return ids[0]
 	}
 	return ""
-}
-
-// workspaceIndexSnapshot is a convenience view used by selection pruning.
-func workspaceIndexSnapshot(reader workspaceReader) ([]string, []string) {
-	if reader == nil {
-		return nil, nil
-	}
-	repoIDs := make([]string, 0)
-	for _, repo := range reader.Repos() {
-		repoIDs = append(repoIDs, repo.ID)
-	}
-	return repoIDs, reader.ThreadIDs()
 }

@@ -130,7 +130,7 @@ func (a *App) recordCI(raw string, pr git.PullRequest) {
 
 // syncMissingEngineCISidecars mirrors only CI watches the Engine does not yet
 // know about, avoiding overwriting newer canonical results from another host.
-func (a *App) syncMissingEngineCISidecars(_ *core.Engine, th *Thread) {
+func (a *App) syncMissingEngineCISidecars(th *Thread) {
 	canonical, err := a.workspaceReader().ThreadByID(th.ID)
 	if err != nil {
 		return
@@ -180,7 +180,7 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		if !th.IsDemo {
 			eng, err := a.ensureEngineThread(th)
 			if err == nil && eng != nil {
-				a.syncMissingEngineCISidecars(eng, th)
+				a.syncMissingEngineCISidecars(th)
 				in := core.CIResult{URL: raw, Head: head, Result: string(result), HasPR: current != nil}
 				if current != nil {
 					in.Branch = current.HeadRefName

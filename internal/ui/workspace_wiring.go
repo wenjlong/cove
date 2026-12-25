@@ -7,18 +7,23 @@ import (
 )
 
 // workspaceAdapter lazily creates the UI workspace seam and keeps its Engine
-// adapter pointing at the App's canonical *core.Engine.
+// adapter pointing at the App's canonical *core.Engine. It is safe to call
+// from background goroutines because lazy initialization and Engine attachment
+// are synchronized.
 func (a *App) workspaceAdapter() *compositeWorkspace {
 	if a == nil {
 		return newCompositeWorkspace(nil)
 	}
+	a.wsMu.Lock()
 	if a.ws == nil {
 		a.ws = newCompositeWorkspace(demoWorkspaceFromViews(a.Repos, a.Threads))
-		if a.Engine != nil {
-			a.ws.setEngine(a.Engine)
-		}
 	}
-	return a.ws
+	ws := a.ws
+	a.wsMu.Unlock()
+	if eng := a.engineSnapshot(); eng != nil {
+		ws.setEngine(eng)
+	}
+	return ws
 }
 
 func (a *App) workspaceMutator() workspaceMutator {
@@ -150,13 +155,4 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	}
 	a.reconciledIndexRevision = rev
 	return result
-}
-
-// workspaceIndexRevisionForTest exposes the composite seam revision for
-// deterministic invalidation tests.
-func (a *App) workspaceIndexRevisionForTest() uint64 {
-	if a == nil || a.ws == nil {
-		return 0
-	}
-	return a.ws.IndexRevision()
 }

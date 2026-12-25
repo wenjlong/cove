@@ -204,21 +204,24 @@ func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
 }
 
 // renderReposFromWorkspace composes repository views from the workspace read
-// seam (Engine values plus Demo Fixture overlay). UI-only repo sidecar state is
-// preserved by ID.
+// seam (Engine values plus Demo Fixture overlay). Desktop presentation order
+// stays UI-owned: known repositories keep their rendered order, while newly
+// added repositories appear at the top newest-first.
 func (a *App) renderReposFromWorkspace() {
 	if a == nil {
 		return
 	}
 	repos := a.workspaceReader().Repos()
+	ws := a.workspaceAdapter()
 	prevByID := make(map[string]Repo, len(a.Repos))
 	for _, r := range a.Repos {
 		prevByID[r.ID] = r
 	}
-	next := make([]Repo, 0, len(repos))
-	ws := a.workspaceAdapter()
+	byID := make(map[string]core.Repo, len(repos))
 	for _, cr := range repos {
-		ui := prevByID[cr.ID]
+		byID[cr.ID] = cr
+	}
+	compose := func(ui Repo, cr core.Repo) Repo {
 		ui.ID = cr.ID
 		ui.Name = cr.Name
 		ui.Path = cr.Path
@@ -238,8 +241,37 @@ func (a *App) renderReposFromWorkspace() {
 		if !ui.IsDemo {
 			a.sidecarStore().repo(cr.ID)
 		}
-		next = append(next, ui)
+		return ui
 	}
+	next := make([]Repo, 0, len(repos))
+	seen := make(map[string]bool, len(repos))
+	for _, prev := range a.Repos {
+		if cr, ok := byID[prev.ID]; ok && !seen[prev.ID] {
+			next = append(next, compose(prev, cr))
+			seen[prev.ID] = true
+		}
+	}
+	var addedReal, addedDemo []Repo
+	for _, cr := range repos {
+		if seen[cr.ID] {
+			continue
+		}
+		view := compose(prevByID[cr.ID], cr)
+		seen[cr.ID] = true
+		if view.IsDemo {
+			addedDemo = append(addedDemo, view)
+		} else {
+			addedReal = append(addedReal, view)
+		}
+	}
+	if len(addedReal) > 0 {
+		reversed := make([]Repo, 0, len(addedReal)+len(next))
+		for i := len(addedReal) - 1; i >= 0; i-- {
+			reversed = append(reversed, addedReal[i])
+		}
+		next = append(reversed, next...)
+	}
+	next = append(next, addedDemo...)
 	a.Repos = next
 }
 
@@ -589,11 +621,17 @@ func (a *App) renderThreadFromEngine(threadID string) bool {
 	if a.workspaceAdapter().ownsDemoThread(threadID) {
 		return false
 	}
-	src, err := a.workspaceReader().ThreadByID(threadID)
+	reader := a.workspaceReader()
+	src, err := reader.ThreadByID(threadID)
 	if err != nil {
 		return false
 	}
 	a.sidecarStore().thread(threadID)
+	a.sidecarStore().pruneThreadMessages(threadID, src.Messages)
+	if a.renderedThreadRevisions == nil {
+		a.renderedThreadRevisions = make(map[string]uint64)
+	}
+	a.renderedThreadRevisions[threadID] = reader.ThreadRevision(threadID)
 	for i, th := range a.Threads {
 		if th != nil && th.ID == threadID {
 			if th.IsDemo {
@@ -630,25 +668,32 @@ func (a *App) renderThreadsFromEngine() {
 	}
 	ids := reader.ThreadIDs()
 	next := make([]*Thread, 0, len(ids))
+	revisions := make(map[string]uint64, len(ids))
 	for _, id := range ids {
-		if ws.ownsDemoThread(id) {
-			if prev := prevByID[id]; prev != nil {
-				prev.IsDemo = true
+		rev := reader.ThreadRevision(id)
+		if prev := prevByID[id]; prev != nil {
+			if cached, ok := a.renderedThreadRevisions[id]; ok && cached == rev {
+				a.sidecarStore().thread(id)
+				revisions[id] = rev
 				next = append(next, prev)
-			} else if st, err := reader.ThreadByID(id); err == nil {
-				demoThread := applyEngineThreadView(prevByID[id], st)
-				demoThread.IsDemo = true
-				next = append(next, demoThread)
+				continue
 			}
-			continue
 		}
 		st, err := reader.ThreadByID(id)
 		if err != nil {
 			continue
 		}
 		a.sidecarStore().thread(id)
-		next = append(next, applyEngineThreadView(prevByID[id], st))
+		a.sidecarStore().pruneThreadMessages(id, st.Messages)
+		revisions[id] = rev
+		demoThread := ws.ownsDemoThread(id)
+		th := applyEngineThreadView(prevByID[id], st)
+		if demoThread {
+			th.IsDemo = true
+		}
+		next = append(next, th)
 	}
+	a.renderedThreadRevisions = revisions
 	// Preserve demo fixtures loaded before the composite adapter knew them.
 	for _, demo := range demos {
 		if !ws.ownsDemoThread(demo.ID) {

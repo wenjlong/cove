@@ -25,13 +25,17 @@ func (a *App) engineTurnEligible(t *Thread) bool {
 
 // engineThread returns the App's Engine when it already owns thread t.
 func (a *App) engineThread(t *Thread) *core.Engine {
-	if a == nil || t == nil || t.IsDemo || a.Engine == nil {
+	if a == nil || t == nil || t.IsDemo {
+		return nil
+	}
+	eng := a.engineSnapshot()
+	if eng == nil {
 		return nil
 	}
 	if _, err := a.workspaceReader().ThreadByID(t.ID); err != nil {
 		return nil
 	}
-	return a.Engine
+	return eng
 }
 
 func coreHandoffFromUI(t *Thread, h *handoffInput) *core.Handoff {
@@ -239,7 +243,7 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 		a.markChat()
 		return true
 	}
-	_, _ = ws.UpdateQueue(context.Background(), t.ID, userMsg.ID, string(engineQueueSteer))
+	_, _ = ws.UpdateQueue(context.Background(), t.ID, userMsg.ID, engineQueueSteer)
 	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
 	a.markChat()
@@ -268,7 +272,7 @@ func (a *App) engineContinueQueuedTasks(th *Thread) {
 	if eng == nil || !ws.HasActiveRun(th.ID) {
 		return
 	}
-	if ok, err := ws.UpdateQueue(context.Background(), th.ID, first.ID, string(engineQueueSteer)); err != nil || !ok {
+	if ok, err := ws.UpdateQueue(context.Background(), th.ID, first.ID, engineQueueSteer); err != nil || !ok {
 		return
 	}
 	a.renderThreadFromEngine(th.ID)
@@ -293,7 +297,7 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
 		return false
 	}
-	ok, err := ws.UpdateQueue(context.Background(), t.ID, userMsg.ID, string(engineQueueSend))
+	ok, err := ws.UpdateQueue(context.Background(), t.ID, userMsg.ID, engineQueueSend)
 	if err != nil {
 		// The turn may have finished between queueing and steering; if the
 		// message was already promoted by normal draining it is still handled.
@@ -333,7 +337,7 @@ func (a *App) engineQueueAction(t *Thread, messageID string, action engineQueueO
 		return false
 	}
 	ws := a.workspaceMutator()
-	ok, err := ws.UpdateQueue(context.Background(), t.ID, messageID, string(action))
+	ok, err := ws.UpdateQueue(context.Background(), t.ID, messageID, action)
 	if err != nil || !ok {
 		return false
 	}
@@ -427,15 +431,6 @@ func (a *App) engineCancelThread(t *Thread) bool {
 	a.markChat()
 	a.markSidebar()
 	return true
-}
-
-func (a *App) engineStopTask(t *Thread, taskID string) bool {
-	if a.engineThread(t) == nil {
-		return false
-	}
-	ok := a.workspaceMutator().StopTask(t.ID, taskID)
-	a.renderThreadFromEngine(t.ID)
-	return ok
 }
 
 // cancelThreadTurn stops any live turn owned by t through its owner: the

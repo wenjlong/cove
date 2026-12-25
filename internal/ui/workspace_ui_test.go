@@ -95,6 +95,47 @@ func TestWorkspaceUIDeletionPrunesSidecarsAndFallsBackSelection(t *testing.T) {
 	}
 }
 
+func TestWorkspaceUIMessageEditPrunesOrphanedMessageSidecar(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	app.ensureEngine()
+	ws := app.workspaceMutator()
+	ctx := context.Background()
+	repo, err := ws.UpsertRepo(ctx, core.Repo{ID: "repo-real", Name: "Real", Path: t.TempDir(), BaseBranch: "main"})
+	if err != nil {
+		t.Fatalf("UpsertRepo: %v", err)
+	}
+	th, err := ws.RegisterThread(ctx, core.Thread{
+		ID: "th-message-edit", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Message edit", Branch: "feat/edit", Workspace: "quick", Status: "ready",
+		Messages: []core.Message{
+			{ID: "msg-keep", Role: "user", Text: "keep"},
+			{ID: "msg-remove", Role: "assistant", Text: "remove"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterThread: %v", err)
+	}
+	app.renderReposFromWorkspace()
+	app.renderThreadsFromEngine()
+	app.sidecarStore().message(th.ID, "msg-keep").ComposerDraft = "keep draft"
+	app.sidecarStore().message(th.ID, "msg-remove").ComposerDraft = "orphan draft"
+	tester.Frame()
+
+	if err := ws.ReplaceThreadTranscript(th.ID, []core.Message{{ID: "msg-keep", Role: "user", Text: "keep"}}); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	frameUntil(t, tester, "orphaned message sidecar pruned", func() bool {
+		_, gone := app.sidecarStore().messages[th.ID]["msg-remove"]
+		return !gone && app.sidecarStore().messages[th.ID]["msg-keep"] != nil
+	})
+	if got := app.sidecarStore().message(th.ID, "msg-keep").ComposerDraft; got != "keep draft" {
+		t.Fatalf("surviving message sidecar draft = %q", got)
+	}
+}
+
 func TestWorkspaceUIDemoFixturesClearCleanlyOnLiveTransition(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
@@ -111,7 +152,7 @@ func TestWorkspaceUIDemoFixturesClearCleanlyOnLiveTransition(t *testing.T) {
 	if got := app.workspaceReader().ThreadIDs(); len(got) != 0 {
 		t.Fatalf("demo threads remained after live transition: %+v", got)
 	}
-	if app.workspaceAdapter().OwnsThread("th-1") || app.workspaceAdapter().OwnsRepo("repo-1") {
+	if app.workspaceAdapter().ownsDemoThread("th-1") || app.workspaceAdapter().ownsDemoRepo("repo-1") {
 		t.Fatal("demo ownership remained after live transition")
 	}
 	repos, threads, _ := app.sidecarStore().len()

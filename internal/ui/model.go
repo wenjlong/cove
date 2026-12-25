@@ -80,7 +80,6 @@ const (
 // Repo represents a registered local Git repository, multi-repo parent folder,
 // or plain non-Git directory.
 type Repo struct {
-	scanSeq        uint64
 	ID             string
 	Name           string
 	Path           string

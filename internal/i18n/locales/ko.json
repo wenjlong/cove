@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "{name} 프로젝트 옵션",
   "sidebar.pinRepo": "프로젝트 고정",
   "sidebar.unpinRepo": "프로젝트 고정 해제",
+  "sidebar.moveRepoUp": "프로젝트 위로 이동",
+  "sidebar.moveRepoDown": "프로젝트 아래로 이동",
   "sidebar.repoAvatarChange": "프로젝트 아이콘 변경",
   "sidebar.repoAvatarReset": "프로젝트 아이콘 초기화",
   "sidebar.repoAvatarInvalid": "프로젝트 아이콘 이미지를 열 수 없습니다.",

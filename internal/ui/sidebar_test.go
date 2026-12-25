@@ -27,10 +27,10 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			app.DisableLiveTerminal()
 			app.LocaleOverride = tc.locale
 			app.ThemeMode = tc.theme
-			app.Repos = []Repo{
-				{ID: "repo-1", Name: "Example Project", Path: "/tmp/example-project"},
-				{ID: "repo-2", Name: "Example Library", Path: "/tmp/example-library"},
-			}
+			setTestRepos(t, app,
+				Repo{ID: "repo-1", Name: "Example Project", Path: "/tmp/example-project"},
+				Repo{ID: "repo-2", Name: "Example Library", Path: "/tmp/example-library"},
+			)
 			app.Threads = []*Thread{
 				{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, IsDemo: true},
 				{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", IsDemo: true},
@@ -178,7 +178,7 @@ func TestSidebarPinProject(t *testing.T) {
 				t.Fatal("pinning a project should expand a collapsed Pinned section")
 			}
 			checkOrder(secPinned, "Pinned quick chat", "Mock C", "Nested session", secProjects, "Mock A", "Unpinned repo session", "Mock B", secChats)
-			if app.Threads[0].Pinned || app.Repos[0].ID != "a" {
+			if app.Threads[0].Pinned || app.repos()[0].ID != "a" {
 				t.Fatal("pinning a project changed session pins or the underlying project order")
 			}
 
@@ -314,28 +314,27 @@ func TestSidebarRestoresCollapseStateAcrossRestarts(t *testing.T) {
 				t.Fatalf("lost sidebar state: hidden=%v pinned=%v projects=%v chats=%v",
 					app.SidebarHidden, app.PinnedSectionCollapsed, app.ProjectsSectionCollapsed, app.ChatsSectionCollapsed)
 			}
+			// Repository/worktree folds are ephemeral sidecars and intentionally
+			// reset across restarts; only top-level sidebar presentation persists.
+			if app.repoCollapsed("repo-1") {
+				t.Fatal("ephemeral repository collapse state must not survive restart")
+			}
+			if sc := app.sidecarStore().repo("repo-1"); sc != nil && len(sc.CollapsedWorktrees) > 0 {
+				t.Fatal("ephemeral worktree collapse state must not survive restart")
+			}
 			click(toggle)
 			click(app.t("sidebar.toggleProjectsSection"))
-			if _, visible := tester.Find(fold); visible {
-				t.Fatal("repository reopened after restart")
-			}
-			click("mock-project")
-			if tester.HasText("Nested session") || tester.HasText("Main session") {
-				t.Fatal("worktree reopened after restart")
-			}
-			click(fold)
-			restart()
-			if !tester.HasText("Nested session") || tester.HasText("Main session") || !app.PinnedSectionCollapsed || !app.ChatsSectionCollapsed {
-				t.Fatal("reopening the worktree should preserve the other collapsed sections")
-			}
-
-			// A folded repository can be expanded in bulk before any worktree is rendered.
-			click(app.tf("sidebar.toggleMainRepo", map[string]any{"name": "mock-project"}))
-			click("mock-project")
-			restart()
-			click(app.tf("sidebar.expandRepoSessions", map[string]any{"name": "mock-project"}))
 			if !tester.HasText("Nested session") || !tester.HasText("Main session") {
-				t.Fatal("expanding the restored repository should reveal both sessions")
+				t.Fatal("repository and worktrees should start expanded after restart")
+			}
+			// In-session collapse still works and does not touch top-level sections.
+			click("mock-project")
+			if tester.HasText("Nested session") || tester.HasText("Main session") || !app.repoCollapsed("repo-1") {
+				t.Fatal("collapsing repository should hide sessions in-session")
+			}
+			click("mock-project")
+			if !tester.HasText("Nested session") || !tester.HasText("Main session") {
+				t.Fatal("expanding repository should reveal sessions again")
 			}
 			app.Close()
 		})
@@ -350,7 +349,7 @@ func TestSidebarVirtualizesLongWorktree(t *testing.T) {
 			app.LocaleOverride = "en"
 			app.ThemeMode = mode
 			app.CompactDensity = mode == 2
-			app.Repos = []Repo{{ID: "mock", Name: "Mock project"}, {ID: "other", Name: "Other project"}}
+			setTestRepos(t, app, Repo{ID: "mock", Name: "Mock project"}, Repo{ID: "other", Name: "Other project"})
 			app.Threads = nil
 			for i := range 250 {
 				id := fmt.Sprintf("mock-%03d", i)
@@ -411,7 +410,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			app.DisableLiveTerminal()
 			app.LocaleOverride = tc.locale
 			app.ThemeMode = tc.themeMode
-			app.Repos = []Repo{{ID: "repo-1", Name: "example-owner/example-project", Path: "/tmp/example-project"}}
+			setTestRepos(t, app, Repo{ID: "repo-1", Name: "example-owner/example-project", Path: "/tmp/example-project"})
 			active := &Thread{
 				ID: "th-1", RepoID: "repo-1", Title: "Check build", Branch: "feat/example",
 				WorktreePath: "/tmp/example-project/feature", Provider: ProviderClaude, ModelID: "claude-sonnet", Status: StatusReady, IsDemo: true,
@@ -524,12 +523,12 @@ func TestSidebarSessionRowFullHitArea(t *testing.T) {
 			app.DisableLiveTerminal()
 			app.LocaleOverride = "en"
 			app.ThemeMode = tc.themeMode
-			app.Repos = []Repo{{
+			setTestRepos(t, app, Repo{
 				ID:         "repo-1",
 				Name:       "example/workspace",
 				Path:       "/tmp/example-workspace",
 				BaseBranch: "main",
-			}}
+			})
 			app.Threads = []*Thread{
 				{
 					ID:           "th-1",
@@ -640,12 +639,12 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	app.LocaleOverride = "en"
-	app.Repos = []Repo{{
+	setTestRepos(t, app, Repo{
 		ID:         "repo-1",
 		Name:       "example/workspace",
 		Path:       "/tmp/example-workspace",
 		BaseBranch: "main",
-	}}
+	})
 	app.Threads = []*Thread{
 		{
 			ID:           "th-1",
@@ -714,7 +713,7 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 		t.Fatalf("click fold chevron: %v", err)
 	}
 	wtKey := normalizeWorktreeKey("repo-1", "/tmp/example-workspace/.worktrees/beta", "feat/beta")
-	if !app.WorktreeCardCollapsed[wtKey] {
+	if !app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected beta worktree collapsed after clicking chevron")
 	}
 	if got := app.activeTab().ThreadID; got != "th-1" {
@@ -735,11 +734,11 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 	topEdgePt := ui.Point{X: repoRect.X + 24, Y: repoRect.Y + 1}
 
 	tester.ClickAt(topEdgePt)
-	if !app.RepoCollapsed["repo-1"] {
+	if !app.repoCollapsed("repo-1") {
 		t.Fatalf("clicking repo header top edge at (%.1f, %.1f) did not collapse repo-1", topEdgePt.X, topEdgePt.Y)
 	}
 	tester.ClickAt(countPt)
-	if app.RepoCollapsed["repo-1"] {
+	if app.repoCollapsed("repo-1") {
 		t.Fatalf("clicking repo worktree count at (%.1f, %.1f) did not expand repo-1 (repoRect=%+v, addWtRect=%+v)", countPt.X, countPt.Y, repoRect, addWtRect)
 	}
 
@@ -754,7 +753,7 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 	if err := tester.Click(addWtLabel); err != nil {
 		t.Fatalf("click add worktree button: %v", err)
 	}
-	if app.RepoCollapsed["repo-1"] {
+	if app.repoCollapsed("repo-1") {
 		t.Fatalf("clicking '+' button must not collapse repo-1")
 	}
 	if !app.NewWorktree.Open {
@@ -767,13 +766,13 @@ func TestProjectDisplayName(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.LocaleOverride = "en"
 	dir := t.TempDir()
-	app.Repos = []Repo{{ID: "example", Path: dir, Name: "Imported", NonGit: true}}
+	setTestRepos(t, app, Repo{ID: "example", Path: dir, Name: "Imported", NonGit: true})
 	app.Threads = nil
 	if r, err := app.AddLocalRepo(dir); err != nil || r.Name != "Imported" {
 		t.Errorf("refresh: %+v %v", r, err)
 	}
 	tester := ui.NewTester(app.View, 1200, 840)
-	if err := tester.RightClick(app.Repos[0].Name); err != nil {
+	if err := tester.RightClick(app.repos()[0].Name); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("Rename"); err != nil {

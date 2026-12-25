@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "{name} 的项目选项",
   "sidebar.pinRepo": "置顶项目",
   "sidebar.unpinRepo": "取消置顶项目",
+  "sidebar.moveRepoUp": "上移项目",
+  "sidebar.moveRepoDown": "下移项目",
   "sidebar.repoAvatarChange": "更换项目头像",
   "sidebar.repoAvatarReset": "重置项目头像",
   "sidebar.repoAvatarInvalid": "无法打开项目头像图片。",

@@ -107,7 +107,7 @@ func TestSharedPRVisibleOnceWhenCollapsed(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("got %d copies of shared PR", count)
 	}
-	a.WorktreeCardCollapsed[threadWorktreeKey(second)] = true
+	a.setWorktreeCollapsed(threadWorktreeKey(second), true)
 	a.Sync()
 	tester.Frame()
 	if !tester.HasText("#42") || tester.Click(a.t("pr.failed")) != nil || a.prs.panel == nil || a.prs.panel.threadID != second.ID {
@@ -117,8 +117,7 @@ func TestSharedPRVisibleOnceWhenCollapsed(t *testing.T) {
 
 func TestRepoRefreshFindsExternallyCreatedPR(t *testing.T) {
 	a, tester, dir := setupSharedPR(t)
-	a.Repos[0].Path = dir
-	a.Repos[0].IsDemo = false
+	promoteTestRepoPath(t, a, "repo", dir)
 	runSyntheticGit(t, dir, "remote", "add", "origin", "https://github.com/example-owner/mock-project.git")
 	var lookups atomic.Int32
 	a.prs.find = func(context.Context, string, string) (string, error) {
@@ -130,6 +129,6 @@ func TestRepoRefreshFindsExternallyCreatedPR(t *testing.T) {
 	a.pollPRs()
 	key := threadWorktreeKey(a.Threads[0])
 	frameUntil(t, tester, "initial negative lookup", func() bool { return lookups.Load() == 1 && a.prs.worktrees[key].cancel == nil })
-	a.refreshRepoWorktrees(a.Repos[0])
+	a.refreshRepoWorktrees(a.repos()[0])
 	frameUntil(t, tester, "new PR after repository refresh", func() bool { return tester.HasText(a.t("pr.failed")) })
 }

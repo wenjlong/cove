@@ -92,9 +92,9 @@ func TestInbox(t *testing.T) {
 			if a.activePage != "" {
 				t.Fatal("workspace shortcut did not open chat")
 			}
-			wait := &Thread{ID: "wait", Title: "检查示例项目的构建脚本", Provider: ProviderClaude, RepoID: a.Repos[0].ID, Status: StatusWaiting, Unread: true,
+			wait := &Thread{ID: "wait", Title: "检查示例项目的构建脚本", Provider: ProviderClaude, RepoID: a.repos()[0].ID, Status: StatusWaiting, Unread: true,
 				Messages: []*Message{{ID: "request", Approvals: []*ApprovalCard{{ID: "approval", State: ApprovalPending}}}}}
-			reply := &Thread{ID: "reply", Title: "确认导出字段", Provider: ProviderCodex, RepoID: a.Repos[1].ID, Status: StatusWaiting}
+			reply := &Thread{ID: "reply", Title: "确认导出字段", Provider: ProviderCodex, RepoID: a.repos()[1].ID, Status: StatusWaiting}
 			unread := &Thread{ID: "update", Title: "整理接口文档", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
 			a.Threads = append(a.Threads, wait, reply, unread)
 			click(a.t("inbox.title"))
@@ -255,7 +255,7 @@ func TestInboxSorting(t *testing.T) {
 			ID:           "t-auth",
 			Title:        "Approval thread",
 			Provider:     ProviderClaude,
-			RepoID:       a.Repos[0].ID,
+			RepoID:       a.repos()[0].ID,
 			Status:       StatusWaiting,
 			lastActivity: base.Add(40 * time.Second),
 			Messages:     []*Message{{ID: "m-auth", Approvals: []*ApprovalCard{{ID: "ap-1", State: ApprovalPending}}}},
@@ -264,7 +264,7 @@ func TestInboxSorting(t *testing.T) {
 			ID:           "t-input",
 			Title:        "Input thread",
 			Provider:     ProviderCodex,
-			RepoID:       a.Repos[0].ID,
+			RepoID:       a.repos()[0].ID,
 			Status:       StatusWaiting,
 			lastActivity: base.Add(35 * time.Second),
 		}

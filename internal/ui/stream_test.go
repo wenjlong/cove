@@ -1138,7 +1138,7 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 	a := NewApp()
 	a.DisableLiveTerminal()
 	a.PrefsPath = path
-	a.Repos = []Repo{{ID: "example-repo", Name: "example", Path: dir}}
+	setTestRepos(t, a, Repo{ID: "example-repo", Name: "example", Path: dir})
 	a.Threads = []*Thread{{
 		ID: "example-thread", RepoID: "example-repo", WorktreePath: dir, Provider: ProviderCodex,
 		Messages: []*Message{{
@@ -1155,6 +1155,7 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 			},
 		}},
 	}}
+	persistTestThread(t, a, a.Threads[0])
 	a.savePreferences()
 	prefs, err := config.Load(path)
 	if err != nil {
@@ -1338,9 +1339,8 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 
 	a, tester := newHeadlessApp(false, "zh-Hans")
 	a.PrefsPath = path
-	for i := range a.Repos {
-		a.Repos[i].IsDemo = false
-		a.Repos[i].Path = dir
+	for _, r := range a.repos() {
+		promoteTestRepoPath(t, a, r.ID, dir)
 	}
 	th := a.activeThread()
 	th.IsDemo = false
@@ -1502,6 +1502,7 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 	}
 
 	// Verify persistence round-trip retains structured Action/Target/Summary/command.
+	persistTestThread(t, a, th)
 	a.savePreferences()
 	prefs, err := config.Load(path)
 	if err != nil {

@@ -111,6 +111,20 @@ func (w *compositeWorkspace) Repos() []core.Repo {
 	return out
 }
 
+func (w *compositeWorkspace) RepoByID(repoID string) (core.Repo, error) {
+	if w.ownsDemoRepo(repoID) {
+		return w.demo.RepoByID(repoID)
+	}
+	return w.engine.RepoByID(repoID)
+}
+
+func (w *compositeWorkspace) RepoRevision(repoID string) uint64 {
+	if w.ownsDemoRepo(repoID) {
+		return w.demo.RepoRevision(repoID)
+	}
+	return w.engine.RepoRevision(repoID)
+}
+
 func (w *compositeWorkspace) ThreadIDs() []string {
 	engineIDs := w.engine.ThreadIDs()
 	demoIDs := w.demo.ThreadIDs()
@@ -153,6 +167,14 @@ func (w *compositeWorkspace) UpsertRepo(ctx context.Context, in core.Repo) (core
 		return w.demo.UpsertRepo(ctx, in)
 	}
 	return w.engine.UpsertRepo(ctx, in)
+}
+
+func (w *compositeWorkspace) RenameRepo(ctx context.Context, repoID, name string) (core.Repo, error) {
+	return w.routeRepo(repoID).RenameRepo(ctx, repoID, name)
+}
+
+func (w *compositeWorkspace) ReorderRepo(ctx context.Context, repoID string, index int) error {
+	return w.routeRepo(repoID).ReorderRepo(ctx, repoID, index)
 }
 
 func (w *compositeWorkspace) RemoveRepo(ctx context.Context, repoID string) error {

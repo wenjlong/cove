@@ -322,8 +322,7 @@ func TestFormatUserMessageLinksAsMarkdown(t *testing.T) {
 func TestResolveMarkdownReferences(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
-	app.Repos[0].RemoteHost = "github.com"
-	app.Repos[0].RemoteSlug = "acme/demo"
+	setTestRepoRemote(t, app, "repo-1", "github.com", "acme/demo")
 	app.renderingThread = app.Threads[0]
 
 	// Explicit owner/repo#N
@@ -349,15 +348,13 @@ func TestResolveMarkdownReferences(t *testing.T) {
 	}
 
 	// GitLab remote resolves bare #42 to GitLab issues URL.
-	app.Repos[0].RemoteHost = "gitlab.com"
-	app.Repos[0].RemoteSlug = "team/sub/proj"
+	setTestRepoRemote(t, app, "repo-1", "gitlab.com", "team/sub/proj")
 	if dest, ok := app.resolveMarkdownReference(refs[1]); !ok || dest != "https://gitlab.com/team/sub/proj/-/issues/42" {
 		t.Fatalf("resolve(#42 on gitlab repo) = (%q, %v)", dest, ok)
 	}
 
 	// Repo without remote leaves bare #42 unlinked.
-	app.Repos[0].RemoteHost = ""
-	app.Repos[0].RemoteSlug = ""
+	setTestRepoRemote(t, app, "repo-1", "", "")
 	if dest, ok := app.resolveMarkdownReference(refs[1]); ok {
 		t.Fatalf("expected bare #42 without remote to stay plain text, got (%q, %v)", dest, ok)
 	}
@@ -804,7 +801,7 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 	app1.DisableLiveTerminal()
 	app1.PrefsPath = prefsPath
 	repoDir := t.TempDir()
-	app1.Repos = []Repo{{
+	setTestRepos(t, app1, Repo{
 		ID:         "repo-1",
 		Name:       "acme/demo",
 		Path:       repoDir,
@@ -813,7 +810,7 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 		RemoteHost: "github.com",
 		RemoteSlug: "acme/demo",
 		IsDemo:     false,
-	}}
+	})
 	app1.Threads = []*Thread{{
 		ID:           "th-1",
 		RepoID:       "repo-1",
@@ -824,6 +821,7 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 		Messages:     []*Message{{ID: "m-1", Text: "参考 #42"}},
 	}}
 	app1.ActiveThreadID = "th-1"
+	persistTestThread(t, app1, app1.Threads[0])
 	app1.savePreferences()
 
 	loaded, err := config.Load(prefsPath)
@@ -833,8 +831,8 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 	app2 := NewApp()
 	app2.DisableLiveTerminal()
 	app2.ApplyPreferences(prefsPath, loaded)
-	if len(app2.Repos) != 1 || app2.Repos[0].RemoteHost != "github.com" || app2.Repos[0].RemoteSlug != "acme/demo" {
-		t.Fatalf("expected reloaded app to keep RemoteHost/RemoteSlug, got %+v", app2.Repos)
+	if len(app2.repos()) != 1 || app2.repos()[0].RemoteHost != "github.com" || app2.repos()[0].RemoteSlug != "acme/demo" {
+		t.Fatalf("expected reloaded app to keep RemoteHost/RemoteSlug, got %+v", app2.repos())
 	}
 	app2.renderingThread = app2.Threads[0]
 	doc := parser.New(parser.Default)

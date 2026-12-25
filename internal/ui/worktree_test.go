@@ -26,7 +26,7 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 			dir := t.TempDir()
 			runSyntheticGit(t, root, "worktree", "add", "-b", "live", filepath.Join(dir, "live"))
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
-			app.Repos = []Repo{{ID: "repo", Name: "Example", Path: root}}
+			setTestRepos(t, app, Repo{ID: "repo", Name: "Example", Path: root})
 			app.Threads = nil
 			for _, name := range []string{"empty", "history", "busy", "draft"} {
 				app.Threads = append(app.Threads, &Thread{ID: name, RepoID: "repo", Title: name, Branch: name,
@@ -43,8 +43,8 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 				t.Fatal(err)
 			}
 			frameUntil(t, tester, "repository refresh", func() bool { return app.threadByID("empty") == nil })
-			if app.Repos[0].Name != "Example" {
-				t.Fatalf("scan overwrote saved name: %q", app.Repos[0].Name)
+			if app.repos()[0].Name != "Example" {
+				t.Fatalf("scan overwrote saved name: %q", app.repos()[0].Name)
 			}
 			app.diffRefreshWG.Wait()
 			tester.Frame()
@@ -69,7 +69,7 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 				t.Fatal("sending to a missing directory discarded the draft")
 			}
 			runSyntheticGit(t, root, "worktree", "add", "-b", "history", filepath.Join(dir, "history"))
-			app.refreshRepoWorktrees(app.Repos[0])
+			app.refreshRepoWorktrees(app.repos()[0])
 			frameUntil(t, tester, "recovered worktree", func() bool { return !app.threadByID("history").worktreeMissing })
 			app.diffRefreshWG.Wait()
 			if len(app.Threads) != 4 || len(app.threadByID("history").Messages) != 1 {
@@ -105,10 +105,10 @@ func TestStartupPreservesMissingWorktreeHistory(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	app.ApplyPreferences(path, p)
-	app.syncRealRepoAsync(app.Repos[0])
+	app.syncRealRepoAsync(app.repos()[0])
 	frameUntil(t, tester, "startup scan", func() bool { return app.threadByID("empty") == nil })
-	if app.Repos[0].Name != "Example" {
-		t.Fatalf("scan overwrote saved name: %q", app.Repos[0].Name)
+	if app.repos()[0].Name != "Example" {
+		t.Fatalf("scan overwrote saved name: %q", app.repos()[0].Name)
 	}
 	if len(app.Threads) != 1 || app.Threads[0].ID != "history" || len(app.Threads[0].Messages) != 1 {
 		t.Fatal("expected startup to preserve only the missing worktree with history")
@@ -123,11 +123,11 @@ func TestWorktreeScanFailurePreservesSessions(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	root := filepath.Join(t.TempDir(), "unavailable")
-	app.Repos = []Repo{{ID: "repo", Path: root}}
+	setTestRepos(t, app, Repo{ID: "repo", Path: root})
 	th := &Thread{ID: "empty", RepoID: "repo", WorktreePath: filepath.Join(root, "task"), Status: StatusReady}
 	app.Threads = []*Thread{th}
 	synctest.Test(t, func(t *testing.T) {
-		app.syncRealRepoAsync(app.Repos[0])
+		app.syncRealRepoAsync(app.repos()[0])
 		synctest.Wait()
 	})
 	if app.threadByID(th.ID) != th || th.worktreeMissing {
@@ -190,7 +190,7 @@ func TestDesktopWorktreeDeleteAnyway(t *testing.T) {
 			thread.IsDemo, thread.Status = false, StatusReady
 			thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
 			thread.Messages, thread.Files = nil, nil
-			app.repoByID(thread.RepoID).Path = root
+			promoteTestRepoPath(t, app, thread.RepoID, root)
 			app.ShowDiff = true
 			sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
 			app.Threads = append(app.Threads, sibling)
@@ -244,8 +244,7 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 		thread.IsDemo, thread.Status = false, StatusReady
 		thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
 		thread.Messages, thread.Files = nil, nil
-		repo := app.repoByID(thread.RepoID)
-		repo.IsDemo, repo.Path = false, root
+		promoteTestRepoPath(t, app, thread.RepoID, root)
 		app.ShowDiff = true
 		sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
 		app.Threads = append(app.Threads, sibling)
@@ -333,7 +332,7 @@ func TestExistingWorktreePickerShowsDetachedWorktreeLabel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 			defer app.Close()
-			app.Repos = []Repo{{ID: "repo", Path: "/mock/project", Name: "Example", BaseBranch: "main"}}
+			setTestRepos(t, app, Repo{ID: "repo", Path: "/mock/project", Name: "Example", BaseBranch: "main"})
 			app.Threads = []*Thread{{
 				ID:           "wt-detached",
 				RepoID:       "repo",
@@ -348,7 +347,7 @@ func TestExistingWorktreePickerShowsDetachedWorktreeLabel(t *testing.T) {
 			tab := app.openBlankTab(app.focusedPane())
 			tab.NewRepoIdx = 0
 			tab.NewSessionMode = NewSessionExistingWorktree
-			app.syncExistingWorktreeTarget(tab, app.Repos[0])
+			app.syncExistingWorktreeTarget(tab, app.repos()[0])
 			app.Sync()
 			tester.Frame()
 
@@ -377,7 +376,7 @@ func TestExistingWorktreePickerShowsDetachedWorktreeLabel(t *testing.T) {
 
 			// Custom sidebar worktree rename must also appear in both picker and pill.
 			key := worktreeGroupKey(app.Threads[0])
-			app.WorktreeNames = map[string]string{key: "Custom JJ"}
+			app.setWorktreeName(key, "Custom JJ")
 			app.Sync()
 			tester.Frame()
 			if !tester.HasExactText("Custom JJ ▾") {

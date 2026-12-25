@@ -117,8 +117,8 @@ func TestBlankCanvasFourModesSwitchAndLaunch(t *testing.T) {
 		t.Fatalf("click 在主目录启动: %v", err)
 	}
 	thMain := app.activeThread()
-	if thMain == nil || !thMain.isMainRepo() || thMain.WorktreePath != app.Repos[0].Path {
-		t.Fatalf("expected main-repo thread bound to %q, got %+v", app.Repos[0].Path, thMain)
+	if thMain == nil || !thMain.isMainRepo() || thMain.WorktreePath != app.repos()[0].Path {
+		t.Fatalf("expected main-repo thread bound to %q, got %+v", app.repos()[0].Path, thMain)
 	}
 	// Diff panel should show Delete Session (移除会话), never Delete Worktree (删除 Worktree).
 	if err := tester.Click("Diff 0"); err != nil {
@@ -222,8 +222,8 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 	}
 	reloaded, _ := newHeadlessApp(true, "en")
 	reloaded.ApplyPreferences(prefsPath, loaded)
-	if len(reloaded.Repos) != 0 {
-		t.Fatalf("expected 0 repos after reload, got %d", len(reloaded.Repos))
+	if len(reloaded.repos()) != 0 {
+		t.Fatalf("expected 0 repos after reload, got %d", len(reloaded.repos()))
 	}
 	if len(reloaded.Threads) != 1 || !reloaded.Threads[0].isQuickChat() {
 		t.Fatalf("expected 1 restored quick chat thread, got %+v", reloaded.Threads)
@@ -533,7 +533,7 @@ func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
-			app.Repos = append(app.Repos, Repo{
+			appendTestRepos(t, app, Repo{
 				ID:         "repo-empty",
 				Name:       "acme/empty-service",
 				Path:       "~/code/empty-service",
@@ -560,7 +560,7 @@ func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
 			if err := tester.Click("acme/empty-service"); err != nil {
 				t.Fatalf("click empty repo to collapse: %v", err)
 			}
-			if !app.RepoCollapsed["repo-empty"] {
+			if !app.repoCollapsed("repo-empty") {
 				t.Fatalf("expected repo-empty collapsed")
 			}
 			if tester.HasText(tc.emptyWorktrees) {
@@ -632,8 +632,8 @@ func TestPlainNonGitFolderWorkflowAndPersistence(t *testing.T) {
 	if app.FolderImport.Open {
 		t.Fatalf("plain non-Git folder should not open FolderImport modal")
 	}
-	if len(app.Repos) != 1 || !app.Repos[0].NonGit || len(app.Repos[0].SubRepos) != 0 {
-		t.Fatalf("expected 1 plain NonGit repo, got %+v", app.Repos)
+	if len(app.repos()) != 1 || !app.repos()[0].NonGit || len(app.repos()[0].SubRepos) != 0 {
+		t.Fatalf("expected 1 plain NonGit repo, got %+v", app.repos())
 	}
 	if app.activeTab().NewSessionMode != NewSessionMainRepo {
 		t.Fatalf("expected blank tab in NewSessionMainRepo for non-Git folder, got %v", app.activeTab().NewSessionMode)
@@ -680,7 +680,7 @@ func TestPlainNonGitFolderWorkflowAndPersistence(t *testing.T) {
 	}
 
 	// Opening "+" modal on a non-Git folder hides branch/worktree controls and opens directly.
-	app.openNewWorktreeModal(app.Repos[0])
+	app.openNewWorktreeModal(app.repos()[0])
 	app.Sync()
 	tester.Frame()
 	if tester.HasText("Base branch") {
@@ -702,8 +702,8 @@ func TestPlainNonGitFolderWorkflowAndPersistence(t *testing.T) {
 	}
 	reloaded, _ := newHeadlessApp(false, "en")
 	reloaded.ApplyPreferences(prefsPath, loaded)
-	if len(reloaded.Repos) != 1 || !reloaded.Repos[0].NonGit || reloaded.Repos[0].Path != plainDir {
-		t.Fatalf("expected persisted NonGit repo after reload, got %+v", reloaded.Repos)
+	if len(reloaded.repos()) != 1 || !reloaded.repos()[0].NonGit || reloaded.repos()[0].Path != plainDir {
+		t.Fatalf("expected persisted NonGit repo after reload, got %+v", reloaded.repos())
 	}
 }
 
@@ -758,8 +758,8 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 	if app.FolderImport.Open {
 		t.Fatalf("expected FolderImport modal closed after opening workspace")
 	}
-	if len(app.Repos) != 1 || !app.Repos[0].isMultiRepo() || len(app.Repos[0].SubRepos) != 3 {
-		t.Fatalf("expected 1 multi-repo workspace with 3 SubRepos, got %+v", app.Repos)
+	if len(app.repos()) != 1 || !app.repos()[0].isMultiRepo() || len(app.repos()[0].SubRepos) != 3 {
+		t.Fatalf("expected 1 multi-repo workspace with 3 SubRepos, got %+v", app.repos())
 	}
 	if !tester.HasText("3 个仓库") {
 		t.Fatalf("expected 3 个仓库 badge on multi-repo blank canvas")
@@ -820,11 +820,11 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 		t.Fatalf("expected FolderImport modal closed after importing sub-repos")
 	}
 	// Expect original multi-repo workspace + 2 newly imported Git repos = 3 total.
-	if len(app.Repos) != 3 {
-		t.Fatalf("expected 3 total repos (2 imported + 1 workspace), got %d: %+v", len(app.Repos), app.Repos)
+	if len(app.repos()) != 3 {
+		t.Fatalf("expected 3 total repos (2 imported + 1 workspace), got %d: %+v", len(app.repos()), app.repos())
 	}
-	if app.Repos[0].NonGit || app.Repos[1].NonGit {
-		t.Fatalf("expected imported child repos to be full Git repos, got %+v", app.Repos[:2])
+	if app.repos()[0].NonGit || app.repos()[1].NonGit {
+		t.Fatalf("expected imported child repos to be full Git repos, got %+v", app.repos()[:2])
 	}
 	if app.activeTab().NewSessionMode != NewSessionWorktree {
 		t.Fatalf("expected blank tab in NewSessionWorktree after importing Git repos, got %v", app.activeTab().NewSessionMode)
@@ -946,7 +946,7 @@ func TestMainDirPillAndDefaultBaseBranch(t *testing.T) {
 				t.Fatalf("jj repo metadata = %+v, want CurrentBranch=BaseBranch=feature/main-line DetachedHead=true", jjRepo)
 			}
 			tab = app.openBlankTab(app.focusedPane())
-			tab.NewRepoIdx = app.repoIndexByID(jjRepo.ID)
+			app.selectTabRepo(tab, jjRepo.ID)
 			tab.NewSessionMode = NewSessionMainRepo
 			app.Sync()
 			tester.Frame()
@@ -972,7 +972,7 @@ func TestMainDirPillAndDefaultBaseBranch(t *testing.T) {
 			}
 
 			tab = app.openBlankTab(app.focusedPane())
-			tab.NewRepoIdx = app.repoIndexByID(detachedRepo.ID)
+			app.selectTabRepo(tab, detachedRepo.ID)
 			tab.NewSessionMode = NewSessionMainRepo
 			app.Sync()
 			tester.Frame()

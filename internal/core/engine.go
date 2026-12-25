@@ -44,8 +44,12 @@ type Notifier interface {
 
 // Options configures a Cove Engine instance for headless or desktop hosts.
 type Options struct {
-	Journal                RunJournal
-	PrefsPath              string
+	Journal   RunJournal
+	PrefsPath string
+	// InitialPrefs optionally supplies the persisted preferences snapshot a host
+	// already loaded (for example from a resident lease) so NewEngine hydrates
+	// canonical workspace state through the Engine's single load path.
+	InitialPrefs           *config.Preferences
 	HostName               string
 	TailscaleHost          string
 	Version                string
@@ -164,27 +168,32 @@ type Engine struct {
 	prunePending           bool
 	indexRevision          atomic.Uint64
 	threadRevisions        sync.Map // map[string]*atomic.Uint64
+	repoRevisions          sync.Map // map[string]*atomic.Uint64
 }
 
 // NewEngine loads persisted Cove preferences/threads, optionally starts the
 // loopback HookServer, and returns a ready headless Engine.
 func NewEngine(opts Options) (*Engine, error) {
 	prefs := config.DefaultPreferences()
-	if opts.PrefsPath != "" {
+	if opts.InitialPrefs != nil {
+		prefs = *opts.InitialPrefs
+	} else if opts.PrefsPath != "" {
 		loaded, err := config.Load(opts.PrefsPath)
 		if err != nil {
 			return nil, fmt.Errorf("load preferences: %w", err)
 		}
+		prefs = loaded
+	}
+	if opts.PrefsPath != "" {
 		// Migrate legacy inline history into split per-thread files before the
 		// Engine becomes the single writer; SaveIndex strips inline messages.
-		for _, th := range loaded.Threads {
+		for _, th := range prefs.Threads {
 			if len(th.Messages) > 0 && !config.HasThreadMessagesFile(opts.PrefsPath, th.ID) {
 				if err := config.SaveThreadMessages(opts.PrefsPath, th.ID, th.Messages); err != nil {
 					return nil, fmt.Errorf("migrate thread %s: %w", th.ID, err)
 				}
 			}
 		}
-		prefs = loaded
 	}
 
 	hostName := strings.TrimSpace(opts.HostName)
@@ -604,6 +613,7 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 			e.repos[i].RemoteSlug = info.RemoteSlug
 			rep := e.repos[i]
 			e.persistLocked()
+			e.bumpRepoRevision(rep.ID)
 			e.mu.Unlock()
 			return rep, nil
 		}
@@ -623,6 +633,7 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 	}
 	e.repos = append(e.repos, repo)
 	e.persistLocked()
+	e.bumpRepoRevision(repo.ID)
 	e.mu.Unlock()
 
 	e.publishEvent("repo.added", repo)

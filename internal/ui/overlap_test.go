@@ -16,7 +16,7 @@ func TestOverlapTargets(t *testing.T) {
 	a := NewApp()
 	a.DisableLiveTerminal()
 	t.Cleanup(a.Close)
-	a.Repos = []Repo{{ID: "mock"}, {ID: "other"}, {ID: "folder", NonGit: true}}
+	setTestRepos(t, a, Repo{ID: "mock"}, Repo{ID: "other"}, Repo{ID: "folder", NonGit: true})
 	a.Threads = []*Thread{
 		{RepoID: "mock", Workspace: WorkspaceMainRepo, WorktreePath: "root", Status: StatusReady},
 		{RepoID: "mock", WorktreePath: "root/.", Status: StatusReady},
@@ -49,7 +49,7 @@ func TestOverlapWarningSharedCheckout(t *testing.T) {
 	a.DisableLiveTerminal()
 	t.Cleanup(a.Close)
 	a.LocaleOverride = "en"
-	a.Repos = []Repo{{ID: "mock"}}
+	setTestRepos(t, a, Repo{ID: "mock"})
 	left := &Thread{RepoID: "mock", WorktreePath: "left"}
 	right := &Thread{RepoID: "mock", WorktreePath: "right", Branch: "fix/mock", Title: "Sample"}
 	a.Threads = []*Thread{left, right, {RepoID: "mock", WorktreePath: "right/.", Title: "Another"}}
@@ -94,7 +94,7 @@ func TestWorktreeOverlapWarning(t *testing.T) {
 			a.DisableLiveTerminal()
 			t.Cleanup(a.Close)
 			a.ThemeMode, a.LocaleOverride, a.ShowDiff = tc.theme, tc.locale, false
-			a.Repos = []Repo{{ID: "demo", Name: "mock-project", Path: left}}
+			setTestRepos(t, a, Repo{ID: "demo", Name: "mock-project", Path: left})
 			first := &Thread{ID: "one", RepoID: "demo", Workspace: WorkspaceMainRepo, WorktreePath: left, Branch: "main", Title: "Adjust table", Status: StatusRunning, Provider: ProviderCodex, Elapsed: "10s"}
 			second := &Thread{ID: "two", RepoID: "demo", WorktreePath: right, Branch: "feat/columns", Title: "Update columns", Status: StatusRunning, Provider: ProviderClaude, Elapsed: "12s"}
 			a.Threads = []*Thread{first, second}

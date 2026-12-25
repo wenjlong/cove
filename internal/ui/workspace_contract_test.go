@@ -57,6 +57,46 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			if len(repos) != 2 || repos[0].ID != "repo-a" || repos[1].ID != "repo-b" {
 				t.Fatalf("repo order = %+v", repos)
 			}
+			repoRead, err := ws.RepoByID("repo-a")
+			if err != nil || repoRead.Name != "acme/a" {
+				t.Fatalf("RepoByID A = %+v, %v", repoRead, err)
+			}
+			if _, err := ws.RepoByID("missing"); !errors.Is(err, core.ErrRepoNotFound) {
+				t.Fatalf("missing repo error = %v", err)
+			}
+			repoRev := ws.RepoRevision("repo-a")
+			renamedRepo, err := ws.RenameRepo(ctx, "repo-a", "acme/a-renamed")
+			if err != nil || renamedRepo.Name != "acme/a-renamed" {
+				t.Fatalf("RenameRepo = %+v, %v", renamedRepo, err)
+			}
+			if pulled, err := ws.RepoByID("repo-a"); err != nil || pulled.Name != "acme/a-renamed" {
+				t.Fatalf("pull after repo rename = %+v, %v", pulled, err)
+			}
+			if ws.RepoRevision("repo-a") == repoRev {
+				t.Fatal("repo revision did not change after rename")
+			}
+			if _, err := ws.RenameRepo(ctx, "missing", "x"); !errors.Is(err, core.ErrRepoNotFound) {
+				t.Fatalf("rename missing repo error = %v", err)
+			}
+			if _, err := ws.RenameRepo(ctx, "repo-a", "acme/a"); err != nil {
+				t.Fatalf("restore repo name: %v", err)
+			}
+			revBeforeReorder := ws.IndexRevision()
+			if err := ws.ReorderRepo(ctx, "repo-b", 0); err != nil {
+				t.Fatalf("ReorderRepo: %v", err)
+			}
+			if got := ws.Repos(); len(got) != 2 || got[0].ID != "repo-b" || got[1].ID != "repo-a" {
+				t.Fatalf("repo order after reorder = %+v", got)
+			}
+			if ws.IndexRevision() == revBeforeReorder {
+				t.Fatal("index revision did not change after repo reorder")
+			}
+			if err := ws.ReorderRepo(ctx, "repo-b", 1); err != nil {
+				t.Fatalf("restore repo order: %v", err)
+			}
+			if err := ws.ReorderRepo(ctx, "missing", 0); !errors.Is(err, core.ErrRepoNotFound) {
+				t.Fatalf("reorder missing repo error = %v", err)
+			}
 			indexRev := ws.IndexRevision()
 			if _, err := ws.UpsertRepo(ctx, core.Repo{ID: "repo-c", Name: "acme/c", Path: filepath.Join(t.TempDir(), "c")}); err != nil {
 				t.Fatalf("UpsertRepo C: %v", err)
@@ -212,6 +252,18 @@ func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	if _, err := composite.RenameThread(ctx, "demo-thread", "Demo Custom"); err != nil {
 		t.Fatalf("demo rename: %v", err)
 	}
+	if renamed, err := composite.RenameRepo(ctx, "demo-repo", "Demo Renamed"); err != nil || renamed.Name != "Demo Renamed" {
+		t.Fatalf("demo repo rename = %+v, %v", renamed, err)
+	}
+	if renamed, err := composite.RenameRepo(ctx, "real-repo", "Real Renamed"); err != nil || renamed.Name != "Real Renamed" {
+		t.Fatalf("real repo rename = %+v, %v", renamed, err)
+	}
+	if err := composite.ReorderRepo(ctx, "real-repo", 0); err != nil {
+		t.Fatalf("real repo reorder: %v", err)
+	}
+	if err := composite.ReorderRepo(ctx, "demo-repo", 0); err != nil {
+		t.Fatalf("demo repo reorder: %v", err)
+	}
 	if _, err := composite.RenameThread(ctx, "real-thread", "Real Custom"); err != nil {
 		t.Fatalf("real rename: %v", err)
 	}
@@ -220,6 +272,9 @@ func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	repos := composite.Repos()
 	if len(repos) != 2 || repos[0].ID != "real-repo" || repos[1].ID != "demo-repo" {
 		t.Fatalf("composite repos = %+v", repos)
+	}
+	if repos[0].Name != "Real Renamed" || repos[1].Name != "Demo Renamed" {
+		t.Fatalf("composite repo names = %+v", repos)
 	}
 	ids := composite.ThreadIDs()
 	if len(ids) != 2 || ids[0] != "real-thread" || ids[1] != "demo-thread" {

@@ -203,76 +203,16 @@ func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
 	th.refreshRequestStatus()
 }
 
-// renderReposFromWorkspace composes repository views from the workspace read
-// seam (Engine values plus Demo Fixture overlay). Desktop presentation order
-// stays UI-owned: known repositories keep their rendered order, while newly
-// added repositories appear at the top newest-first.
+// renderReposFromWorkspace touches repository Sidecars for the current
+// workspace index. Repository views themselves are composed transiently on
+// render from workspace reads plus Sidecars by repo ID.
 func (a *App) renderReposFromWorkspace() {
 	if a == nil {
 		return
 	}
-	repos := a.workspaceReader().Repos()
-	ws := a.workspaceAdapter()
-	prevByID := make(map[string]Repo, len(a.Repos))
-	for _, r := range a.Repos {
-		prevByID[r.ID] = r
+	for _, repo := range a.repos() {
+		a.sidecarStore().repo(repo.ID)
 	}
-	byID := make(map[string]core.Repo, len(repos))
-	for _, cr := range repos {
-		byID[cr.ID] = cr
-	}
-	compose := func(ui Repo, cr core.Repo) Repo {
-		ui.ID = cr.ID
-		ui.Name = cr.Name
-		ui.Path = cr.Path
-		ui.BaseBranch = cr.BaseBranch
-		ui.CurrentBranch = cr.CurrentBranch
-		ui.DetachedHead = cr.DetachedHead
-		ui.Branches = slices.Clone(cr.Branches)
-		ui.NonGit = cr.NonGit
-		ui.SubRepos = slices.Clone(cr.SubRepos)
-		ui.RemoteHost = cr.RemoteHost
-		ui.RemoteSlug = cr.RemoteSlug
-		ui.AvatarPath = cr.AvatarPath
-		ui.Pinned = cr.Pinned
-		ui.ExternalSource = cr.ExternalSource
-		ui.ExternalID = cr.ExternalID
-		ui.IsDemo = ws.ownsDemoRepo(cr.ID)
-		if !ui.IsDemo {
-			a.sidecarStore().repo(cr.ID)
-		}
-		return ui
-	}
-	next := make([]Repo, 0, len(repos))
-	seen := make(map[string]bool, len(repos))
-	for _, prev := range a.Repos {
-		if cr, ok := byID[prev.ID]; ok && !seen[prev.ID] {
-			next = append(next, compose(prev, cr))
-			seen[prev.ID] = true
-		}
-	}
-	var addedReal, addedDemo []Repo
-	for _, cr := range repos {
-		if seen[cr.ID] {
-			continue
-		}
-		view := compose(prevByID[cr.ID], cr)
-		seen[cr.ID] = true
-		if view.IsDemo {
-			addedDemo = append(addedDemo, view)
-		} else {
-			addedReal = append(addedReal, view)
-		}
-	}
-	if len(addedReal) > 0 {
-		reversed := make([]Repo, 0, len(addedReal)+len(next))
-		for i := len(addedReal) - 1; i >= 0; i-- {
-			reversed = append(reversed, addedReal[i])
-		}
-		next = append(reversed, next...)
-	}
-	next = append(next, addedDemo...)
-	a.Repos = next
 }
 
 // removeRenderedThreads removes deleted real thread IDs from App.Threads and

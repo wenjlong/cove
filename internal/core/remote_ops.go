@@ -383,6 +383,7 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	}
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
 	e.persistLocked()
+	e.bumpRepoRevision(repoID)
 	e.mu.Unlock()
 	e.publishEvent("repo.removed", map[string]string{"repo_id": repoID})
 	return nil

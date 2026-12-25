@@ -14,6 +14,8 @@ import (
 // owns or persists domain state.
 type workspaceReader interface {
 	Repos() []core.Repo
+	RepoByID(repoID string) (core.Repo, error)
+	RepoRevision(repoID string) uint64
 	ThreadIDs() []string
 	ThreadByID(threadID string) (core.Thread, error)
 	IndexRevision() uint64
@@ -26,6 +28,8 @@ type workspaceReader interface {
 // speculative UI copies.
 type workspaceMutator interface {
 	UpsertRepo(ctx context.Context, in core.Repo) (core.Repo, error)
+	RenameRepo(ctx context.Context, repoID, name string) (core.Repo, error)
+	ReorderRepo(ctx context.Context, repoID string, index int) error
 	RemoveRepo(ctx context.Context, repoID string) error
 
 	RegisterThread(ctx context.Context, in core.Thread) (core.Thread, error)
@@ -120,6 +124,22 @@ func (w *engineWorkspaceAdapter) Repos() []core.Repo {
 	return eng.Repos()
 }
 
+func (w *engineWorkspaceAdapter) RepoByID(repoID string) (core.Repo, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Repo{}, err
+	}
+	return eng.WorkspaceRepoByID(repoID)
+}
+
+func (w *engineWorkspaceAdapter) RepoRevision(repoID string) uint64 {
+	eng, err := w.active()
+	if err != nil {
+		return 0
+	}
+	return eng.RepoRevision(repoID)
+}
+
 func (w *engineWorkspaceAdapter) ThreadIDs() []string {
 	eng, err := w.active()
 	if err != nil {
@@ -182,6 +202,22 @@ func (w *engineWorkspaceAdapter) UpsertRepo(_ context.Context, in core.Repo) (co
 		return core.Repo{}, err
 	}
 	return eng.UpsertRepo(in), nil
+}
+
+func (w *engineWorkspaceAdapter) RenameRepo(ctx context.Context, repoID, name string) (core.Repo, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Repo{}, err
+	}
+	return eng.RenameRepo(normalizeWorkspaceContext(ctx), repoID, name)
+}
+
+func (w *engineWorkspaceAdapter) ReorderRepo(ctx context.Context, repoID string, index int) error {
+	eng, err := w.active()
+	if err != nil {
+		return err
+	}
+	return eng.ReorderRepo(normalizeWorkspaceContext(ctx), repoID, index)
 }
 
 func (w *engineWorkspaceAdapter) RemoveRepo(ctx context.Context, repoID string) error {

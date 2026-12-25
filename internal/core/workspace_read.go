@@ -66,6 +66,48 @@ func (e *Engine) WorkspaceThreadByID(id string) (Thread, error) {
 	return Thread{}, ErrThreadNotFound
 }
 
+// cloneRepo returns an immutable read copy of a repository record.
+func cloneRepo(in Repo) Repo {
+	out := in
+	out.Branches = append([]string(nil), in.Branches...)
+	out.SubRepos = append([]string(nil), in.SubRepos...)
+	return out
+}
+
+// WorkspaceRepoByID pulls the canonical immutable read value for one repository.
+func (e *Engine) WorkspaceRepoByID(repoID string) (Repo, error) {
+	if e == nil || repoID == "" {
+		return Repo{}, ErrRepoNotFound
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, repo := range e.repos {
+		if repo.ID == repoID {
+			return cloneRepo(repo), nil
+		}
+	}
+	return Repo{}, ErrRepoNotFound
+}
+
+// RepoRevision returns the per-repository immutable write revision.
+func (e *Engine) RepoRevision(repoID string) uint64 {
+	if e == nil || repoID == "" {
+		return 0
+	}
+	if v, ok := e.repoRevisions.Load(repoID); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
+}
+
+func (e *Engine) bumpRepoRevision(repoID string) {
+	if e == nil || repoID == "" {
+		return
+	}
+	v, _ := e.repoRevisions.LoadOrStore(repoID, &atomic.Uint64{})
+	v.(*atomic.Uint64).Add(1)
+}
+
 // ThreadIDs returns the canonical ordered thread identity index.
 func (e *Engine) ThreadIDs() []string {
 	if e == nil {

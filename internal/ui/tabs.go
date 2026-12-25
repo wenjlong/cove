@@ -112,6 +112,7 @@ type ChatTab struct {
 	NewSelStart    int
 	NewSelEnd      int
 	NewLastLen     int
+	NewRepoID      string
 	NewRepoIdx     int
 	NewBranchIdx   int
 	NewProvider    Provider
@@ -517,10 +518,11 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 
 func (a *App) newBlankTab() *ChatTab {
 	prov := a.preferredAgent(a.selectableAgents()).Provider
+	repos := a.repos()
 	mode := NewSessionWorktree
-	if len(a.Repos) == 0 {
+	if len(repos) == 0 {
 		mode = NewSessionQuick
-	} else if a.Repos[0].NonGit {
+	} else if repos[0].NonGit {
 		mode = NewSessionMainRepo
 	}
 	tab := &ChatTab{
@@ -531,8 +533,12 @@ func (a *App) newBlankTab() *ChatTab {
 		NewEffort:      a.defaultEffortFor(prov),
 		NewMode:        a.defaultModeFor(prov),
 	}
-	if len(a.Repos) > 0 && !a.Repos[0].NonGit {
-		tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[0])
+	if len(repos) > 0 {
+		tab.NewRepoID = repos[0].ID
+		tab.NewRepoIdx = 0
+		if !repos[0].NonGit {
+			tab.NewBranchIdx = a.preferredBranchIndex(repos[0])
+		}
 	}
 	return tab
 }

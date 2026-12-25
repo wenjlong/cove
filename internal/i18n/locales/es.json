@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "Opciones del proyecto {name}",
   "sidebar.pinRepo": "Fijar proyecto",
   "sidebar.unpinRepo": "Desfijar proyecto",
+  "sidebar.moveRepoUp": "Subir proyecto",
+  "sidebar.moveRepoDown": "Bajar proyecto",
   "sidebar.repoAvatarChange": "Cambiar icono del proyecto",
   "sidebar.repoAvatarReset": "Restablecer icono del proyecto",
   "sidebar.repoAvatarInvalid": "No se pudo abrir la imagen del icono del proyecto.",

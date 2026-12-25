@@ -16,7 +16,7 @@ func (a *App) workspaceAdapter() *compositeWorkspace {
 	}
 	a.wsMu.Lock()
 	if a.ws == nil {
-		a.ws = newCompositeWorkspace(demoWorkspaceFromViews(a.Repos, a.Threads))
+		a.ws = newCompositeWorkspace(demoWorkspaceFromViews(nil, a.Threads))
 	}
 	ws := a.ws
 	a.wsMu.Unlock()
@@ -42,17 +42,6 @@ func (a *App) sidecarStore() *sidecarStore {
 		a.sidecars = newSidecarStore()
 	}
 	return a.sidecars
-}
-
-// resetWorkspaceDemoFixtures rebuilds the UI-local Demo Fixture overlay from
-// the current rendered views after preferences replace the initial seed data.
-func (a *App) resetWorkspaceDemoFixtures() {
-	if a == nil {
-		return
-	}
-	ws := a.workspaceAdapter()
-	ws.demo.replaceWith(demoWorkspaceFromViews(a.Repos, a.Threads))
-	a.reconciledIndexRevision = ws.IndexRevision()
 }
 
 // demoWorkspaceFromViews promotes current UI Demo Fixtures into the UI-local
@@ -107,6 +96,19 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 		return sidecarPruneResult{}
 	}
 	reader := a.workspaceReader()
+	aliveRepos := make(map[string]bool)
+	for _, repo := range reader.Repos() {
+		if repo.ID != "" {
+			aliveRepos[repo.ID] = true
+		}
+	}
+	var vanishedRepos []string
+	for id := range a.knownRepoIDs {
+		if !aliveRepos[id] {
+			vanishedRepos = append(vanishedRepos, id)
+		}
+	}
+	a.knownRepoIDs = aliveRepos
 	for _, th := range a.Threads {
 		if th == nil || th.ID == "" {
 			continue
@@ -119,6 +121,50 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	removedThreads := make(map[string]bool, len(result.Threads))
 	for _, id := range result.Threads {
 		removedThreads[id] = true
+	}
+	removedRepos := make(map[string]bool, len(vanishedRepos)+len(result.Repos))
+	for _, id := range vanishedRepos {
+		removedRepos[id] = true
+	}
+	for _, id := range result.Repos {
+		removedRepos[id] = true
+	}
+	// A repository disappearing from the workspace index also removes its
+	// sessions from desktop views, tabs, and selection.
+	if len(removedRepos) > 0 {
+		for _, th := range a.Threads {
+			if th != nil && removedRepos[th.RepoID] {
+				removedThreads[th.ID] = true
+				if th.Term != nil {
+					th.Term.Close()
+					th.Term = nil
+				}
+				th.closeAgentTUI()
+				a.cleanupThreadState(th.ID, th.WorktreePath)
+				a.removeThreadFromTabs(th.ID)
+			}
+		}
+		for id := range removedRepos {
+			a.cleanupRepoState(id)
+			if a.repoMenu.id == id {
+				a.closeRepoMenu()
+			}
+			if a.NewWorktree.Open && a.NewWorktree.RepoID == id {
+				a.NewWorktree.Open = false
+				a.NewWorktree.BranchDropOpen = false
+				a.NewWorktree.AgentDropOpen = false
+			}
+		}
+		for _, p := range a.Panes {
+			if p == nil {
+				continue
+			}
+			for _, tab := range p.Tabs {
+				if tab != nil && removedRepos[tab.TargetRepoID] {
+					tab.clearWorktreeTarget()
+				}
+			}
+		}
 	}
 	if len(removedThreads) > 0 {
 		for _, th := range a.Threads {
@@ -145,13 +191,24 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 		a.ActiveThreadID = fallbackSelection(a.ActiveThreadID, alive)
 		a.ActiveFileIdx = 0
 	}
-	if len(result.Repos) > 0 {
-		removedRepos := make(map[string]bool, len(result.Repos))
-		for _, id := range result.Repos {
-			removedRepos[id] = true
-			a.cleanupRepoState(id)
+	// Fall back repository selection in every open blank tab when its selected
+	// ID vanished or the canonical order changed.
+	for _, p := range a.Panes {
+		if p == nil {
+			continue
 		}
-		a.Repos = slices.DeleteFunc(a.Repos, func(r Repo) bool { return removedRepos[r.ID] })
+		for _, tab := range p.Tabs {
+			if tab != nil {
+				a.repoForTab(tab)
+			}
+		}
+	}
+	if tab := a.activeTab(); tab != nil {
+		if repo, ok := a.repoForTab(tab); ok {
+			a.setActiveRepoSelection(repo.ID)
+		} else {
+			a.setActiveRepoSelection("")
+		}
 	}
 	a.reconciledIndexRevision = rev
 	return result

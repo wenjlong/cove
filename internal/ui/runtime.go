@@ -55,7 +55,7 @@ func (a *App) EnableLiveRuntime() {
 		// one-shot reminders run even before the user visits the Bots view.
 		a.ensureBotsManager()
 	}
-	for _, r := range a.Repos {
+	for _, r := range a.repos() {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
 		}
@@ -75,28 +75,28 @@ func (a *App) EnableLiveRuntime() {
 // clearDemoData strips any seeded mock repositories and threads so live
 // desktop sessions always reflect real local Git state only.
 func (a *App) clearDemoData() {
-	var realRepos []Repo
-	for _, r := range a.Repos {
-		if !r.IsDemo {
-			realRepos = append(realRepos, r)
+	hadDemoRepo := false
+	for _, r := range a.repos() {
+		if r.IsDemo {
+			hadDemoRepo = true
+			break
 		}
 	}
 	var realThreads []*Thread
 	for _, th := range a.Threads {
-		if !th.IsDemo {
+		if th != nil && !th.IsDemo {
 			realThreads = append(realThreads, th)
 		}
 	}
-	hadDemo := len(realRepos) != len(a.Repos) || len(realThreads) != len(a.Threads)
+	hadDemoThread := len(realThreads) != len(a.Threads)
 	clearedDemo := false
 	if ws := a.workspaceAdapter(); ws != nil && ws.demo != nil {
 		clearedDemo = ws.demo.Clear()
 	}
-	if !hadDemo && !clearedDemo {
+	if !hadDemoRepo && !hadDemoThread && !clearedDemo {
 		return
 	}
-	if hadDemo {
-		a.Repos = realRepos
+	if hadDemoThread || hadDemoRepo {
 		a.Threads = realThreads
 		a.resetChatPanes()
 	}
@@ -112,8 +112,12 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	if current == nil || current.Path != repo.Path {
 		return
 	}
-	current.scanSeq++
-	seq := current.scanSeq
+	sc := a.sidecarStore().repo(repo.ID)
+	if sc == nil {
+		return
+	}
+	sc.ScanSeq++
+	seq := sc.ScanSeq
 	paths := make(map[string]string)
 	for _, th := range a.Threads {
 		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
@@ -160,20 +164,27 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 		subRels := repoSubRepoRels(info)
 		a.runOnUI(func() {
 			r := a.repoByID(repo.ID)
-			if r == nil || r.Path != repo.Path || r.scanSeq != seq {
+			if r == nil || r.Path != repo.Path {
 				return
 			}
-			changed := r.RemoteHost != info.RemoteHost || r.RemoteSlug != info.RemoteSlug ||
-				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels) ||
-				r.BaseBranch != info.BaseBranch
-			// Scans refresh Git metadata. The saved name may come from an import or a user.
-			if r.Name == "" {
-				r.Name = info.Name
+			if sc := a.sidecarStore().repo(repo.ID); sc == nil || sc.ScanSeq != seq {
+				return
 			}
-			r.BaseBranch, r.Branches = info.BaseBranch, info.Branches
-			r.CurrentBranch, r.DetachedHead = info.CurrentBranch, info.DetachedHead
-			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
-			r.NonGit, r.SubRepos = !info.IsGit, subRels
+			cr, err := a.workspaceReader().RepoByID(repo.ID)
+			if err != nil {
+				return
+			}
+			changed := cr.RemoteHost != info.RemoteHost || cr.RemoteSlug != info.RemoteSlug ||
+				cr.NonGit != !info.IsGit || !slices.Equal(cr.SubRepos, subRels) ||
+				cr.BaseBranch != info.BaseBranch
+			// Scans refresh Git metadata. The saved name may come from an import or a user.
+			if cr.Name == "" {
+				cr.Name = info.Name
+			}
+			cr.BaseBranch, cr.Branches = info.BaseBranch, info.Branches
+			cr.CurrentBranch, cr.DetachedHead = info.CurrentBranch, info.DetachedHead
+			cr.RemoteHost, cr.RemoteSlug = info.RemoteHost, info.RemoteSlug
+			cr.NonGit, cr.SubRepos = !info.IsGit, subRels
 			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
 				changed = true
 			}
@@ -188,7 +199,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					RepoID:       repo.ID,
 					Title:        wt.Branch,
 					Branch:       wt.Branch,
-					BaseBranch:   r.BaseBranch,
+					BaseBranch:   cr.BaseBranch,
 					WorktreePath: wt.Path,
 					Provider:     defModel.Provider,
 					ModelLabel:   defModel.Label,
@@ -202,10 +213,11 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				changed = true
 			}
 			if changed {
-				if a.Engine != nil && !r.IsDemo {
-					a.persistEngineRepo(*r)
+				if _, err := a.upsertRepoCanonical(cr); err != nil {
+					_ = err
 				}
 				a.savePreferences()
+				a.markSidebar()
 			}
 			a.discoverPRs(repo.ID)
 		})
@@ -653,7 +665,7 @@ func (a *App) handlePickedDirectory(info git.RepoInfo) {
 		a.syncRealRepoAsync(repo)
 	}
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+	a.selectTabRepo(tab, repo.ID)
 	if repo.NonGit {
 		tab.NewSessionMode = NewSessionMainRepo
 		tab.NewBranchIdx = 0
@@ -724,7 +736,7 @@ func (a *App) confirmFolderImportAsWorkspace() {
 	repo := a.registerRealRepo(info)
 	a.savePreferences()
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+	a.selectTabRepo(tab, repo.ID)
 	tab.NewSessionMode = NewSessionMainRepo
 	tab.NewBranchIdx = 0
 	tab.clearWorktreeTarget()
@@ -746,7 +758,7 @@ func (a *App) confirmFolderImportSubRepos() {
 	}
 	a.FolderImport.Open = false
 
-	// Register in reverse order so the top of a.Repos preserves sorted discovery order.
+	// Register in reverse order so canonical Engine order preserves sorted discovery order.
 	var first Repo
 	for i := len(chosen) - 1; i >= 0; i-- {
 		r := a.registerRealRepo(chosen[i])
@@ -759,7 +771,7 @@ func (a *App) confirmFolderImportSubRepos() {
 	}
 	a.savePreferences()
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(first.ID)
+	a.selectTabRepo(tab, first.ID)
 	tab.NewSessionMode = NewSessionWorktree
 	tab.NewBranchIdx = a.preferredBranchIndex(first)
 	tab.clearWorktreeTarget()
@@ -793,62 +805,77 @@ func (a *App) AddLocalRepo(dir string) (*Repo, error) {
 func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 	// If the workspace only had seeded preview repos, replace them cleanly once
 	// the user attaches their first real repository or folder.
-	allDemo := len(a.Repos) > 0
-	for _, r := range a.Repos {
+	repos := a.repos()
+	allDemo := len(repos) > 0
+	for _, r := range repos {
 		if !r.IsDemo {
 			allDemo = false
 			break
 		}
 	}
 	if allDemo {
-		a.Repos = nil
 		a.Threads = nil
 		a.ActiveThreadID = ""
 		a.workspaceAdapter().demo.Clear()
 	}
 
 	subRels := repoSubRepoRels(info)
-	for i, existing := range a.Repos {
-		if existing.Path == info.Root {
-			if a.Repos[i].Name == "" {
-				a.Repos[i].Name = info.Name
-			}
-			a.Repos[i].BaseBranch = info.BaseBranch
-			a.Repos[i].CurrentBranch = info.CurrentBranch
-			a.Repos[i].DetachedHead = info.DetachedHead
-			a.Repos[i].Branches = info.Branches
-			a.Repos[i].NonGit = !info.IsGit
-			a.Repos[i].SubRepos = subRels
-			a.Repos[i].RemoteHost = info.RemoteHost
-			a.Repos[i].RemoteSlug = info.RemoteSlug
-			a.Repos[i].IsDemo = false
-			if a.Engine != nil && !a.Repos[i].IsDemo {
-				a.persistEngineRepo(a.Repos[i])
-			}
-			return a.Repos[i]
+	for _, existing := range a.repos() {
+		if existing.Path != info.Root {
+			continue
 		}
+		cr, err := a.workspaceReader().RepoByID(existing.ID)
+		if err != nil {
+			continue
+		}
+		if cr.Name == "" {
+			cr.Name = info.Name
+		}
+		cr.BaseBranch = info.BaseBranch
+		cr.CurrentBranch = info.CurrentBranch
+		cr.DetachedHead = info.DetachedHead
+		cr.Branches = slices.Clone(info.Branches)
+		cr.NonGit = !info.IsGit
+		cr.SubRepos = slices.Clone(subRels)
+		cr.RemoteHost = info.RemoteHost
+		cr.RemoteSlug = info.RemoteSlug
+		if a.ensureEngine() != nil {
+			if out, err := a.workspaceAdapter().adoptRealRepo(context.Background(), cr); err == nil {
+				return a.composeRepoView(out, a.workspaceAdapter())
+			}
+		}
+		if out, err := a.upsertRepoCanonical(cr); err == nil {
+			return a.composeRepoView(out, a.workspaceAdapter())
+		}
+		return existing
 	}
 
-	repo := Repo{
+	cr := core.Repo{
 		ID:            a.nextID("repo"),
 		Name:          info.Name,
 		Path:          info.Root,
 		BaseBranch:    info.BaseBranch,
 		CurrentBranch: info.CurrentBranch,
 		DetachedHead:  info.DetachedHead,
-		Branches:      info.Branches,
+		Branches:      slices.Clone(info.Branches),
 		NonGit:        !info.IsGit,
-		SubRepos:      subRels,
+		SubRepos:      slices.Clone(subRels),
 		RemoteHost:    info.RemoteHost,
 		RemoteSlug:    info.RemoteSlug,
-		IsDemo:        false,
 	}
-	a.Repos = append([]Repo{repo}, a.Repos...)
-	if !repo.IsDemo {
-		a.persistEngineRepo(repo)
+	a.ensureEngine()
+	out, err := a.workspaceAdapter().adoptRealRepo(context.Background(), cr)
+	if err != nil {
+		return a.composeRepoView(cr, a.workspaceAdapter())
 	}
+	// Newly added repositories appear at the top newest-first, matching the
+	// prior presentation order while keeping canonical order Engine-owned.
+	if len(a.repos()) > 1 {
+		_ = a.workspaceMutator().ReorderRepo(context.Background(), out.ID, 0)
+	}
+	repo := a.composeRepoView(out, a.workspaceAdapter())
 	if allDemo {
-		// Create replacement blank tabs after a.Repos is populated so newBlankTab
+		// Create replacement blank tabs after the repository exists so newBlankTab
 		// picks the right default mode and branch for the newly registered project.
 		for _, p := range a.Panes {
 			p.Tabs = []*ChatTab{a.newBlankTab()}
@@ -856,24 +883,6 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		}
 	}
 	return repo
-}
-
-func (a *App) repoIndexByID(id string) int {
-	for i, r := range a.Repos {
-		if r.ID == id {
-			return i
-		}
-	}
-	return 0
-}
-
-func (a *App) repoByID(id string) *Repo {
-	for i := range a.Repos {
-		if a.Repos[i].ID == id {
-			return &a.Repos[i]
-		}
-	}
-	return nil
 }
 
 func (a *App) repoBranches(r Repo) []string {
@@ -2294,11 +2303,6 @@ func (a *App) checkAgentCLI(p Provider) bool {
 		a.toast(a.agentUnavailableLabel(p))
 	}
 	return installed
-}
-
-// ensureSavedReposRemoved helper used when keeping slices clean.
-func removeRepoByID(repos []Repo, id string) []Repo {
-	return slices.DeleteFunc(repos, func(r Repo) bool { return r.ID == id })
 }
 
 func (th *Thread) closeAgentTUI() <-chan struct{} {

@@ -84,7 +84,7 @@ func TestSessionImportSettings(t *testing.T) {
 			click(a.t("history.selected"))
 			frameUntil(t, tester, "import selected", func() bool { return len(a.Threads) == 3 })
 			th := a.Threads[0]
-			if !th.isQuickChat() || th.hasGitRepo() || th.WorktreePath != "" || th.RepoID != "" || th.SessionID != "mock-2" || th.Title != "Sample 2" || len(th.Messages) != 2 || len(a.Repos) != 0 {
+			if !th.isQuickChat() || th.hasGitRepo() || th.WorktreePath != "" || th.RepoID != "" || th.SessionID != "mock-2" || th.Title != "Sample 2" || len(th.Messages) != 2 || len(a.repos()) != 0 {
 				t.Fatalf("unexpected chat %#v", th)
 			}
 			wantUsage := MessageUsage{InputTokens: 10, OutputTokens: 6, TotalTokens: 16, CachedTokens: 2, ThinkingTokens: 1, ContextUsed: 7, ContextWindow: 100}

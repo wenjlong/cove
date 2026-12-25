@@ -185,6 +185,20 @@ func (w *demoWorkspaceAdapter) Repos() []core.Repo {
 	return out
 }
 
+func (w *demoWorkspaceAdapter) RepoByID(repoID string) (core.Repo, error) {
+	if w == nil || repoID == "" {
+		return core.Repo{}, core.ErrRepoNotFound
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	for _, repo := range w.repos {
+		if repo.ID == repoID {
+			return cloneCoreRepo(repo), nil
+		}
+	}
+	return core.Repo{}, core.ErrRepoNotFound
+}
+
 func (w *demoWorkspaceAdapter) ThreadIDs() []string {
 	if w == nil {
 		return nil
@@ -244,6 +258,18 @@ func (w *demoWorkspaceAdapter) IndexRevision() uint64 {
 	return w.indexRevision.Load()
 }
 
+func (w *demoWorkspaceAdapter) RepoRevision(repoID string) uint64 {
+	if w == nil || repoID == "" {
+		return 0
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if rev := w.repoRevisions[repoID]; rev != nil {
+		return rev.Load()
+	}
+	return 0
+}
+
 func (w *demoWorkspaceAdapter) ThreadRevision(threadID string) uint64 {
 	if w == nil {
 		return 0
@@ -266,6 +292,7 @@ func (w *demoWorkspaceAdapter) UpsertRepo(_ context.Context, in core.Repo) (core
 		if w.repos[i].ID == in.ID {
 			w.repos[i] = cloneCoreRepo(in)
 			w.bumpRepoRevision(in.ID)
+			w.indexRevision.Add(1)
 			return cloneCoreRepo(w.repos[i]), nil
 		}
 	}
@@ -274,6 +301,63 @@ func (w *demoWorkspaceAdapter) UpsertRepo(_ context.Context, in core.Repo) (core
 	w.bumpRepoRevision(in.ID)
 	w.indexRevision.Add(1)
 	return cloneCoreRepo(in), nil
+}
+
+func (w *demoWorkspaceAdapter) RenameRepo(_ context.Context, repoID, name string) (core.Repo, error) {
+	if w == nil || repoID == "" {
+		return core.Repo{}, core.ErrRepoNotFound
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return core.Repo{}, errors.New("repo name is required")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.repos {
+		if w.repos[i].ID == repoID {
+			w.repos[i].Name = name
+			w.bumpRepoRevision(repoID)
+			w.indexRevision.Add(1)
+			return cloneCoreRepo(w.repos[i]), nil
+		}
+	}
+	return core.Repo{}, core.ErrRepoNotFound
+}
+
+func (w *demoWorkspaceAdapter) ReorderRepo(_ context.Context, repoID string, index int) error {
+	if w == nil || repoID == "" {
+		return core.ErrRepoNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	from := -1
+	for i := range w.repos {
+		if w.repos[i].ID == repoID {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		return core.ErrRepoNotFound
+	}
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(w.repos) {
+		index = len(w.repos) - 1
+	}
+	if from != index {
+		moved := w.repos[from]
+		if index < from {
+			copy(w.repos[index+1:from+1], w.repos[index:from])
+		} else {
+			copy(w.repos[from:index], w.repos[from+1:index+1])
+		}
+		w.repos[index] = moved
+		w.bumpRepoRevision(repoID)
+		w.indexRevision.Add(1)
+	}
+	return nil
 }
 
 func (w *demoWorkspaceAdapter) RemoveRepo(_ context.Context, repoID string) error {

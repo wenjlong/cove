@@ -1247,11 +1247,11 @@ func TestCreateBotLinkProjectPicker(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.InitBotsManager(mgr)
-			a.Repos = []Repo{
-				{ID: "r1", Name: "alpha-web", Path: "/workspace/alpha-web"},
-				{ID: "r2", Name: "beta-api", Path: "/workspace/beta-api"},
-				{ID: "r3", Name: "gamma-cli", Path: "/workspace/gamma-cli"},
-			}
+			setTestRepos(t, a,
+				Repo{ID: "r1", Name: "alpha-web", Path: "/workspace/alpha-web"},
+				Repo{ID: "r2", Name: "beta-api", Path: "/workspace/beta-api"},
+				Repo{ID: "r3", Name: "gamma-cli", Path: "/workspace/gamma-cli"},
+			)
 			a.setActivePage("bots")
 			a.openCreateBotModal()
 			tt.Advance(250 * time.Millisecond)
@@ -1325,7 +1325,7 @@ func TestCreateBotProjectsFollowHost(t *testing.T) {
 		}
 		a, tt := newHeadlessApp(dark, locale)
 		defer a.Close()
-		a.Repos = []Repo{{ID: "sample", Name: "local-project", Path: "/mock/local-project"}}
+		setTestRepos(t, a, Repo{ID: "sample", Name: "local-project", Path: "/mock/local-project"})
 		a.hosts.saved = []remote.Host{{Name: "Mock Host", URL: server.URL}}
 		a.setActivePage("bots")
 		a.openCreateBotModal()
@@ -1377,7 +1377,7 @@ func TestCreateBotProjectLoadFailure(t *testing.T) {
 	defer server.Close()
 	a, tt := newHeadlessApp(false, "en")
 	defer a.Close()
-	a.Repos = []Repo{{ID: "sample", Name: "local-project"}}
+	setTestRepos(t, a, Repo{ID: "sample", Name: "local-project"})
 	a.hosts.saved = []remote.Host{{Name: "Mock Host", URL: server.URL}}
 	a.setActivePage("bots")
 	a.openCreateBotModal()

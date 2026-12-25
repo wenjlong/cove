@@ -18,6 +18,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -858,8 +859,8 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddLocalRepo failed: %v", err)
 	}
-	if repo.IsDemo || len(app.Repos) != 1 {
-		t.Fatalf("expected demo repos replaced by 1 real repo, got %+v", app.Repos)
+	if repo.IsDemo || len(app.repos()) != 1 {
+		t.Fatalf("expected demo repos replaced by 1 real repo, got %+v", app.repos())
 	}
 
 	tester := ui.NewTester(app.View, 1320, 840)
@@ -1260,8 +1261,8 @@ func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	app.EnableLiveRuntime()
 	defer app.Close()
 
-	if len(app.Repos) != 0 || len(app.Threads) != 0 {
-		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.Repos), len(app.Threads))
+	if len(app.repos()) != 0 || len(app.Threads) != 0 {
+		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.repos()), len(app.Threads))
 	}
 
 	tester := ui.NewTester(app.View, 1320, 840)
@@ -1566,7 +1567,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 		t.Fatalf("click worktree chevron to collapse: %v", err)
 	}
 	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
-	if !app.WorktreeCardCollapsed[wtKey] {
+	if !app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree group collapsed after clicking worktree chevron")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -1577,7 +1578,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("click worktree chevron to re-expand: %v", err)
 	}
-	if app.WorktreeCardCollapsed[wtKey] {
+	if app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree group expanded after second click")
 	}
 
@@ -1647,14 +1648,14 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("arm 移除仓库 acme/web-console: %v", err)
 	}
-	if len(app.Repos) != 2 {
-		t.Fatalf("first click on 移除仓库 must only arm confirm morph, got %d repos", len(app.Repos))
+	if len(app.repos()) != 2 {
+		t.Fatalf("first click on 移除仓库 must only arm confirm morph, got %d repos", len(app.repos()))
 	}
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("confirm 移除仓库 acme/web-console: %v", err)
 	}
-	if len(app.Repos) != 1 {
-		t.Fatalf("expected 1 repo remaining after confirmed removal, got %d", len(app.Repos))
+	if len(app.repos()) != 1 {
+		t.Fatalf("expected 1 repo remaining after confirmed removal, got %d", len(app.repos()))
 	}
 }
 
@@ -2257,7 +2258,7 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	if err := tester.Click("acme/api-server"); err != nil {
 		t.Fatalf("click acme/api-server to collapse: %v", err)
 	}
-	if !app.RepoCollapsed["repo-1"] {
+	if !app.repoCollapsed("repo-1") {
 		t.Fatalf("expected repo-1 collapsed after clicking header")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -2268,7 +2269,7 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	if err := tester.Click("acme/api-server"); err != nil {
 		t.Fatalf("click acme/api-server to expand: %v", err)
 	}
-	if app.RepoCollapsed["repo-1"] {
+	if app.repoCollapsed("repo-1") {
 		t.Fatalf("expected repo-1 expanded after second click")
 	}
 
@@ -2277,13 +2278,13 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("collapse worktree card: %v", err)
 	}
-	if !app.WorktreeCardCollapsed[wtKey] {
+	if !app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree card %q collapsed", wtKey)
 	}
 	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("expand worktree card: %v", err)
 	}
-	if app.WorktreeCardCollapsed[wtKey] {
+	if app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree card %q expanded", wtKey)
 	}
 
@@ -2497,7 +2498,7 @@ func TestMainDirectoryTerminalDoesNotBlockUI(t *testing.T) {
 		app.ShowOnboarding = false
 		app.LastProvider = ProviderMiMoCode
 		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main", IsDemo: true}
-		app.Repos = []Repo{repo}
+		setTestRepos(t, app, repo)
 		app.Threads = nil
 		app.resetChatPanes()
 
@@ -2655,7 +2656,7 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	app.WorktreeRoot = wtRoot
-	app.Repos = []Repo{{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}}}
+	setTestRepos(t, app, Repo{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}})
 	app.Threads = nil
 	app.resetChatPanes()
 
@@ -2765,8 +2766,8 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 
 	// Selecting the second thread must mark ONLY its own worktree group active.
 	betaID := app.Threads[1].ID
-	groupsA := app.groupThreadsByWorktree(app.Repos[0], []*Thread{app.Threads[0]}, betaID)
-	groupsB := app.groupThreadsByWorktree(app.Repos[1], []*Thread{app.Threads[1]}, betaID)
+	groupsA := app.groupThreadsByWorktree(app.repos()[0], []*Thread{app.Threads[0]}, betaID)
+	groupsB := app.groupThreadsByWorktree(app.repos()[1], []*Thread{app.Threads[1]}, betaID)
 	if groupsA[0].containsActive {
 		t.Fatalf("expected repo-a worktree NOT active when repo-b thread %q is selected", betaID)
 	}
@@ -3052,17 +3053,17 @@ func TestArcUIInteractionsCommandPaletteCopyConfirmAndApprovalKey(t *testing.T) 
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("arm repo confirm morph: %v", err)
 	}
-	if len(app.Repos) != 2 {
+	if len(app.repos()) != 2 {
 		t.Fatalf("expected repo not removed on first click")
 	}
 	tester.Advance(3200 * time.Millisecond)
-	if len(app.Repos) != 2 {
+	if len(app.repos()) != 2 {
 		t.Fatalf("expected repo still present after confirm timeout")
 	}
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("re-arm repo confirm morph after timeout: %v", err)
 	}
-	if len(app.Repos) != 2 {
+	if len(app.repos()) != 2 {
 		t.Fatalf("expected re-arm after 3s timeout, not immediate delete")
 	}
 
@@ -3590,12 +3591,8 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	prefsPath := filepath.Join(t.TempDir(), "prefs.json")
 	app.PrefsPath = prefsPath
-	// Mark repo-2 as non-demo so selections persist immediately to prefsPath.
-	for i := range app.Repos {
-		if app.Repos[i].ID == "repo-2" {
-			app.Repos[i].IsDemo = false
-		}
-	}
+	// Mark repo-2 as real so selections persist immediately to prefsPath.
+	promoteTestRepoReal(t, app, "repo-2")
 
 	// 1. Open New Worktree modal for acme/web-console and pick release/v2 + Antigravity Gemini 4 Neon (High).
 	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
@@ -3622,7 +3619,7 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 
 	// 2. Reopening the modal on the same repo must pre-select release/v2 + Antigravity Gemini 4 Neon.
 	var repo2 Repo
-	for _, r := range app.Repos {
+	for _, r := range app.repos() {
 		if r.ID == "repo-2" {
 			repo2 = r
 		}
@@ -3651,12 +3648,8 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 	app2.DisableLiveTerminal()
 	app2.ApplyPreferences(prefsPath, loaded)
 	// Restore repo2 branches list (in live runtime syncRealRepoAsync populates Branches).
-	for i := range app2.Repos {
-		if app2.Repos[i].ID == "repo-2" {
-			app2.Repos[i].Branches = []string{"main", "release/v2"}
-			repo2 = app2.Repos[i]
-		}
-	}
+	updateTestRepo(t, app2, "repo-2", func(cr *core.Repo) { cr.Branches = []string{"main", "release/v2"} })
+	repo2 = *app2.repoByID("repo-2")
 	app2.openNewWorktreeModal(repo2)
 	if app2.NewWorktree.BaseBranch != "release/v2" {
 		t.Fatalf("expected persisted BaseBranch 'release/v2' after restart, got %q", app2.NewWorktree.BaseBranch)
@@ -3880,12 +3873,7 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
-	for i := range app.Repos {
-		if app.Repos[i].ID == th.RepoID {
-			app.Repos[i].IsDemo = false
-			app.Repos[i].Path = repoDir
-		}
-	}
+	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 
 	msg := &Message{ID: "msg-commit-turn", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
@@ -3928,6 +3916,8 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	}
 
 	// Simulate app restart and confirm the Changed Files card is restored from preferences.json.
+	persistTestThread(t, app, th)
+	app.savePreferences()
 	loaded, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
@@ -4024,12 +4014,7 @@ func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
-	for i := range app.Repos {
-		if app.Repos[i].ID == th.RepoID {
-			app.Repos[i].IsDemo = false
-			app.Repos[i].Path = repoDir
-		}
-	}
+	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 
 	msg := &Message{ID: "msg-turn", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
@@ -5691,7 +5676,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			}
 
 			// 6. Collapsed repo header propagates unread state.
-			app.RepoCollapsed[th2.RepoID] = true
+			app.setRepoCollapsed(th2.RepoID, true)
 			app.markSidebar()
 			tester.Frame()
 			if _, ok := tester.Find("acme/api-server · Unread"); !ok {
@@ -5701,7 +5686,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 				tester.Advance(260 * time.Millisecond)
 				savePNG(t, filepath.Join(dir, "cove-unread-ux-"+theme.name+".png"), tester.Image())
 			}
-			app.RepoCollapsed[th2.RepoID] = false
+			app.setRepoCollapsed(th2.RepoID, false)
 			app.markSidebar()
 			tester.Frame()
 
@@ -5721,7 +5706,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			th2.Unread = false
 			app.Threads = append(app.Threads, th2Sib)
 			wtKey := normalizeWorktreeKey(th2.RepoID, th2.WorktreePath, th2.Branch)
-			app.WorktreeCardCollapsed[wtKey] = true
+			app.setWorktreeCollapsed(wtKey, true)
 			app.markSidebar()
 			tester.Frame()
 			if err := tester.Click(th2.shortBranch() + " · Unread"); err != nil {
@@ -5794,9 +5779,9 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		app.DisableLiveTerminal()
 		app.LocaleOverride = "en"
 		app.ThemeMode = theme
-		app.Repos = []Repo{{ID: "repo", Path: "/mock/project", Name: "Example"}}
+		setTestRepos(t, app, Repo{ID: "repo", Path: "/mock/project", Name: "Example"})
 		app.Threads = []*Thread{{ID: "one", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "First", Workspace: WorkspaceWorktree}, {ID: "two", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "Second", Workspace: WorkspaceWorktree}}
-		groups := app.groupThreadsByWorktree(app.Repos[0], app.Threads, "")
+		groups := app.groupThreadsByWorktree(app.repos()[0], app.Threads, "")
 		if len(groups) != 1 || groups[0].shortBranch != "checkout" {
 			t.Fatalf("unexpected detached groups %+v", groups)
 		}
@@ -5811,9 +5796,12 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 			savePNG(t, filepath.Join(dir, fmt.Sprintf("worktree-%d.png", theme)), tester.Image())
 		}
-		groups = app.groupThreadsByWorktree(app.Repos[0], app.Threads, "")
+		groups = app.groupThreadsByWorktree(app.repos()[0], app.Threads, "")
 		if groups[0].shortBranch != "Shared label" || groups[0].branch != "" || app.Threads[0].Title != "First" {
 			t.Fatalf("renamed group %+v", groups[0])
+		}
+		if got := app.worktreeName(groups[0].key); got != "Shared label" {
+			t.Fatalf("sidecar label = %q", got)
 		}
 		app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 		done := make(chan error, 1)
@@ -5822,8 +5810,11 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved, err := config.Load(app.PrefsPath)
-		if err != nil || saved.Sidebar.WorktreeNames[groups[0].key] != "Shared label" {
-			t.Fatalf("saved labels %v: %v", saved.Sidebar.WorktreeNames, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Sidebar.WorktreeNames) != 0 {
+			t.Fatalf("ephemeral worktree labels were persisted: %v", saved.Sidebar.WorktreeNames)
 		}
 	}
 }

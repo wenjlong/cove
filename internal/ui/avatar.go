@@ -118,7 +118,7 @@ func (a *App) renderRepoMenu(pal components.Palette) {
 			return
 		}
 		const width = 224
-		height := float32(110)
+		height := float32(180)
 		if repo.AvatarPath != "" {
 			height += 32
 		}
@@ -137,15 +137,22 @@ func (a *App) renderRepoMenu(pal components.Palette) {
 			components.MenuItem(pal, "repo-rename-"+menu.id, icons.edit, a.t("menu.rename"), "", nil).OnClick(func() {
 				a.closeRepoMenu()
 				a.RenameTab = RenameTabState{Open: true, Draft: repo.Name, Apply: func(name string) {
-					if r := a.repoByID(menu.id); r != nil {
-						if name == "" {
-							name = filepath.Base(r.Path)
-						}
-						r.Name = name
-					}
+					a.renameRepo(menu.id, name)
 				}}
 				a.markOverlays()
 			})
+			upLabel := a.t("sidebar.moveRepoUp")
+			downLabel := a.t("sidebar.moveRepoDown")
+			components.MenuItem(pal, "repo-move-up-"+menu.id, icons.arrowUp, upLabel, "", nil).
+				OnClick(func() {
+					a.closeRepoMenu()
+					a.reorderRepo(menu.id, -1)
+				})
+			components.MenuItem(pal, "repo-move-down-"+menu.id, icons.arrowDown, downLabel, "", nil).
+				OnClick(func() {
+					a.closeRepoMenu()
+					a.reorderRepo(menu.id, 1)
+				})
 			components.MenuItem(pal, "repo-avatar-change-"+menu.id, icons.edit, a.t("sidebar.repoAvatarChange"), "", nil).
 				OnClick(func() {
 					a.closeRepoMenu()
@@ -209,9 +216,14 @@ func (a *App) chooseRepoAvatar(id string) {
 }
 
 func (a *App) setRepoAvatar(id, path string) {
-	if repo := a.repoByID(id); repo != nil && repo.AvatarPath != path {
-		repo.AvatarPath = path
-		a.savePreferences()
-		a.markSidebar()
+	cr, err := a.workspaceReader().RepoByID(id)
+	if err != nil || cr.AvatarPath == path {
+		return
 	}
+	cr.AvatarPath = path
+	if _, err := a.upsertRepoCanonical(cr); err != nil {
+		return
+	}
+	a.savePreferences()
+	a.markSidebar()
 }

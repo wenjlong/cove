@@ -575,7 +575,7 @@ func TestDesktopQueuedAutoDrainRunsFinishHookAndInlineDiff(t *testing.T) {
 	th.BaseBranch = "main"
 	th.WorktreePath = repoDir
 	th.Workspace = WorkspaceMainRepo
-	app.Repos = append(app.Repos, Repo{ID: "repo-inline", Name: "inline", Path: repoDir, BaseBranch: "main"})
+	appendTestRepos(t, app, Repo{ID: "repo-inline", Name: "inline", Path: repoDir, BaseBranch: "main"})
 	app.Sync()
 	tester.Frame()
 

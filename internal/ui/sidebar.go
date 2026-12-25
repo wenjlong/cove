@@ -77,42 +77,29 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 func (a *App) setProjectTreeCollapsed(collapsed bool) {
 	// Keep the repository names visible after folding their descendants.
 	a.ProjectsSectionCollapsed = false
-	if a.RepoCollapsed == nil {
-		a.RepoCollapsed = make(map[string]bool)
-	}
-	if a.WorktreeCardCollapsed == nil {
-		a.WorktreeCardCollapsed = make(map[string]bool)
-	}
-	affected := make(map[string]bool, len(a.Repos))
-	for _, repo := range a.Repos {
+	repos := a.repos()
+	affected := make(map[string]bool, len(repos))
+	for _, repo := range repos {
 		// Pinned projects live under the Pinned section; keep bulk Projects disclosure scoped to unpinned repos.
 		if repo.Pinned {
 			continue
 		}
 		affected[repo.ID] = true
-		if collapsed {
-			a.RepoCollapsed[repo.ID] = true
-		} else {
-			delete(a.RepoCollapsed, repo.ID)
-		}
+		a.setRepoCollapsed(repo.ID, collapsed)
 	}
 	for _, th := range a.Threads {
 		if th != nil && affected[th.RepoID] {
-			if collapsed {
-				a.WorktreeCardCollapsed[worktreeGroupKey(th)] = true
-			} else {
-				delete(a.WorktreeCardCollapsed, worktreeGroupKey(th))
-			}
+			a.setWorktreeCollapsed(worktreeGroupKey(th), collapsed)
 		}
 	}
 	a.markSidebar()
 }
 
 func (a *App) setRepoSessionsCollapsed(repoID string, collapsed bool) {
-	a.RepoCollapsed[repoID] = false
+	a.setRepoCollapsed(repoID, false)
 	for _, th := range a.Threads {
 		if th != nil && th.RepoID == repoID {
-			a.WorktreeCardCollapsed[worktreeGroupKey(th)] = collapsed
+			a.setWorktreeCollapsed(worktreeGroupKey(th), collapsed)
 		}
 	}
 	a.markSidebar()
@@ -132,7 +119,7 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 		return
 	}
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(g.repo.ID)
+	a.selectTabRepo(tab, g.repo.ID)
 	if g.isMainRepo {
 		tab.NewSessionMode = NewSessionMainRepo
 		tab.clearWorktreeTarget()
@@ -144,9 +131,7 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 		tab.TargetWorktreePath = g.worktreePath
 		tab.TargetIsDemo = g.isDemo
 	}
-	if a.WorktreeCardCollapsed != nil {
-		a.WorktreeCardCollapsed[g.key] = false
-	}
+	a.setWorktreeCollapsed(g.key, false)
 	a.Sync()
 }
 
@@ -323,16 +308,20 @@ type sidebarSnapshot struct {
 }
 
 func (a *App) togglePinRepo(id string) {
-	if repo := a.repoByID(id); repo != nil {
-		repo.Pinned = !repo.Pinned
-		if repo.Pinned {
-			// Reveal the newly pinned project immediately instead of hiding it inside a collapsed Pinned section.
-			a.PinnedSectionCollapsed = false
-		}
-		a.persistEngineRepo(*repo)
-		a.savePreferences()
-		a.markSidebar()
+	cr, err := a.workspaceReader().RepoByID(id)
+	if err != nil {
+		return
 	}
+	cr.Pinned = !cr.Pinned
+	if cr.Pinned {
+		// Reveal the newly pinned project immediately instead of hiding it inside a collapsed Pinned section.
+		a.PinnedSectionCollapsed = false
+	}
+	if _, err := a.upsertRepoCanonical(cr); err != nil {
+		return
+	}
+	a.savePreferences()
+	a.markSidebar()
 }
 
 func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSnapshot) {
@@ -349,10 +338,11 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 	var pinnedRepos, unpinnedRepos []Repo
 	pinnedCollapsed := q == "" && a.PinnedSectionCollapsed
 	projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
-	byRepo := make(map[string]*sidebarProject, len(a.Repos))
-	reposByID := make(map[string]Repo, len(a.Repos))
-	// New chat tabs store indexes into a.Repos, so partition into sidebar sections without reordering a.Repos.
-	for _, repo := range a.Repos {
+	repos := a.repos()
+	byRepo := make(map[string]*sidebarProject, len(repos))
+	reposByID := make(map[string]Repo, len(repos))
+	// Partition canonical repository order into sidebar sections without reordering it.
+	for _, repo := range repos {
 		byRepo[repo.ID] = &sidebarProject{}
 		reposByID[repo.ID] = repo
 		if repo.Pinned {
@@ -375,7 +365,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		if project != nil && !repoSectionCollapsed && q == "" {
 			project.hasSessions = true
 			if !project.hasExpandedWorktree {
-				project.hasExpandedWorktree = !a.WorktreeCardCollapsed[worktreeGroupKey(th)]
+				project.hasExpandedWorktree = !a.worktreeCollapsed(worktreeGroupKey(th))
 			}
 		}
 		if !threadMatchesSidebarFilter(th, statusFilter, q) {
@@ -420,7 +410,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		projFolded := false
 		if id == "Projects" && q == "" && count != 0 {
 			projFolded = folded || !slices.ContainsFunc(unpinnedRepos, func(repo Repo) bool {
-				return !a.RepoCollapsed[repo.ID]
+				return !a.repoCollapsed(repo.ID)
 			})
 		}
 		secThreads := snap.sectionThreads[id]
@@ -480,17 +470,11 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		}
 	}
 	addRepos := func(repos []Repo) {
-		if a.RepoCollapsed == nil {
-			a.RepoCollapsed = map[string]bool{}
-		}
-		if a.WorktreeCardCollapsed == nil {
-			a.WorktreeCardCollapsed = map[string]bool{}
-		}
 		for _, repo := range repos {
 			project := byRepo[repo.ID]
 			groups := a.groupThreadsByWorktree(repo, project.matched, activeID)
 			active := slices.ContainsFunc(groups, func(g *worktreeGroup) bool { return g.containsActive })
-			collapsed := q == "" && a.RepoCollapsed[repo.ID]
+			collapsed := q == "" && a.repoCollapsed(repo.ID)
 			repoUnread := collapsed && slices.ContainsFunc(project.matched, func(th *Thread) bool { return th != nil && th.Unread })
 			rows = append(rows, sidebarRow{
 				key:           "repo-" + repo.ID,
@@ -518,7 +502,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			}
 			for i, g := range groups {
 				snap.groupsByKey[g.key] = g
-				folded := q == "" && a.WorktreeCardCollapsed[g.key]
+				folded := q == "" && a.worktreeCollapsed(g.key)
 				last := i == len(groups)-1
 				var firstThread *Thread
 				var wtAdded, wtDeleted int
@@ -594,7 +578,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		addRepos(pinnedRepos)
 	}
 	projectsEmptyKey := "sidebar.emptyReposTitle"
-	if len(a.Repos) > 0 && len(unpinnedRepos) == 0 {
+	if len(repos) > 0 && len(unpinnedRepos) == 0 {
 		projectsEmptyKey = "sidebar.allProjectsPinned"
 	}
 	if addSection("Projects", len(unpinnedRepos), a.ProjectsSectionCollapsed, projectsEmptyKey, a.t("sidebar.addRepoTitle")) {
@@ -781,7 +765,7 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 		s.Hover(s.Background(pal.SurfaceHover)),
 		components.HoverTransition,
 	).OnClick(func() {
-		a.RepoCollapsed[repo.ID] = !a.RepoCollapsed[repo.ID]
+		a.setRepoCollapsed(repo.ID, !a.repoCollapsed(repo.ID))
 		a.markSidebar()
 	})
 	repoHdr.OnPointer(func(ev ui.PointerEvent) {
@@ -1037,7 +1021,7 @@ func (a *App) renderSidebarSectionHeader(
 
 func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, activeThreadID string, searching, cardCollapsed bool) {
 	toggleSessions := func() {
-		a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
+		a.setWorktreeCollapsed(g.key, !a.worktreeCollapsed(g.key))
 		a.markSidebar()
 	}
 	target := g.threads[0]
@@ -1212,14 +1196,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					action("wt-rename-", a.tf("sidebar.renameWorktree", map[string]any{"branch": g.shortBranch}), icons.edit, func() {
 						key := g.key
 						a.RenameTab = RenameTabState{Open: true, Draft: g.shortBranch, Apply: func(name string) {
-							if name == "" {
-								delete(a.WorktreeNames, key)
-								return
-							}
-							if a.WorktreeNames == nil {
-								a.WorktreeNames = make(map[string]string)
-							}
-							a.WorktreeNames[key] = name
+							a.setWorktreeName(key, name)
 						}}
 						a.markOverlays()
 					})

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -456,7 +457,8 @@ func (e *Engine) UpsertRepo(in Repo) Repo {
 	e.mu.Lock()
 	var saved *config.SavedRepo
 	for i := range e.repos {
-		if e.repos[i].ID != in.ID && filepath.Clean(e.repos[i].Path) != filepath.Clean(in.Path) {
+		samePath := in.Path != "" && e.repos[i].Path != "" && filepath.Clean(e.repos[i].Path) == filepath.Clean(in.Path)
+		if e.repos[i].ID != in.ID && !samePath {
 			continue
 		}
 		if e.repos[i].ID == in.ID {
@@ -473,15 +475,86 @@ func (e *Engine) UpsertRepo(in Repo) Repo {
 		out := in
 		out.saved = saved
 		e.persistLocked()
+		e.bumpRepoRevision(in.ID)
 		e.mu.Unlock()
-		e.publishEvent("repo.added", out)
-		return out
+		e.publishEvent("repo.added", cloneRepo(out))
+		return cloneRepo(out)
 	}
 	cp := in
 	cp.saved = saved
 	e.repos = append(e.repos, cp)
 	e.persistLocked()
+	e.bumpRepoRevision(in.ID)
 	e.mu.Unlock()
-	e.publishEvent("repo.added", cp)
-	return cp
+	e.publishEvent("repo.added", cloneRepo(cp))
+	return cloneRepo(cp)
+}
+
+// RenameRepo changes a repository's display name and persists the change.
+func (e *Engine) RenameRepo(_ context.Context, repoID, name string) (Repo, error) {
+	if e == nil {
+		return Repo{}, ErrRepoNotFound
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Repo{}, errors.New("repo name is required")
+	}
+	e.mu.Lock()
+	var updated *Repo
+	for i := range e.repos {
+		if e.repos[i].ID == repoID {
+			e.repos[i].Name = name
+			e.persistLocked()
+			e.bumpRepoRevision(repoID)
+			cp := cloneRepo(e.repos[i])
+			updated = &cp
+			break
+		}
+	}
+	e.mu.Unlock()
+	if updated == nil {
+		return Repo{}, ErrRepoNotFound
+	}
+	e.publishEvent("repo.added", cloneRepo(*updated))
+	return cloneRepo(*updated), nil
+}
+
+// ReorderRepo moves repoID to index in canonical presentation order and
+// persists the resulting repository index.
+func (e *Engine) ReorderRepo(_ context.Context, repoID string, index int) error {
+	if e == nil {
+		return ErrRepoNotFound
+	}
+	e.mu.Lock()
+	from := -1
+	for i := range e.repos {
+		if e.repos[i].ID == repoID {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		e.mu.Unlock()
+		return ErrRepoNotFound
+	}
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(e.repos) {
+		index = len(e.repos) - 1
+	}
+	if from != index {
+		moved := e.repos[from]
+		if index < from {
+			copy(e.repos[index+1:from+1], e.repos[index:from])
+		} else {
+			copy(e.repos[from:index], e.repos[from+1:index+1])
+		}
+		e.repos[index] = moved
+		e.bumpRepoRevision(repoID)
+		e.persistLocked()
+	}
+	e.mu.Unlock()
+	e.publishEvent("workspace.updated", nil)
+	return nil
 }

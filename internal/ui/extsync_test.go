@@ -78,8 +78,8 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 	if sum1.ReposAdded != 1 || sum1.ThreadsAdded != 1 || sum1.ThreadsUpdated != 0 {
 		t.Fatalf("first sync summary = %+v, want repos=1 added=1 updated=0", sum1)
 	}
-	if len(app.Repos) != 1 || app.Repos[0].Path != repoDir || app.Repos[0].ExternalSource != "t3code" {
-		t.Fatalf("unexpected repos after first sync: %+v", app.Repos)
+	if len(app.repos()) != 1 || app.repos()[0].Path != repoDir || app.repos()[0].ExternalSource != "t3code" {
+		t.Fatalf("unexpected repos after first sync: %+v", app.repos())
 	}
 	if len(app.Threads) != 1 {
 		t.Fatalf("expected 1 thread, got %d", len(app.Threads))
@@ -151,8 +151,8 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 	if !reloaded.externalSyncOptions().SkipOrcaFolders {
 		t.Fatal("lost Orca folder filter")
 	}
-	if len(reloaded.Repos) != 1 || reloaded.Repos[0].ExternalSource != "t3code" || reloaded.Repos[0].ExternalID != "p-1" {
-		t.Fatalf("reloaded repo missing external metadata: %+v", reloaded.Repos)
+	if len(reloaded.repos()) != 1 || reloaded.repos()[0].ExternalSource != "t3code" || reloaded.repos()[0].ExternalID != "p-1" {
+		t.Fatalf("reloaded repo missing external metadata: %+v", reloaded.repos())
 	}
 	if len(reloaded.Threads) != 1 || reloaded.Threads[0].ExternalID != "th-1" || reloaded.Threads[0].SessionID != "codex-native-1" {
 		t.Fatalf("reloaded thread missing external metadata: %+v", reloaded.Threads)
@@ -225,8 +225,8 @@ func TestExternalSyncSettingsAndCommandPaletteFlow(t *testing.T) {
 	frameUntil(t, tester, "external sync finished", func() bool {
 		return !app.ExternalSync.Syncing && app.ExternalSync.LastSummary != nil
 	})
-	if len(app.Repos) != 1 || len(app.Threads) != 1 || app.Threads[0].SessionID != "claude-native-55" {
-		t.Fatalf("expected Orca repo & thread imported, repos=%d threads=%d", len(app.Repos), len(app.Threads))
+	if len(app.repos()) != 1 || len(app.Threads) != 1 || app.Threads[0].SessionID != "claude-native-55" {
+		t.Fatalf("expected Orca repo & thread imported, repos=%d threads=%d", len(app.repos()), len(app.Threads))
 	}
 	if !tester.HasText("已同步 1 个新项目、1 个新会话、更新 0 个会话。") {
 		t.Fatalf("expected sync summary rendered in Settings")

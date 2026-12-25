@@ -657,6 +657,7 @@ func (a *App) Sync() {
 	if !a.canSyncSignals() {
 		return
 	}
+	a.reconcileWorkspaceInvalidation(false)
 	a.syncScalarSignals()
 	bumpSig(a.sig.sidebarRev)
 	bumpSig(a.sig.tabsRev)

@@ -9,7 +9,11 @@ import (
 // RepoSidecar stores ephemeral desktop state attached to one repository ID.
 // It is never persisted, synced, or treated as domain truth.
 type RepoSidecar struct {
-	ScanSeq uint64
+	ScanSeq            uint64
+	Collapsed          bool
+	WorktreeNames      map[string]string
+	CollapsedWorktrees map[string]bool
+	Selected           bool
 }
 
 // ThreadSidecar stores ephemeral desktop state attached to one canonical

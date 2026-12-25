@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "{name} のプロジェクトオプション",
   "sidebar.pinRepo": "プロジェクトをピン留め",
   "sidebar.unpinRepo": "プロジェクトのピン留めを解除",
+  "sidebar.moveRepoUp": "プロジェクトを上へ移動",
+  "sidebar.moveRepoDown": "プロジェクトを下へ移動",
   "sidebar.repoAvatarChange": "プロジェクトアイコンを変更",
   "sidebar.repoAvatarReset": "プロジェクトアイコンをリセット",
   "sidebar.repoAvatarInvalid": "プロジェクトアイコンの画像を開けませんでした。",

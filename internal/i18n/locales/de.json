@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "Projektoptionen für {name}",
   "sidebar.pinRepo": "Projekt anpinnen",
   "sidebar.unpinRepo": "Projekt loslösen",
+  "sidebar.moveRepoUp": "Projekt nach oben",
+  "sidebar.moveRepoDown": "Projekt nach unten",
   "sidebar.repoAvatarChange": "Projektsymbol ändern",
   "sidebar.repoAvatarReset": "Projektsymbol zurücksetzen",
   "sidebar.repoAvatarInvalid": "Das Bild für das Projektsymbol konnte nicht geöffnet werden.",

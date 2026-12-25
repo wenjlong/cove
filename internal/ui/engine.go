@@ -32,10 +32,13 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		}
 		return eng
 	}
+	initialPrefs := a.hydratePrefs
+	a.hydratePrefs = nil
 	bus := a.ensureRemoteBus()
 	eng, err := core.NewEngine(core.Options{
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
+		InitialPrefs:           initialPrefs,
 		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
 		DisableDefaultRunner:   a.Runner == nil,
@@ -74,6 +77,6 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.engineMu.Unlock()
 	a.workspaceAdapter().setEngine(eng)
 	a.configureEnginePersistence(eng)
-	a.muteEngineEcho(func() { a.seedEngineFromDesktopState(eng) })
+	a.muteEngineEcho(func() { a.adoptDesktopThreadsIntoEngine(eng) })
 	return eng
 }

@@ -64,8 +64,8 @@ func (a *App) seedEngineForTest(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
-	for i := len(a.Repos) - 1; i >= 0; i-- {
-		r := a.Repos[i]
+	for i := len(a.repos()) - 1; i >= 0; i-- {
+		r := a.repos()[i]
 		if !r.IsDemo {
 			eng.UpsertRepo(engineRepoRecord(r))
 		}

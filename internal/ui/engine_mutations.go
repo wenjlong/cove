@@ -317,22 +317,16 @@ func engineToolFromView(item *ToolCallItem) core.ToolCall {
 	}
 }
 
-// seedEngineFromDesktopState adopts any pre-existing in-memory desktop repos
-// and threads (for example ApplyPreferences loaded before the Engine existed)
-// into a newly created Engine once. Demo fixtures are never registered.
-func (a *App) seedEngineFromDesktopState(eng *core.Engine) {
+// adoptDesktopThreadsIntoEngine carries pre-existing desktop-owned thread views
+// into a newly created Engine once. Repositories are never copied from desktop
+// state: persisted repositories are restored exclusively through Engine
+// hydration.
+func (a *App) adoptDesktopThreadsIntoEngine(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
 	a.seedEngineHostSettings(eng)
 	ws := a.workspaceAdapter()
-	// Seed in desktop display order. The read seam preserves this order for
-	// already-rendered repositories while keeping canonical insertion order.
-	for _, r := range a.Repos {
-		if !r.IsDemo {
-			_, _ = ws.adoptRealRepo(context.Background(), engineRepoRecord(r))
-		}
-	}
 	for _, th := range a.Threads {
 		if th == nil || th.IsDemo {
 			continue
@@ -342,19 +336,6 @@ func (a *App) seedEngineFromDesktopState(eng *core.Engine) {
 		}
 		_, _ = ws.adoptRealThread(context.Background(), engineThreadRecord(a, th))
 	}
-}
-
-// persistEngineRepo records a desktop repository inspection result through
-// the workspace mutation seam, without mutating demo fixtures.
-func (a *App) persistEngineRepo(r Repo) core.Repo {
-	if a == nil || r.IsDemo {
-		return core.Repo{}
-	}
-	if a.ensureEngine() == nil {
-		return core.Repo{}
-	}
-	out, _ := a.workspaceAdapter().adoptRealRepo(context.Background(), engineRepoRecord(r))
-	return out
 }
 
 // ensureEngineThread returns the Engine that owns t, registering a

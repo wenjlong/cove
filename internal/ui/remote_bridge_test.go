@@ -147,7 +147,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	app.Runner = syntheticRemoteRunner{}
-	app.Repos = []Repo{{ID: "r1", Name: "demo", Path: tmp, BaseBranch: "main"}}
+	setTestRepos(t, app, Repo{ID: "r1", Name: "demo", Path: tmp, BaseBranch: "main"})
 	app.Threads = []*Thread{{
 		ID:           "th-live-1",
 		RepoID:       "r1",
@@ -484,7 +484,7 @@ func TestDesktopRemoteSnapshotIncludesBaseBranchForNonGitWorkspace(t *testing.T)
 	app := NewApp()
 	app.DisableLiveTerminal()
 	defer app.Close()
-	app.Repos = []Repo{{ID: "notes", Name: "Notes", Path: t.TempDir(), NonGit: true}}
+	setTestRepos(t, app, Repo{ID: "notes", Name: "Notes", Path: t.TempDir(), NonGit: true})
 	auth, err := remote.NewAuthStore("")
 	if err != nil {
 		t.Fatal(err)

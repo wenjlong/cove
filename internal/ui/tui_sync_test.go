@@ -445,8 +445,8 @@ func TestAppCloseSyncsTUIAndPersistsAcrossRestart(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.PrefsPath = prefsPath
 	app.ShowOnboarding = false
-	for i := range app.Repos {
-		app.Repos[i].IsDemo = false
+	for _, r := range app.repos() {
+		promoteTestRepoReal(t, app, r.ID)
 	}
 
 	th := app.activeThread()

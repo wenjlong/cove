@@ -34,7 +34,7 @@ func (a *App) onEngineEvent(ev core.Event) {
 	case "repo.added", "repo.removed":
 		a.postOnUI(func() {
 			a.renderReposFromWorkspace()
-			a.reconcileWorkspaceInvalidation(false)
+			a.reconcileWorkspaceInvalidation(true)
 			a.markSidebar()
 		})
 	case "workspace.updated":

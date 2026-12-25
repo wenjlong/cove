@@ -27,10 +27,10 @@ func TestCreateBotDuplicateProjectNames(t *testing.T) {
 			a.InitBotsManager(mgr)
 			first := filepath.Join(t.TempDir(), "one", "sample")
 			second := filepath.Join(t.TempDir(), "two", "sample")
-			a.Repos = []Repo{
-				{ID: "two", Name: "sample", Path: second},
-				{ID: "one", Name: "sample", Path: first},
-			}
+			setTestRepos(t, a,
+				Repo{ID: "two", Name: "sample", Path: second},
+				Repo{ID: "one", Name: "sample", Path: first},
+			)
 			a.setActivePage("bots")
 			a.openCreateBotModal()
 			tt.Advance(250 * time.Millisecond)

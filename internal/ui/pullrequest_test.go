@@ -34,7 +34,7 @@ func setupPRApp(t *testing.T, locale string, theme int) (*App, *ui.Tester) {
 	t.Cleanup(a.Close)
 	a.LocaleOverride = locale
 	a.ThemeMode = theme
-	a.Repos = []Repo{{ID: "repo", Name: "mock-project", Path: "/tmp/mock-project", RemoteHost: "github.com", RemoteSlug: "example-owner/mock-project", IsDemo: true}}
+	setTestRepos(t, a, Repo{ID: "repo", Name: "mock-project", Path: "/tmp/mock-project", RemoteHost: "github.com", RemoteSlug: "example-owner/mock-project", IsDemo: true})
 	a.Threads = []*Thread{{ID: "widgets", RepoID: "repo", WorktreePath: "/tmp/mock-project/feature", Branch: "fix/widgets", Title: "Validate widgets", IsDemo: true, Provider: ProviderCodex, Status: StatusReady,
 		Messages: []*Message{{ID: "reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}},
 		{ID: "unrelated", RepoID: "repo", WorktreePath: "/tmp/mock-project/other", Branch: "other", Title: "Other work", IsDemo: true, Provider: ProviderClaude}}
@@ -214,7 +214,7 @@ func TestPullRequestForkUsesHeadRepository(t *testing.T) {
 	if tester.HasText(a.t("pr.fix")) {
 		t.Fatal("offered repairs in another repository with the same branch name")
 	}
-	a.Repos[0].RemoteSlug = "fixture-fork/mock-project"
+	setTestRepoRemote(t, a, "repo", "github.com", "fixture-fork/mock-project")
 	a.Sync()
 	tester.Frame()
 	if !tester.HasText(a.t("pr.fix")) {

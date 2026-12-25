@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "{name} 的專案選項",
   "sidebar.pinRepo": "置頂專案",
   "sidebar.unpinRepo": "取消置頂專案",
+  "sidebar.moveRepoUp": "上移專案",
+  "sidebar.moveRepoDown": "下移專案",
   "sidebar.repoAvatarChange": "更換專案頭像",
   "sidebar.repoAvatarReset": "重設專案頭像",
   "sidebar.repoAvatarInvalid": "無法開啟專案頭像圖片。",

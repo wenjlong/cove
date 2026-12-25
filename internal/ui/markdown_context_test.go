@@ -209,7 +209,7 @@ func TestMarkdownLinkOptionsBindsPreviewResolveAndEmptyWorktree(t *testing.T) {
 				RemoteHost: "github.com",
 				RemoteSlug: "other/project",
 			}
-			app.Repos = append(app.Repos, otherRepo)
+			appendTestRepos(t, app, otherRepo)
 			otherThread := &Thread{ID: "th-other", RepoID: otherRepo.ID, WorktreePath: otherRepo.Path}
 			otherOpts := app.markdownLinkOptions(&app.MarkdownOpts, nil, otherThread)
 			if dest, ok := otherOpts.Resolve(ref); !ok || dest != "https://github.com/other/project/issues/99" {
@@ -567,10 +567,7 @@ func TestDiffPanelMarkdownPreviewResolvesRelativeToFileDir(t *testing.T) {
 		wt := t.TempDir()
 		th := app.activeThread()
 		th.WorktreePath = wt
-		if repo := app.repoByID(th.RepoID); repo != nil {
-			repo.RemoteHost = "github.com"
-			repo.RemoteSlug = "acme/docs-repo"
-		}
+		setTestRepoRemote(t, app, th.RepoID, "github.com", "acme/docs-repo")
 
 		docsDir := filepath.Join(wt, "docs")
 		if err := os.MkdirAll(docsDir, 0o755); err != nil {

@@ -96,7 +96,7 @@ func TestDesktopNotificationQuestionAfterTurn(t *testing.T) {
 
 func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 	a, got := newNotificationTestApp("en")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/service", Path: "/tmp/example-service"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/service", Path: "/tmp/example-service"})
 	th := &Thread{
 		ID:         "th-1",
 		RepoID:     "repo-1",
@@ -145,7 +145,7 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 
 func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 	a, got := newNotificationTestApp("zh-Hans")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/web", Path: "/tmp/example-web"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/web", Path: "/tmp/example-web"})
 	th := &Thread{
 		ID:         "th-2",
 		RepoID:     "repo-1",
@@ -194,7 +194,7 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 
 func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 	a, got := newNotificationTestApp("en")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"})
 	th := &Thread{
 		ID:         "th-3",
 		RepoID:     "repo-1",
@@ -250,7 +250,7 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 
 func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 	a, got := newNotificationTestApp("en")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"})
 	th := &Thread{
 		ID:         "th-4",
 		RepoID:     "repo-1",
@@ -300,7 +300,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 	a, got := newNotificationTestApp("zh-Hans")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/core", Path: "/tmp/example-core"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/core", Path: "/tmp/example-core"})
 	th := &Thread{
 		ID:         "th-5",
 		RepoID:     "repo-1",

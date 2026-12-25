@@ -193,20 +193,25 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		return summary
 	}
 
-	// Build lookup maps for existing non-demo repos.
-	repoIdxByExt := make(map[string]int, len(a.Repos))
-	repoIdxByPath := make(map[string]int, len(a.Repos))
-	for i, r := range a.Repos {
-		if r.IsDemo {
-			continue
-		}
-		if r.ExternalSource != "" && r.ExternalID != "" {
-			repoIdxByExt[r.ExternalSource+"\x00"+r.ExternalID] = i
-		}
-		if np := normalizeDirPath(r.Path); np != "" {
-			repoIdxByPath[np] = i
+	// Build lookup maps for existing non-demo repos by ID.
+	repoIDByExt := make(map[string]string)
+	repoIDByPath := make(map[string]string)
+	indexRepos := func() {
+		repoIDByExt = make(map[string]string)
+		repoIDByPath = make(map[string]string)
+		for _, r := range a.repos() {
+			if r.IsDemo {
+				continue
+			}
+			if r.ExternalSource != "" && r.ExternalID != "" {
+				repoIDByExt[r.ExternalSource+"\x00"+r.ExternalID] = r.ID
+			}
+			if np := normalizeDirPath(r.Path); np != "" {
+				repoIDByPath[np] = r.ID
+			}
 		}
 	}
+	indexRepos()
 
 	var newRepos []Repo
 	ensureRepo := func(src extsync.Source, extID, name, rawPath string, nonGit bool) (string, bool) {
@@ -216,18 +221,19 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		}
 		extKey := string(src) + "\x00" + extID
 		if extID != "" {
-			if idx, ok := repoIdxByExt[extKey]; ok {
-				return a.Repos[idx].ID, true
+			if id, ok := repoIDByExt[extKey]; ok {
+				return id, true
 			}
 		}
-		if idx, ok := repoIdxByPath[np]; ok {
-			if a.Repos[idx].ExternalSource == "" && extID != "" {
-				a.Repos[idx].ExternalSource = string(src)
-				a.Repos[idx].ExternalID = extID
-				repoIdxByExt[extKey] = idx
-				a.persistEngineRepo(a.Repos[idx])
+		if id, ok := repoIDByPath[np]; ok {
+			if cr, err := a.workspaceReader().RepoByID(id); err == nil && cr.ExternalSource == "" && extID != "" {
+				cr.ExternalSource = string(src)
+				cr.ExternalID = extID
+				if out, err := a.upsertRepoCanonical(cr); err == nil {
+					repoIDByExt[extKey] = out.ID
+				}
 			}
-			return a.Repos[idx].ID, true
+			return id, true
 		}
 		if strings.TrimSpace(name) == "" {
 			name = filepath.Base(np)
@@ -242,7 +248,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		} else {
 			base = ""
 		}
-		r := Repo{
+		cr := core.Repo{
 			ID:             a.nextID("repo"),
 			Name:           strings.TrimSpace(name),
 			Path:           np,
@@ -251,33 +257,25 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 			NonGit:         nonGit,
 			ExternalSource: string(src),
 			ExternalID:     extID,
-			IsDemo:         false,
 		}
 		// Strip demo seed fixtures before adding the first real imported repo.
 		if summary.ReposAdded == 0 && summary.ThreadsAdded == 0 {
 			a.clearDemoData()
-			// Re-index existing repos after clearing demo entries.
-			repoIdxByExt = make(map[string]int, len(a.Repos))
-			repoIdxByPath = make(map[string]int, len(a.Repos))
-			for i, ex := range a.Repos {
-				if ex.ExternalSource != "" && ex.ExternalID != "" {
-					repoIdxByExt[ex.ExternalSource+"\x00"+ex.ExternalID] = i
-				}
-				if p := normalizeDirPath(ex.Path); p != "" {
-					repoIdxByPath[p] = i
-				}
-			}
+			indexRepos()
 		}
-		a.Repos = append(a.Repos, r)
-		a.persistEngineRepo(r)
-		idx := len(a.Repos) - 1
+		a.ensureEngine()
+		out, err := a.workspaceAdapter().adoptRealRepo(context.Background(), cr)
+		if err != nil {
+			return "", false
+		}
+		r := a.composeRepoView(out, a.workspaceAdapter())
 		if extID != "" {
-			repoIdxByExt[extKey] = idx
+			repoIDByExt[extKey] = out.ID
 		}
-		repoIdxByPath[np] = idx
+		repoIDByPath[np] = out.ID
 		newRepos = append(newRepos, r)
 		summary.ReposAdded++
-		return r.ID, true
+		return out.ID, true
 	}
 
 	// 1. Merge projects / repos.
@@ -316,26 +314,21 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		var repo *Repo
 		extRepoKey := string(ext.Source) + "\x00" + ext.RepoExternalID
 		if ext.RepoExternalID != "" {
-			if idx, ok := repoIdxByExt[extRepoKey]; ok {
-				repoID = a.Repos[idx].ID
-				repo = &a.Repos[idx]
+			if id, ok := repoIDByExt[extRepoKey]; ok {
+				repoID = id
+				repo = a.repoByID(id)
 			}
 		}
 		if repo == nil && repoPath != "" {
-			if idx, ok := repoIdxByPath[repoPath]; ok {
-				repoID = a.Repos[idx].ID
-				repo = &a.Repos[idx]
+			if id, ok := repoIDByPath[repoPath]; ok {
+				repoID = id
+				repo = a.repoByID(id)
 			}
 		}
 		if repo == nil && repoPath != "" && isExistingDir(repoPath) {
 			if id, ok := ensureRepo(ext.Source, ext.RepoExternalID, filepath.Base(repoPath), repoPath, false); ok {
 				repoID = id
-				for i := range a.Repos {
-					if a.Repos[i].ID == id {
-						repo = &a.Repos[i]
-						break
-					}
-				}
+				repo = a.repoByID(id)
 			}
 		}
 

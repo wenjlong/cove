@@ -324,7 +324,8 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				a.renderModePickerPopover(pal, tab, winBounds)
 				return
 			}
-			if len(a.Repos) == 0 {
+			repos := a.repos()
+			if len(repos) == 0 {
 				return
 			}
 
@@ -350,11 +351,10 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				ui.ScrollView().Key("simple-picker-scroll").Style(s.MaxHeight(196), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						if a.SimplePicker.Kind == "repo" {
-							curIdx := tab.NewRepoIdx % len(a.Repos)
-							for i, r := range a.Repos {
-								idx := i
+							curRepo, _ := a.repoForTab(tab)
+							for _, r := range repos {
 								repo := r
-								selected := idx == curIdx
+								selected := repo.ID == curRepo.ID
 								rowAttrs := []s.Attr{
 									s.Width(s.Fill),
 									s.Padding(7, 9),
@@ -370,8 +370,8 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 								}
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
-									tab.NewRepoIdx = idx
-									pickedRepo := a.Repos[idx]
+									a.selectTabRepo(tab, repo.ID)
+									pickedRepo := repo
 									if pickedRepo.NonGit {
 										tab.NewBranchIdx = 0
 										if tab.NewSessionMode != NewSessionQuick {
@@ -407,7 +407,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 							return
 						}
 
-						repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+						repo, _ := a.repoForTab(tab)
 						if a.SimplePicker.Kind == "worktree" {
 							opts := a.existingWorktreesForRepo(repo.ID)
 							if len(opts) == 0 {

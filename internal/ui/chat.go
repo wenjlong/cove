@@ -1283,12 +1283,13 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 	dragOverSig := ui.NewSignal(false)
 
 	resolveMode := func() (hasRepos bool, effectiveMode NewSessionMode, repo Repo, base string) {
-		hasRepos = len(a.Repos) > 0
+		repos := a.repos()
+		hasRepos = len(repos) > 0
 		effectiveMode = tab.NewSessionMode
 		if !hasRepos {
 			effectiveMode = NewSessionQuick
 		} else {
-			repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
+			repo, _ = a.repoForTab(tab)
 			if repo.NonGit {
 				if effectiveMode != NewSessionQuick {
 					effectiveMode = NewSessionMainRepo

@@ -204,7 +204,7 @@ func newContractEnv(t *testing.T, isRemote, dark bool, locale string, withSeed b
 
 	if !isRemote {
 		app.Runner = runner
-		app.Repos = []Repo{{ID: "r1", Name: "acme/alpha", Path: filepath.Join(tmp, "repo-alpha")}}
+		setTestRepos(t, app, Repo{ID: "r1", Name: "acme/alpha", Path: filepath.Join(tmp, "repo-alpha")})
 		app.InitBotsManager(mgr)
 		app.setActivePage("bots")
 		tt.Frame()

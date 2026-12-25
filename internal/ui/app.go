@@ -50,7 +50,6 @@ type App struct {
 	Win              *mygo.Window
 	windowActive     ui.Reader[bool]
 
-	Repos   []Repo
 	Threads []*Thread
 
 	// Panes is the visual order of the leaves in chatLayout.
@@ -87,10 +86,12 @@ type App struct {
 	closeOnce               sync.Once
 	engineMu                sync.Mutex
 	wsMu                    sync.Mutex
+	hydratePrefs            *config.Preferences
 	Engine                  *core.Engine
 	ws                      *compositeWorkspace
 	sidecars                *sidecarStore
 	reconciledIndexRevision uint64
+	knownRepoIDs            map[string]bool
 	renderedThreadRevisions map[string]uint64
 	openURLFunc             func(string)
 	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
@@ -197,15 +198,13 @@ type App struct {
 	BotsDefaultPermission  string
 	BotsAutoScanOrca       bool
 
-	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
+	// Sidebar filters & per-section collapse preferences. Per-repository and
+	// per-worktree layout state lives only in ephemeral repo Sidecars.
 	SearchQuery              string
 	StatusFilter             int // 0 All, 1 Waiting, 2 Running
 	PinnedSectionCollapsed   bool
 	ProjectsSectionCollapsed bool
 	ChatsSectionCollapsed    bool
-	RepoCollapsed            map[string]bool
-	WorktreeNames            map[string]string
-	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection, file previews kept separate from changed files,
 	// image lightbox/cache, and Markdown options.
@@ -304,7 +303,6 @@ func NewApp() *App {
 	repos, threads := seedData()
 	a := &App{
 		hosts:          newHostPicker(),
-		Repos:          repos,
 		Threads:        threads,
 		ActiveThreadID: threads[0].ID,
 		NavHistory:     []string{threads[0].ID},
@@ -369,27 +367,30 @@ func NewApp() *App {
 			ProviderKiro:        agent.DefaultModels(agent.ProviderKiro),
 			ProviderCline:       agent.DefaultModels(agent.ProviderCline),
 		},
-		DefaultModels:         map[Provider]string{},
-		DefaultEfforts:        map[Provider]string{},
-		DefaultModes:          map[Provider]agent.PermissionMode{},
-		LastBaseBranches:      map[string]string{},
-		WorktreeCardCollapsed: map[string]bool{},
-		AgentUpdates:          map[Provider]*AgentUpdateEntry{},
-		WorkspaceName:         "Cove Workspace",
-		FontSize:              config.DefaultFontSize,
-		WorktreeRoot:          "~/.worktrees",
-		DefaultBaseBranch:     "main",
-		RunSetupScript:        true,
-		NotifyApproval:        true,
-		NotifyComplete:        true,
-		HookPort:              "54912",
-		BackgroundRuns:        true,
-		MobileSyncEnabled:     true,
+		DefaultModels:     map[Provider]string{},
+		DefaultEfforts:    map[Provider]string{},
+		DefaultModes:      map[Provider]agent.PermissionMode{},
+		LastBaseBranches:  map[string]string{},
+		AgentUpdates:      map[Provider]*AgentUpdateEntry{},
+		WorkspaceName:     "Cove Workspace",
+		FontSize:          config.DefaultFontSize,
+		WorktreeRoot:      "~/.worktrees",
+		DefaultBaseBranch: "main",
+		RunSetupScript:    true,
+		NotifyApproval:    true,
+		NotifyComplete:    true,
+		HookPort:          "54912",
+		BackgroundRuns:    true,
+		MobileSyncEnabled: true,
 	}
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
 	a.ws = newCompositeWorkspace(demoWorkspaceFromViews(repos, threads))
 	a.sidecars = newSidecarStore()
 	a.reconciledIndexRevision = a.ws.IndexRevision()
+	a.knownRepoIDs = make(map[string]bool, len(repos))
+	for _, repo := range repos {
+		a.knownRepoIDs[repo.ID] = true
+	}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
@@ -412,11 +413,6 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.ProjectsSectionCollapsed = p.Sidebar.ProjectsCollapsed
 	a.ChatsSectionCollapsed = p.Sidebar.ChatsCollapsed
 	// Bulk actions can update these maps before any worktree row has rendered.
-	a.RepoCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedRepos))
-	maps.Copy(a.RepoCollapsed, p.Sidebar.CollapsedRepos)
-	a.WorktreeNames = maps.Clone(p.Sidebar.WorktreeNames)
-	a.WorktreeCardCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedWorktrees))
-	maps.Copy(a.WorktreeCardCollapsed, p.Sidebar.CollapsedWorktrees)
 	a.DiffLayout = p.DiffLayout
 	a.FontSize = config.ClampFontSize(p.FontSize)
 	a.UIFont = strings.TrimSpace(p.UIFont)
@@ -526,39 +522,19 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 
-		a.Repos = make([]Repo, 0, len(p.Repos))
+		// Repair persisted repository IDs before canonical Engine hydration.
 		seenRepoIDs := map[string]bool{}
-		for _, sr := range p.Repos {
-			base := sr.BaseBranch
-			var branches []string
-			if !sr.NonGit {
-				if base == "" {
-					base = a.DefaultBaseBranch
-				}
-				branches = []string{base}
-			}
-			repoID := sr.ID
+		for i := range p.Repos {
+			repoID := p.Repos[i].ID
 			if repoID == "" || seenRepoIDs[repoID] {
-				repoID = a.nextID("repo")
+				p.Repos[i].ID = a.nextID("repo")
 				repairedIDs = true
 			}
-			seenRepoIDs[repoID] = true
-			a.Repos = append(a.Repos, Repo{
-				ID:             repoID,
-				Name:           sr.Name,
-				Path:           sr.Path,
-				BaseBranch:     base,
-				Branches:       branches,
-				NonGit:         sr.NonGit,
-				SubRepos:       slices.Clone(sr.SubRepos),
-				RemoteHost:     sr.RemoteHost,
-				RemoteSlug:     sr.RemoteSlug,
-				AvatarPath:     sr.AvatarPath,
-				Pinned:         sr.Pinned,
-				ExternalSource: sr.ExternalSource,
-				ExternalID:     sr.ExternalID,
-				IsDemo:         false,
-			})
+			seenRepoIDs[p.Repos[i].ID] = true
+		}
+		// Persisted workspace state replaces onboarding demo previews.
+		if ws := a.workspaceAdapter(); ws != nil && ws.demo != nil {
+			ws.demo.Clear()
 		}
 		a.Threads = nil
 		seenThreadIDs := map[string]bool{}
@@ -807,8 +783,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.ActiveThreadID = ""
 			a.restorePaneLayout(p.ChatLayout)
 		}
+		// Hydrate repositories and threads only through the Workspace Engine's
+		// canonical load path; desktop UI keeps no seed copy of persisted state.
+		a.hydratePrefs = &p
+		a.ensureEngine()
 	}
-	a.resetWorkspaceDemoFixtures()
+	a.reconcileWorkspaceInvalidation(true)
 	if repairedIDs {
 		a.savePreferences()
 	}
@@ -947,38 +927,11 @@ func (a *App) workspacePresentation() config.Presentation {
 		ChatsCollapsed:    a.ChatsSectionCollapsed,
 	}
 	activeIDs := make(map[string]bool, len(a.Threads))
-	for _, r := range a.Repos {
-		if r.IsDemo {
-			continue
-		}
-		if a.RepoCollapsed[r.ID] {
-			if sidebar.CollapsedRepos == nil {
-				sidebar.CollapsedRepos = make(map[string]bool)
-			}
-			sidebar.CollapsedRepos[r.ID] = true
-		}
-	}
 	for _, th := range a.Threads {
 		if th == nil || th.IsDemo {
 			continue
 		}
 		activeIDs[th.ID] = true
-		if th.isQuickChat() {
-			continue
-		}
-		key := worktreeGroupKey(th)
-		if name := a.WorktreeNames[key]; name != "" {
-			if sidebar.WorktreeNames == nil {
-				sidebar.WorktreeNames = make(map[string]string)
-			}
-			sidebar.WorktreeNames[key] = name
-		}
-		if a.WorktreeCardCollapsed[key] {
-			if sidebar.CollapsedWorktrees == nil {
-				sidebar.CollapsedWorktrees = make(map[string]bool)
-			}
-			sidebar.CollapsedWorktrees[key] = true
-		}
 	}
 	var defaultEfforts map[string]string
 	for k, v := range a.DefaultEfforts {
@@ -1819,6 +1772,7 @@ func (a *App) View() {
 	a.windowActive = c.WindowActive()
 	a.setLastLocale(c.Locale())
 	a.ensureSignals()
+	a.reconcileWorkspaceInvalidation(false)
 	// Push current App fields into signals before binding effects so a View()
 	// remount (e.g. on system locale change) never overwrites App fields with
 	// stale signal values from before the remount.
@@ -2845,7 +2799,7 @@ func (a *App) worktreeDisplayName(repo Repo, th *Thread) string {
 		return repo.Name
 	}
 	key := worktreeGroupKey(th)
-	if name := strings.TrimSpace(a.WorktreeNames[key]); name != "" {
+	if name := strings.TrimSpace(a.worktreeName(key)); name != "" {
 		return name
 	}
 	if short := strings.TrimSpace(th.shortBranch()); short != "" {
@@ -2865,7 +2819,7 @@ func (a *App) existingWorktreeTargetLabel(tab *ChatTab) string {
 		return ""
 	}
 	key := normalizeWorktreeKey(tab.TargetRepoID, tab.TargetWorktreePath, tab.TargetBranch)
-	if name := strings.TrimSpace(a.WorktreeNames[key]); name != "" {
+	if name := strings.TrimSpace(a.worktreeName(key)); name != "" {
 		return name
 	}
 	if short := strings.TrimSpace(shortBranchName(tab.TargetBranch)); short != "" {
@@ -2934,10 +2888,11 @@ func (a *App) syncExistingWorktreeTarget(tab *ChatTab, repo Repo) {
 }
 
 func (a *App) hasOnlyDemoRepos() bool {
-	if len(a.Repos) == 0 {
+	repos := a.repos()
+	if len(repos) == 0 {
 		return false
 	}
-	for _, r := range a.Repos {
+	for _, r := range repos {
 		if !r.IsDemo {
 			return false
 		}
@@ -3017,7 +2972,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	a.focusPane(pane)
 
 	effectiveMode := tab.NewSessionMode
-	if len(a.Repos) == 0 {
+	repos := a.repos()
+	if len(repos) == 0 {
 		effectiveMode = NewSessionQuick
 	} else if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
 		effectiveMode = NewSessionExistingWorktree
@@ -3102,11 +3058,11 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 
-	if len(a.Repos) == 0 {
+	if len(repos) == 0 {
 		a.toast(a.t("sidebar.addRepoTitle"))
 		return
 	}
-	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+	repo, _ := a.repoForTab(tab)
 	if repo.NonGit {
 		// Non-Git and multi-repo parent folders always launch directly in the folder.
 		effectiveMode = NewSessionMainRepo
@@ -3605,6 +3561,7 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 		base = a.preferredBaseBranch(repo)
 	}
 	prov := a.preferredAgent(a.selectableAgents()).Provider
+	a.setActiveRepoSelection(repo.ID)
 	a.NewWorktree = NewWorktreeModalState{
 		Open:           true,
 		RepoID:         repo.ID,
@@ -3655,9 +3612,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 
 	displayLabel := a.composerModelLabel(prov, modelID, effort, false)
 	mode := a.defaultModeFor(prov)
-	if a.RepoCollapsed != nil {
-		a.RepoCollapsed[repo.ID] = false
-	}
+	a.setRepoCollapsed(repo.ID, false)
 	if a.NewWorktree.Provider != "" {
 		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
 	}
@@ -3810,7 +3765,6 @@ func (a *App) cleanupThreadState(threadID, worktreePath string) {
 }
 
 func (a *App) cleanupRepoState(repoID string) {
-	delete(a.RepoCollapsed, repoID)
 	delete(a.LastBaseBranches, repoID)
 	delete(a.overlaps.byRepo, repoID)
 }
@@ -3894,8 +3848,7 @@ func (a *App) forgetWorktree(id string) {
 		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
-	delete(a.WorktreeCardCollapsed, targetKey)
-	delete(a.WorktreeNames, targetKey)
+	a.deleteWorktreeSidecar(targetKey)
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
 		return x.isWorktree() && threadWorktreeKey(x) == targetKey
 	})
@@ -3957,16 +3910,14 @@ func (a *App) removeRepo(repoID string) {
 	for _, tid := range removedIDs {
 		a.removeThreadFromTabs(tid)
 	}
-	a.Repos = removeRepoByID(a.Repos, repoID)
 	a.cleanupRepoState(repoID)
 	if !isDemo {
 		for _, tid := range removedIDs {
 			a.deleteEngineThreadRecord(tid)
 		}
-		if a.ensureEngine() != nil {
-			_ = a.workspaceMutator().RemoveRepo(context.Background(), repoID)
-		}
 	}
+	_ = a.workspaceMutator().RemoveRepo(context.Background(), repoID)
+	a.reconcileWorkspaceInvalidation(true)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
 	} else if len(a.Threads) == 0 {

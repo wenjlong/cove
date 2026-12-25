@@ -38,7 +38,7 @@ func TestDesktopAppSavePresentationThroughEngine(t *testing.T) {
 	app.BotsResidentEnabled = false
 	app.BotsMobilePushNeedsYou = false
 	app.BotsAutoScanOrca = true
-	app.Repos = append(app.Repos, Repo{ID: "repo-real", Name: "sample/real", Path: t.TempDir(), BaseBranch: "main"})
+	appendTestRepos(t, app, Repo{ID: "repo-real", Name: "sample/real", Path: t.TempDir(), BaseBranch: "main"})
 	realThread := &Thread{
 		ID:           "th-real",
 		RepoID:       "repo-real",
@@ -51,9 +51,9 @@ func TestDesktopAppSavePresentationThroughEngine(t *testing.T) {
 	}
 	app.Threads = append(app.Threads, realThread)
 	worktreeKey := worktreeGroupKey(realThread)
-	app.RepoCollapsed = map[string]bool{"repo-real": true}
-	app.WorktreeNames = map[string]string{worktreeKey: "Shared Label"}
-	app.WorktreeCardCollapsed = map[string]bool{worktreeKey: true}
+	app.setRepoCollapsed("repo-real", true)
+	app.setWorktreeName(worktreeKey, "Shared Label")
+	app.setWorktreeCollapsed(worktreeKey, true)
 
 	app.savePreferences()
 	loaded, err := config.Load(app.PrefsPath)
@@ -69,9 +69,12 @@ func TestDesktopAppSavePresentationThroughEngine(t *testing.T) {
 		!loaded.BotsAutoScanOrca || loaded.BotsResidentOn() || loaded.BotsMobilePushOn() {
 		t.Fatalf("presentation fields were skipped: %+v", loaded)
 	}
-	if !loaded.Sidebar.CollapsedRepos["repo-real"] || loaded.Sidebar.WorktreeNames[worktreeKey] != "Shared Label" ||
-		!loaded.Sidebar.CollapsedWorktrees[worktreeKey] {
-		t.Fatalf("sidebar presentation fields were skipped: %+v", loaded.Sidebar)
+	if loaded.Sidebar.CollapsedRepos["repo-real"] || loaded.Sidebar.WorktreeNames[worktreeKey] != "" ||
+		loaded.Sidebar.CollapsedWorktrees[worktreeKey] {
+		t.Fatalf("ephemeral repo sidecars were persisted: %+v", loaded.Sidebar)
+	}
+	if !app.repoCollapsed("repo-real") || app.worktreeName(worktreeKey) != "Shared Label" || !app.worktreeCollapsed(worktreeKey) {
+		t.Fatalf("ephemeral repo sidecar state lost in session")
 	}
 	if app.Engine == nil {
 		t.Fatal("desktop save did not route through core.Engine")

@@ -131,6 +131,8 @@
   "sidebar.repoOptions": "{name} project options",
   "sidebar.pinRepo": "Pin project",
   "sidebar.unpinRepo": "Unpin project",
+  "sidebar.moveRepoUp": "Move project up",
+  "sidebar.moveRepoDown": "Move project down",
   "sidebar.repoAvatarChange": "Change project avatar",
   "sidebar.repoAvatarReset": "Reset project avatar",
   "sidebar.repoAvatarInvalid": "Could not open the project avatar image.",

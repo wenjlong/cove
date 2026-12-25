@@ -39,7 +39,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		}
 	}
 	_ = a.runOnUISync(ctx, true, func() {
-		th := a.threadByID(threadID)
+		th := a.engineCallbackThread(threadID)
 		if th == nil {
 			return
 		}
@@ -351,7 +351,7 @@ func (a *App) steerQueuedMessageForEngine(ctx context.Context, threadID, message
 	}
 	var steered bool
 	err := a.runOnUISync(ctx, true, func() {
-		th := a.threadByID(threadID)
+		th := a.engineCallbackThread(threadID)
 		if th == nil || th.IsDemo {
 			return
 		}
@@ -370,7 +370,7 @@ func (a *App) onEngineDiffChanges(threadID string, changes []git.FileChange) {
 	}
 	uiFiles := buildDiffFiles(changes)
 	_ = a.runOnUISync(context.Background(), true, func() {
-		if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+		if th := a.engineCallbackThread(threadID); th != nil && !th.IsDemo {
 			th.Files = uiFiles
 			a.markSidebar()
 			a.markDiff()

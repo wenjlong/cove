@@ -157,6 +157,34 @@ func (w *compositeWorkspace) ThreadByID(threadID string) (core.Thread, error) {
 	return w.engine.ThreadByID(threadID)
 }
 
+func (w *compositeWorkspace) ThreadHeaderByID(threadID string) (core.Thread, error) {
+	if w.ownsDemoThread(threadID) {
+		return w.demo.ThreadHeaderByID(threadID)
+	}
+	return w.engine.ThreadHeaderByID(threadID)
+}
+
+func (w *compositeWorkspace) ThreadMessageIDs(threadID string) []string {
+	if w.ownsDemoThread(threadID) {
+		return w.demo.ThreadMessageIDs(threadID)
+	}
+	return w.engine.ThreadMessageIDs(threadID)
+}
+
+func (w *compositeWorkspace) ThreadMessageByID(threadID, messageID string) (core.Message, error) {
+	if w.ownsDemoThread(threadID) {
+		return w.demo.ThreadMessageByID(threadID, messageID)
+	}
+	return w.engine.ThreadMessageByID(threadID, messageID)
+}
+
+func (w *compositeWorkspace) MessageRevision(threadID, messageID string) uint64 {
+	if w.ownsDemoThread(threadID) {
+		return w.demo.MessageRevision(threadID, messageID)
+	}
+	return w.engine.MessageRevision(threadID, messageID)
+}
+
 func (w *compositeWorkspace) IndexRevision() uint64 {
 	// Combine both revisions so creation/deletion in either adapter invalidates
 	// the rendered workspace index.

@@ -25,6 +25,7 @@ import (
 
 var (
 	ErrThreadNotFound   = errors.New("thread not found")
+	ErrMessageNotFound  = errors.New("message not found")
 	ErrWorktreeBusy     = errors.New("worktree is busy")
 	ErrRepoNotFound     = errors.New("repo not found")
 	ErrApprovalNotFound = errors.New("approval not found")
@@ -168,6 +169,7 @@ type Engine struct {
 	prunePending           bool
 	indexRevision          atomic.Uint64
 	threadRevisions        sync.Map // map[string]*atomic.Uint64
+	messageRevisions       sync.Map // map[string]*atomic.Uint64 keyed threadID+"\x00"+messageID
 	repoRevisions          sync.Map // map[string]*atomic.Uint64
 }
 
@@ -1118,6 +1120,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		return Message{}, ErrWorktreeBusy
 	}
 	resolvedQuestion := false
+	answeredMessageID := ""
 	if isAsyncQuestionID(questionID) && len(th.Messages) > 0 {
 		answered := false
 		for mi := len(th.Messages) - 1; mi >= 0; mi-- {
@@ -1127,6 +1130,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			}
 			text, err = t, qErr
 			answered = true
+			answeredMessageID = th.Messages[mi].ID
 			break
 		}
 		if !answered {
@@ -1136,6 +1140,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.mu.Unlock()
 			return Message{}, err
 		}
+		e.bumpMessageRevision(threadID, answeredMessageID)
 		if answer.Cancel {
 			e.mu.Unlock()
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
@@ -1233,9 +1238,14 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	}
 	// Optional questions stay actionable only on the latest reply.
 	if n := len(th.Messages); n > 0 {
+		if len(th.Messages[n-1].Questions) > 0 {
+			e.bumpMessageRevision(threadID, th.Messages[n-1].ID)
+		}
 		th.Messages[n-1].Questions = nil
 	}
 	th.Messages = append(th.Messages, userMsg, assistantMsg)
+	e.bumpMessageRevision(threadID, userMsg.ID)
+	e.bumpMessageRevision(threadID, assistantID)
 	th.Status = "running"
 	th.Snippet = "工作中…"
 	th.UpdatedAt = time.Now().UTC()
@@ -1426,6 +1436,7 @@ func (e *Engine) CancelThread(threadID string) error {
 		message.IsStreaming = false
 		cancelPendingQuestions(message.Questions)
 		message.Questions = nil
+		e.bumpMessageRevision(threadID, message.ID)
 	}
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
@@ -2352,6 +2363,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		pubPayload = map[string]any{"thread_id": threadID, "error": ev.Err}
 	}
 	th.UpdatedAt = time.Now().UTC()
+	e.bumpMessageRevision(threadID, assistantID)
 	evObs := e.eventObserver
 	planObs := e.onPlan
 	tasksObs := e.onBackgroundTasks
@@ -2432,6 +2444,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	if !advance && (th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID)) {
 		th.Status = "ready"
 	}
+	e.bumpMessageRevision(threadID, message.ID)
 	message.IsStreaming = false
 	if message.Outcome == "" {
 		message.Outcome = string(run.outcome)
@@ -2451,6 +2464,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	}
 	message.Questions = slices.DeleteFunc(slices.Clone(message.Questions), func(q Questionnaire) bool { return !q.Async || run.outcome != "" || advance })
 	th.UpdatedAt = time.Now().UTC()
+	e.bumpMessageRevision(threadID, message.ID)
 	var (
 		next         queuedMessage
 		hasNext      bool
@@ -2778,6 +2792,10 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			AvailableCommands: restoreSlashCommands(st.AvailableCommands),
 			reviewNotes:       st.ReviewNotes,
 		})
+	}
+	for _, th := range e.threads {
+		e.bumpThreadRevision(th.ID)
+		e.bumpMessageRevisions(th.ID, th.Messages)
 	}
 }
 

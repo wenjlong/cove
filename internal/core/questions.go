@@ -160,6 +160,7 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 			}
 			// Copy before mutation: thread detail can be encoding a previous snapshot.
 			message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
+			e.bumpMessageRevision(threadID, message.ID)
 			if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 				thread.Status = "running"
 			}

@@ -395,6 +395,7 @@ type Message struct {
 	textSig     *ui.Signal[string]
 	doneSig     *ui.Signal[bool]
 	activityRev *ui.Signal[int]
+	sidecar     *MessageSidecar
 }
 
 func (m *Message) ensureTextSig() *ui.Signal[string] {
@@ -424,6 +425,16 @@ func (m *Message) syncSignals() {
 func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool) string {
 	if m == nil {
 		return formatMarkdownLinks(raw, worktreePath, streaming)
+	}
+	if sc := m.sidecar; sc != nil {
+		if sc.mdDisplayIn == raw && sc.mdDisplayWorktree == worktreePath && sc.mdDisplayStreaming == streaming && (raw == "" || sc.mdDisplayOut != "") {
+			return sc.mdDisplayOut
+		}
+		sc.mdDisplayIn = raw
+		sc.mdDisplayWorktree = worktreePath
+		sc.mdDisplayStreaming = streaming
+		sc.mdDisplayOut = formatMarkdownLinks(raw, worktreePath, streaming)
+		return sc.mdDisplayOut
 	}
 	if m.mdDisplayIn == raw && m.mdDisplayWorktree == worktreePath && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
 		return m.mdDisplayOut

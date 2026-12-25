@@ -27,6 +27,27 @@ func (a *App) threads() []*Thread {
 	return out
 }
 
+// engineCallbackThread resolves a rendered thread view for Engine lifecycle
+// callbacks. On headless fallbacks the callback can run on an Engine goroutine,
+// so it only reads an already-rendered Sidecar view instead of composing or
+// mutating Sidecar state off the UI thread.
+func (a *App) engineCallbackThread(id string) *Thread {
+	if a == nil || id == "" {
+		return nil
+	}
+	if a.deferSignalSync.Load() {
+		if a.sidecars == nil {
+			return nil
+		}
+		sc := a.sidecars.lookupThread(id)
+		if sc == nil {
+			return nil
+		}
+		return sc.view
+	}
+	return a.threadByID(id)
+}
+
 // threadByID returns the transient view for one canonical thread ID, lazily
 // creating its Sidecar view on first access. Revision-driven refreshes happen
 // at invalidation/render points (or explicit event rendering), never mid-handler
@@ -46,7 +67,7 @@ func (a *App) threadByID(id string) *Thread {
 	if sc.view != nil {
 		return sc.view
 	}
-	return a.syncThreadView(id, true)
+	return a.syncThreadView(id, false)
 }
 
 func (a *App) syncThreadView(id string, force bool) *Thread {
@@ -66,16 +87,129 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 	if !force && sc.view != nil && sc.revision == rev {
 		return sc.view
 	}
-	src, err := reader.ThreadByID(id)
+	if !force && sc.view != nil {
+		// Message revisions can advance with the thread revision; pull only the
+		// changed header/messages by ID. No whole-workspace transcript clone.
+	}
+	header, err := reader.ThreadHeaderByID(id)
 	if err != nil {
 		return nil
 	}
-	th := applyEngineThreadView(sc.view, src)
+	th := applyEngineThreadHeader(sc.view, header)
 	th.IsDemo = a.workspaceAdapter().ownsDemoThread(id)
+	a.syncThreadMessages(id, sc, th, force)
 	sc.view = th
 	sc.revision = rev
-	store.pruneThreadMessages(id, src.Messages)
 	return th
+}
+
+// syncThreadMessages composes the transient transcript view from canonical
+// per-message reads and message Sidecars. Unchanged message revisions are
+// skipped, reusing the existing *Message pointer, slice backing array, and
+// all Sidecar-owned ephemeral state.
+func (a *App) syncThreadMessages(threadID string, sc *ThreadSidecar, th *Thread, force bool) {
+	if a == nil || sc == nil || th == nil {
+		return
+	}
+	reader := a.workspaceReader()
+	store := a.sidecarStore()
+	ids := reader.ThreadMessageIDs(threadID)
+	prev := th.Messages
+	if th.runningMessage != nil && th.runningMessage.ID != "" {
+		sc.RunningMessageID = th.runningMessage.ID
+	}
+	prevByID := make(map[string]*Message, len(prev))
+	for _, m := range prev {
+		if m != nil && m.ID != "" {
+			prevByID[m.ID] = m
+		}
+	}
+	reuseSlice := len(prev) == len(ids)
+	if reuseSlice {
+		for i, id := range ids {
+			if prev[i] == nil || (id != "" && prev[i].ID != id) {
+				reuseSlice = false
+				break
+			}
+		}
+	}
+	var out []*Message
+	if reuseSlice {
+		out = prev
+	} else {
+		out = make([]*Message, len(ids))
+	}
+	for i, id := range ids {
+		var prevMsg *Message
+		if reuseSlice {
+			prevMsg = prev[i]
+		} else if id != "" {
+			prevMsg = prevByID[id]
+		}
+		scMsg := store.message(threadID, id)
+		if !force && prevMsg != nil && scMsg != nil && scMsg.loaded && scMsg.revision == reader.MessageRevision(threadID, id) {
+			if prevMsg.sidecar != scMsg {
+				prevMsg.sidecar = scMsg
+			}
+			out[i] = prevMsg
+			continue
+		}
+		src, err := reader.ThreadMessageByID(threadID, id)
+		if err != nil {
+			if reuseSlice {
+				// A message vanished mid-sync; rebuild the slice without it.
+				out[i] = nil
+			}
+			continue
+		}
+		view := prevMsg
+		if view == nil {
+			view = &Message{ID: id}
+		}
+		if scMsg != nil {
+			scMsg.syncFromView(view)
+			view.sidecar = scMsg
+		}
+		applyEngineMessageView(view, src)
+		if scMsg != nil {
+			scMsg.revision = reader.MessageRevision(threadID, id)
+			scMsg.loaded = true
+			scMsg.applyToView(view)
+			view.sidecar = scMsg
+		}
+		out[i] = view
+	}
+	if !reuseSlice || slices.Contains(out, nil) {
+		clean := make([]*Message, 0, len(out))
+		for _, m := range out {
+			if m != nil {
+				clean = append(clean, m)
+			}
+		}
+		out = clean
+	}
+	if th.Provider == ProviderCodex {
+		for _, m := range out {
+			migrateCodexDirectives(m)
+		}
+	}
+	th.Messages = out
+	store.pruneThreadMessageIDs(threadID, ids)
+
+	// The running message pointer is ephemeral Sidecar state keyed by thread ID.
+	var running *Message
+	for i := len(out) - 1; i >= 0; i-- {
+		if m := out[i]; m != nil && m.ThinkingLive {
+			running = m
+			break
+		}
+	}
+	th.runningMessage = running
+	if running != nil {
+		sc.RunningMessageID = running.ID
+	} else {
+		sc.RunningMessageID = ""
+	}
 }
 
 // installThreadView attaches an ephemeral UI thread view to its Sidecar. The
@@ -85,9 +219,24 @@ func (a *App) installThreadView(th *Thread) *Thread {
 	if a == nil || th == nil || th.ID == "" {
 		return th
 	}
-	sc := a.sidecarStore().thread(th.ID)
+	store := a.sidecarStore()
+	sc := store.thread(th.ID)
 	sc.view = th
 	sc.revision = a.workspaceReader().ThreadRevision(th.ID)
+	for _, m := range th.Messages {
+		if m == nil || m.ID == "" {
+			continue
+		}
+		msgSC := store.message(th.ID, m.ID)
+		msgSC.syncFromView(m)
+		msgSC.applyToView(m)
+		msgSC.revision = a.workspaceReader().MessageRevision(th.ID, m.ID)
+		msgSC.loaded = true
+		m.sidecar = msgSC
+	}
+	if th.runningMessage != nil && th.runningMessage.ID != "" {
+		sc.RunningMessageID = th.runningMessage.ID
+	}
 	return th
 }
 

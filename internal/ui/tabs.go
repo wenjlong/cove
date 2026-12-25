@@ -132,13 +132,14 @@ type ChatTab struct {
 
 	// Retained 1.0 signals synced with tab draft/tray fields so inputs stay
 	// mounted without losing focus, selection, or IME composition.
-	composerSig      *ui.Signal[string]
-	trayInputSig     *ui.Signal[string]
-	newPromptSig     *ui.Signal[string]
-	showTraySig      *ui.Signal[bool]
-	viewModeSig      *ui.Signal[int]
-	sessionLinkOpen  *ui.Signal[bool]
-	sessionLinkDraft *ui.Signal[string]
+	composerDraftMirror string
+	composerSig         *ui.Signal[string]
+	trayInputSig        *ui.Signal[string]
+	newPromptSig        *ui.Signal[string]
+	showTraySig         *ui.Signal[bool]
+	viewModeSig         *ui.Signal[int]
+	sessionLinkOpen     *ui.Signal[bool]
+	sessionLinkDraft    *ui.Signal[string]
 }
 
 func (t *ChatTab) chatScroll() *ui.ScrollState {

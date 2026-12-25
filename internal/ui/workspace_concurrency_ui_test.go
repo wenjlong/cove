@@ -105,9 +105,9 @@ func TestWorkspaceStreamingSkipsUnchangedEntitiesAndSidebarRows(t *testing.T) {
 			idleMsg := viewIdle.Messages[0]
 			repoMsg := viewRepo.Messages[0]
 			store := app.sidecarStore()
-			idleThreadRev := store.thread(idle.ID).revision
+			idleThreadRev := app.threadViewRevision(idle.ID)
 			idleMsgRev := store.message(idle.ID, "idle-u1").revision
-			repoThreadRev := store.thread(repoThread.ID).revision
+			repoThreadRev := app.threadViewRevision(repoThread.ID)
 			repoMsgRev := store.message(repoThread.ID, "repo-u1").revision
 
 			pal := components.NewPalette(tc.dark)
@@ -173,9 +173,9 @@ func TestWorkspaceStreamingSkipsUnchangedEntitiesAndSidebarRows(t *testing.T) {
 				if app.threadByID(repoThread.ID) != viewRepo || app.threadByID(repoThread.ID).Messages[0] != repoMsg {
 					t.Fatal("repository thread view was rebuilt while another thread streamed")
 				}
-				if store.thread(idle.ID).revision != idleThreadRev ||
+				if app.threadViewRevision(idle.ID) != idleThreadRev ||
 					store.message(idle.ID, "idle-u1").revision != idleMsgRev ||
-					store.thread(repoThread.ID).revision != repoThreadRev ||
+					app.threadViewRevision(repoThread.ID) != repoThreadRev ||
 					store.message(repoThread.ID, "repo-u1").revision != repoMsgRev {
 					t.Fatal("unaffected thread or message sidecar revision moved during streaming")
 				}
@@ -235,7 +235,7 @@ func TestWorkspaceConcurrentStreamingKeepsSidecarsUIThreadConfined(t *testing.T)
 	store := app.sidecarStore()
 	viewIdle := app.threadByID(idle.ID)
 	idleMsg := viewIdle.Messages[0]
-	idleThreadRev := store.thread(idle.ID).revision
+	idleThreadRev := app.threadViewRevision(idle.ID)
 	idleMsgRev := store.message(idle.ID, "idle-u1").revision
 	activeUnchanged := app.threadByID(active.ID).Messages[0]
 	activeUnchangedRev := store.message(active.ID, "active-u1").revision
@@ -360,7 +360,7 @@ func TestWorkspaceConcurrentStreamingKeepsSidecarsUIThreadConfined(t *testing.T)
 	if app.threadByID(idle.ID).Messages[0] != idleMsg || store.message(idle.ID, "idle-u1").revision != idleMsgRev {
 		t.Fatal("unchanged message on the second thread was rebuilt during concurrent streaming")
 	}
-	if store.thread(idle.ID).revision == idleThreadRev {
+	if app.threadViewRevision(idle.ID) == idleThreadRev {
 		t.Fatal("changed second thread sidecar revision did not advance after UI projection")
 	}
 	if got := store.thread(active.ID).RunningMessageID; got != activeRunningID {

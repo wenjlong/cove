@@ -66,8 +66,10 @@ func (e *Engine) mutateThread(ctx context.Context, threadID string, touch, allow
 		e.mu.Unlock()
 		return Thread{}, ErrThreadNotFound
 	}
+	prev := cloneThreadForRollback(th)
 	changed, err := fn(th)
 	if err != nil {
+		*th = prev
 		e.mu.Unlock()
 		return Thread{}, err
 	}
@@ -79,7 +81,10 @@ func (e *Engine) mutateThread(ctx context.Context, threadID string, touch, allow
 	if touch {
 		th.UpdatedAt = time.Now().UTC()
 	}
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, prev, false); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	snapshot := cloneThread(th, true)
 	e.mu.Unlock()
 	e.deltas.flushThread(threadID)

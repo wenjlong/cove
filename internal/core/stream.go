@@ -139,6 +139,9 @@ func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {
 }
 
 func presentMessage(m *Message) {
+	if len(m.QuestionHistory) > 0 {
+		m.SavedQuestions = projectSavedQuestions(m.QuestionHistory)
+	}
 	if len(m.Questions) > 0 {
 		m.Questions = slices.Clone(m.Questions)
 		for i, q := range m.Questions {

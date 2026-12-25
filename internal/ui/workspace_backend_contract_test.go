@@ -1791,7 +1791,9 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					t.Fatalf("RegisterRepo: %v", err)
 				}
 				repo.RemoteSlug = "example-owner/mock-project"
-				env.engine.UpsertRepo(repo)
+				if _, err := env.engine.UpsertRepo(repo); err != nil {
+					t.Fatalf("UpsertRepo: %v", err)
+				}
 				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
 					RepoName:      repo.Name,
 					Provider:      "codex",

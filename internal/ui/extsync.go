@@ -230,7 +230,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		repoIDByExt = make(map[string]string)
 		repoIDByPath = make(map[string]string)
 		for _, r := range a.workspaceReader().Repos() {
-			if ws.ownsDemoRepo(r.ID) {
+			if !a.engineBackedRepoID(r.ID) {
 				continue
 			}
 			if r.ExternalSource != "" && r.ExternalID != "" {
@@ -316,7 +316,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 	threadByExt := make(map[string]string)
 	threadBySession := make(map[string]string)
 	for _, id := range a.workspaceReader().ThreadIDs() {
-		if !ws.engineOwnsThread(id) {
+		if !a.engineOwnsThreadID(id) {
 			continue
 		}
 		th, err := a.workspaceReader().ThreadByID(id)

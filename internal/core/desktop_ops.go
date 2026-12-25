@@ -126,11 +126,23 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 	if in.ReviewNotes == nil {
 		th.ReviewNotes = slices.Clone(th.reviewNotes)
 	}
+	persistSnap := e.snapshotPersistLocked()
+	prevThreads := e.threads
 	e.threads = append([]*Thread{th}, e.threads...)
 	if len(th.Messages) > 0 {
-		_ = e.persistThreadMessagesLocked(th)
+		if err := e.persistThreadMessagesLocked(th); err != nil {
+			e.threads = prevThreads
+			e.restorePersistLocked(persistSnap)
+			e.mu.Unlock()
+			return Thread{}, wrapPersistFailure(err)
+		}
 	}
-	_ = e.persistLocked()
+	if err := e.persistLocked(); err != nil {
+		e.threads = prevThreads
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return Thread{}, wrapPersistFailure(err)
+	}
 	snapshot := cloneThread(th, true)
 	e.bumpIndexRevision()
 	e.bumpThreadRevision(th.ID)
@@ -156,7 +168,7 @@ func cloneMessages(msgs []Message) []Message {
 
 // UpsertRepo records a desktop-inspected repository metadata snapshot.
 // UI-only demo fixtures must never be passed here.
-func (e *Engine) UpsertRepo(in Repo) Repo {
+func (e *Engine) UpsertRepo(in Repo) (Repo, error) {
 	e.mu.Lock()
 	var saved *config.SavedRepo
 	for i := range e.repos {
@@ -168,29 +180,42 @@ func (e *Engine) UpsertRepo(in Repo) Repo {
 			saved = e.repos[i].saved
 			updated := in
 			updated.saved = saved
+			prevRepo := e.repos[i]
+			persistSnap := e.snapshotPersistLocked()
 			e.repos[i] = updated
-		} else {
-			// Same path under a repaired ID: keep the original record to avoid duplicates.
-			rep := e.repos[i]
+			if err := e.persistLocked(); err != nil {
+				e.repos[i] = prevRepo
+				e.restorePersistLocked(persistSnap)
+				e.mu.Unlock()
+				return Repo{}, wrapPersistFailure(err)
+			}
+			out := in
+			out.saved = saved
+			e.bumpRepoRevision(in.ID)
 			e.mu.Unlock()
-			return rep
+			e.publishEvent("repo.added", cloneRepo(out))
+			return cloneRepo(out), nil
 		}
-		out := in
-		out.saved = saved
-		e.persistLocked()
-		e.bumpRepoRevision(in.ID)
+		// Same path under a repaired ID: keep the original record to avoid duplicates.
+		rep := cloneRepo(e.repos[i])
 		e.mu.Unlock()
-		e.publishEvent("repo.added", cloneRepo(out))
-		return cloneRepo(out)
+		return rep, nil
 	}
 	cp := in
 	cp.saved = saved
+	persistSnap := e.snapshotPersistLocked()
+	prevRepos := slices.Clone(e.repos)
 	e.repos = append(e.repos, cp)
-	e.persistLocked()
+	if err := e.persistLocked(); err != nil {
+		e.repos = prevRepos
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return Repo{}, wrapPersistFailure(err)
+	}
 	e.bumpRepoRevision(in.ID)
 	e.mu.Unlock()
 	e.publishEvent("repo.added", cloneRepo(cp))
-	return cloneRepo(cp)
+	return cloneRepo(cp), nil
 }
 
 // RenameRepo changes a repository's display name and persists the change.
@@ -206,8 +231,15 @@ func (e *Engine) RenameRepo(_ context.Context, repoID, name string) (Repo, error
 	var updated *Repo
 	for i := range e.repos {
 		if e.repos[i].ID == repoID {
+			prev := e.repos[i]
+			persistSnap := e.snapshotPersistLocked()
 			e.repos[i].Name = name
-			e.persistLocked()
+			if err := e.persistLocked(); err != nil {
+				e.repos[i] = prev
+				e.restorePersistLocked(persistSnap)
+				e.mu.Unlock()
+				return Repo{}, wrapPersistFailure(err)
+			}
 			e.bumpRepoRevision(repoID)
 			cp := cloneRepo(e.repos[i])
 			updated = &cp
@@ -247,6 +279,8 @@ func (e *Engine) ReorderRepo(_ context.Context, repoID string, index int) error 
 		index = len(e.repos) - 1
 	}
 	if from != index {
+		prevRepos := cloneReposForRollback(e.repos)
+		persistSnap := e.snapshotPersistLocked()
 		moved := e.repos[from]
 		if index < from {
 			copy(e.repos[index+1:from+1], e.repos[index:from])
@@ -254,8 +288,13 @@ func (e *Engine) ReorderRepo(_ context.Context, repoID string, index int) error 
 			copy(e.repos[from:index], e.repos[from+1:index+1])
 		}
 		e.repos[index] = moved
+		if err := e.persistLocked(); err != nil {
+			e.repos = prevRepos
+			e.restorePersistLocked(persistSnap)
+			e.mu.Unlock()
+			return wrapPersistFailure(err)
+		}
 		e.bumpRepoRevision(repoID)
-		e.persistLocked()
 	}
 	e.mu.Unlock()
 	e.publishEvent("workspace.updated", nil)

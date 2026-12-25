@@ -18,7 +18,9 @@ func (a *App) commitThreadMutation(th *Thread, fn func(workspaceMutator) (core.T
 	if a == nil || th == nil || th.ID == "" {
 		return core.Thread{}, false
 	}
-	updated, err := fn(a.workspaceMutator())
+	updated, err := a.runThreadMutation(th, func(_ context.Context, ws workspaceMutator, _ string) (core.Thread, error) {
+		return fn(ws)
+	})
 	if err != nil {
 		if a.workspaceReader().HasThread(th.ID) {
 			a.syncThreadView(th.ID, true)

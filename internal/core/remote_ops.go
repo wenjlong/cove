@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,8 +57,12 @@ func (e *Engine) ClearQueue(ctx context.Context, threadID string) (bool, error) 
 		e.mu.Unlock()
 		return true, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.queue = nil
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return false, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
 	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
@@ -94,8 +99,12 @@ func (e *Engine) MoveQueuedMessage(ctx context.Context, threadID, messageID stri
 	if index > len(next) {
 		index = len(next)
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.queue = slices.Insert(next, index, item)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return false, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.queue", map[string]string{"thread_id": threadID})
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
@@ -152,6 +161,13 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		e.mu.Unlock()
 		return ErrRepoNotFound
 	}
+	persistSnap := e.snapshotPersistLocked()
+	prevRepos := cloneReposForRollback(e.repos)
+	prevThreads := slices.Clone(e.threads)
+	prevRuns := make(map[string]*activeRun, len(e.activeRuns))
+	for id, run := range e.activeRuns {
+		prevRuns[id] = run
+	}
 	removedRepo := e.repos[idx]
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
 	var removedThreadIDs []string
@@ -166,7 +182,6 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		}
 		delete(e.activeRuns, id)
 		delete(e.dirtyThreads, id)
-		e.bumpThreadRevision(id)
 	}
 	e.threads = slices.DeleteFunc(e.threads, func(t *Thread) bool {
 		matches := t.RepoID == removedRepo.ID || t.RepoID == repoID ||
@@ -177,9 +192,19 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		return matches
 	})
 	e.prunePending = true
-	e.persistLocked()
+	if err := e.persistLocked(); err != nil {
+		e.repos = prevRepos
+		e.threads = prevThreads
+		e.activeRuns = prevRuns
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return wrapPersistFailure(err)
+	}
 	e.bumpRepoRevision(removedRepo.ID)
 	e.bumpIndexRevision()
+	for _, id := range removedThreadIDs {
+		e.bumpThreadRevision(id)
+	}
 	e.mu.Unlock()
 	for _, run := range stoppedRuns {
 		run.stop()
@@ -512,10 +537,14 @@ func (e *Engine) UpsertReviewNote(_ context.Context, threadID string, note confi
 		e.mu.Unlock()
 		return nil, ErrThreadNotFound
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.reviewNotes = UpsertReviewNoteSlice(th.reviewNotes, note)
 	th.ReviewNotes = slices.Clone(th.reviewNotes)
 	out := slices.Clone(th.reviewNotes)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return out, nil
@@ -543,10 +572,14 @@ func (e *Engine) DeleteReviewNote(_ context.Context, threadID, noteID string) ([
 		e.mu.Unlock()
 		return nil, ErrThreadNotFound
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.reviewNotes = DeleteReviewNoteSlice(th.reviewNotes, noteID)
 	th.ReviewNotes = slices.Clone(th.reviewNotes)
 	out := slices.Clone(th.reviewNotes)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return out, nil
@@ -644,9 +677,13 @@ func (e *Engine) ThreadPR(ctx context.Context, threadID string, _ bool) (PRDetai
 	if discovered != nil {
 		e.mu.Lock()
 		if cur := e.findThreadLocked(threadID); cur != nil {
+			threadSnap := cloneThreadForRollback(cur)
 			cur.PRURL = discovered.URL
 			cur.PRNumber = discovered.Number
-			e.persistLocked()
+			if persistErr := e.commitThreadLocked(cur, threadSnap, false); persistErr != nil {
+				e.mu.Unlock()
+				return details, persistErr
+			}
 		}
 		e.mu.Unlock()
 		e.publishEvent("pr.updated", map[string]string{"thread_id": threadID, "pr_url": discovered.URL})
@@ -719,8 +756,17 @@ func ApplyHostSettingsUpdate(prefs *config.Preferences, in HostSettingsUpdate) {
 // UpdateHostSettings applies partial updates to host workspace/agent settings.
 func (e *Engine) UpdateHostSettings(_ context.Context, in HostSettingsUpdate) (HostSettings, error) {
 	e.mu.Lock()
+	persistSnap := e.snapshotPersistLocked()
+	prevPrefs := e.prefs
+	prevDefaultModels := maps.Clone(e.prefs.DefaultModels)
 	ApplyHostSettingsUpdate(&e.prefs, in)
-	e.persistLocked()
+	if err := e.persistLocked(); err != nil {
+		e.prefs = prevPrefs
+		e.prefs.DefaultModels = prevDefaultModels
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return HostSettings{}, wrapPersistFailure(err)
+	}
 	out := BuildHostSettings(e.prefs)
 	e.mu.Unlock()
 	e.publishEvent("settings.updated", map[string]any{"host": e.host.Name})

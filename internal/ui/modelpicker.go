@@ -1064,7 +1064,28 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		Status:       StatusReady,
 		Files:        a.cloneHandoffFiles(src),
 	}
-	a.publishNewThread(th)
+	a.publishNewThread(th, threadCreationInput{
+		ID:             th.ID,
+		RepoID:         th.RepoID,
+		Title:          th.Title,
+		Branch:         th.Branch,
+		BaseBranch:     th.BaseBranch,
+		WorktreePath:   th.WorktreePath,
+		Workspace:      string(th.Workspace),
+		Provider:       string(th.Provider),
+		ModelID:        th.ModelID,
+		ModelLabel:     th.ModelLabel,
+		Effort:         th.Effort,
+		ServiceTier:    th.ServiceTier,
+		PermissionMode: string(th.Mode),
+		Status:         "ready",
+		SessionID:      th.SessionID,
+		ForkPending:    th.ForkPending,
+		HandoffSource:  th.HandoffSource,
+		HandoffGoal:    th.HandoffGoal,
+		ImportedDir:    th.ImportedDir,
+		ReviewNotes:    th.ReviewNotes,
+	})
 	if pane == nil {
 		pane = a.focusedPane()
 	}
@@ -1100,28 +1121,49 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		return nil
 	}
 	var clonedMsgs []*Message
-	for _, m := range src.Messages {
-		if m == nil {
+	var canonicalMsgs []core.Message
+	srcCore, _ := a.workspaceReader().ThreadByID(src.ID)
+	for _, cm := range srcCore.Messages {
+		if cm.ID == "" && cm.Text == "" && cm.Role == "" {
 			continue
 		}
+		id := a.nextID("msg-fk")
+		handoffFrom := Provider(cm.HandoffFrom)
+		handoffTo := Provider(cm.HandoffTo)
+		outcome := agent.TurnOutcome(cm.Outcome)
 		cp := &Message{
-			ID:           a.nextID("msg-fk"),
-			HandoffFrom:  m.HandoffFrom,
-			HandoffTo:    m.HandoffTo,
-			autoHandoff:  m.autoHandoff,
-			outcome:      m.outcome,
-			IsUser:       m.IsUser,
-			Text:         m.Text,
-			WorkDuration: m.WorkDuration,
+			ID:           id,
+			HandoffFrom:  handoffFrom,
+			HandoffTo:    handoffTo,
+			autoHandoff:  cm.AutoHandoff,
+			outcome:      outcome,
+			IsUser:       cm.Role == "user",
+			Text:         cm.Text,
+			WorkDuration: cm.WorkDuration,
 		}
-		if m.Usage != nil {
-			u := *m.Usage
-			cp.Usage = &u
+		coreMsg := core.Message{
+			ID:           id,
+			Role:         cm.Role,
+			Text:         cm.Text,
+			AutoHandoff:  cm.AutoHandoff,
+			Outcome:      cm.Outcome,
+			WorkDuration: cm.WorkDuration,
+			HandoffFrom:  cm.HandoffFrom,
+			HandoffTo:    cm.HandoffTo,
 		}
-		if len(m.PlanSteps) > 0 {
-			cp.PlanSteps = append([]PlanStep(nil), m.PlanSteps...)
+		if cm.Usage != nil {
+			u := *cm.Usage
+			cp.Usage = (*MessageUsage)(&u)
+			coreMsg.Usage = &u
+		}
+		if len(cm.PlanSteps) > 0 {
+			for _, ps := range cm.PlanSteps {
+				cp.PlanSteps = append(cp.PlanSteps, PlanStep{Title: ps.Title, Status: ps.Status})
+			}
+			coreMsg.PlanSteps = append([]core.PlanStep(nil), cm.PlanSteps...)
 		}
 		clonedMsgs = append(clonedMsgs, cp)
+		canonicalMsgs = append(canonicalMsgs, coreMsg)
 	}
 	title := strings.TrimSpace(src.displayTitle())
 	if title == "" {
@@ -1154,7 +1196,25 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		Files:             src.Files,
 		Messages:          clonedMsgs,
 	}
-	a.publishNewThread(th)
+	a.publishNewThread(th, threadCreationInput{
+		ID:             th.ID,
+		RepoID:         th.RepoID,
+		Title:          th.Title,
+		Branch:         th.Branch,
+		BaseBranch:     th.BaseBranch,
+		WorktreePath:   th.WorktreePath,
+		Workspace:      string(th.Workspace),
+		Provider:       string(th.Provider),
+		ModelID:        th.ModelID,
+		ModelLabel:     th.ModelLabel,
+		Effort:         th.Effort,
+		ServiceTier:    th.ServiceTier,
+		PermissionMode: string(th.Mode),
+		Status:         "ready",
+		SessionID:      th.SessionID,
+		ForkPending:    th.ForkPending,
+		Messages:       canonicalMsgs,
+	})
 	if pane == nil {
 		pane = a.focusedPane()
 	}

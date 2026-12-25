@@ -91,13 +91,6 @@ type ThreadSidecar struct {
 	mirrorFiles          []*DiffFile
 	mirrorDiffScroll     *ui.ScrollState
 	mirrorPreviewFile    *DiffFile
-
-	// view is the ephemeral UI runtime projection (messages rendering caches,
-	// terminals, diff editors, signals) for this thread ID. Canonical fields on
-	// it are refreshed from per-ID workspace reads whenever revision changes,
-	// and it is never the source of truth for canonical message content.
-	view     *Thread
-	revision uint64
 }
 
 // navigationSidecar owns ephemeral desktop navigation state: the open panes,
@@ -571,7 +564,6 @@ func (s *ThreadSidecar) syncFromView(t *Thread) {
 	if s == nil || t == nil {
 		return
 	}
-	s.view = t
 	t.sidecar = s
 	reconcileStringSlice(&s.TerminalLogs, &t.TerminalLogs, &s.mirrorTerminalLogs)
 	reconcilePointer(&s.Term, &t.Term, &s.mirrorTerm)
@@ -596,7 +588,6 @@ func (s *ThreadSidecar) applyToView(t *Thread) {
 	if s == nil || t == nil {
 		return
 	}
-	s.view = t
 	t.sidecar = s
 	t.TerminalLogs = s.TerminalLogs
 	t.Term = s.Term
@@ -621,9 +612,6 @@ func (s *ThreadSidecar) applyToView(t *Thread) {
 func (s *ThreadSidecar) closeResources() {
 	if s == nil {
 		return
-	}
-	if s.view != nil {
-		s.syncFromView(s.view)
 	}
 	s.tuiSyncSeq++
 	if s.cancelTUISync != nil {
@@ -668,24 +656,6 @@ func (s *ThreadSidecar) closeResources() {
 	s.mirrorFiles = nil
 	s.mirrorDiffScroll = nil
 	s.mirrorPreviewFile = nil
-	if t := s.view; t != nil {
-		t.Term = nil
-		t.AgentTerm = nil
-		t.TermErr = ""
-		t.AgentTermErr = ""
-		t.AgentTermCmd = ""
-		t.termOpening = false
-		t.cancelTUIStart = nil
-		t.cancelTUISync = nil
-		t.agentTermToken = ""
-		t.sessionRelease = nil
-		t.tuiSyncSeq = s.tuiSyncSeq
-		t.tuiUsed = false
-		t.tuiStartedAt = time.Time{}
-		t.TerminalLogs = nil
-		t.Files = nil
-		t.diffScroll = nil
-	}
 }
 
 func (t *Thread) syncEphemeralSidecar() {
@@ -857,7 +827,7 @@ func (s *sidecarStore) len() (repos, threads, messages int) {
 	return len(s.repos), len(s.threads), messages
 }
 
-// threadViews returns the current thread Sidecar views for UI-thread cleanup.
+// threadViews returns the current thread Sidecars for UI-thread cleanup.
 func (s *sidecarStore) threadViews() []*ThreadSidecar {
 	if s == nil {
 		return nil

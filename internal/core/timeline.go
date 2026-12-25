@@ -38,6 +38,10 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	// Projection parses Markdown. Do it during response encoding, outside
 	// the desktop UI thread and the headless engine's snapshot lock.
 	m.buildTimeline()
+	if len(m.QuestionHistory) > 0 {
+		m.SavedQuestions = projectSavedQuestions(m.QuestionHistory)
+	}
+	m.QuestionHistory = nil
 	type wireMessage Message
 	return json.Marshal(wireMessage(m))
 }

@@ -175,15 +175,18 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 				return Message{}, ErrQuestionClosed
 			}
 			// Copy before mutation: thread detail can be encoding a previous snapshot.
+			threadSnap := cloneThreadForRollback(thread)
 			message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
 			message.QuestionHistory = append(message.QuestionHistory, questionHistoryEntry(question, in.Answers, in.Cancel))
-			e.bumpMessageRevision(threadID, message.ID)
 			if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 				thread.Status = "running"
 			}
 			thread.UpdatedAt = time.Now().UTC()
-			_ = e.persistThreadMessagesLocked(thread)
-			_ = e.persistLocked()
+			if err := e.commitThreadLocked(thread, threadSnap, true); err != nil {
+				e.mu.Unlock()
+				return Message{}, err
+			}
+			e.bumpMessageRevision(threadID, message.ID)
 			messageID := message.ID
 			e.mu.Unlock()
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
@@ -233,15 +236,24 @@ func questionHistoryEntry(q Questionnaire, answers []agent.QuestionAnswer, cance
 	return entry
 }
 
-// recordSkippedQuestionsLocked records every pending question in removed as
-// dismissed history and preserves the message's canonical history order.
-func (e *Engine) recordSkippedQuestionsLocked(threadID string, msg *Message, removed []Questionnaire) {
+// appendSkippedQuestions records dismissed questionnaires without advancing
+// revisions yet, letting the caller bump only after a successful commit.
+func appendSkippedQuestions(msg *Message, removed []Questionnaire) {
 	if msg == nil || len(removed) == 0 {
 		return
 	}
 	for _, q := range removed {
 		msg.QuestionHistory = append(msg.QuestionHistory, questionHistoryEntry(q, nil, true))
 	}
+}
+
+// recordSkippedQuestionsLocked records every pending question in removed as
+// dismissed history and preserves the message's canonical history order.
+func (e *Engine) recordSkippedQuestionsLocked(threadID string, msg *Message, removed []Questionnaire) {
+	if msg == nil || len(removed) == 0 {
+		return
+	}
+	appendSkippedQuestions(msg, removed)
 	if threadID != "" {
 		e.bumpMessageRevision(threadID, msg.ID)
 	}
@@ -342,7 +354,7 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		}
 	}
 	message.Questions = pending
-	e.recordSkippedQuestionsLocked(thread.ID, message, removed)
+	appendSkippedQuestions(message, removed)
 	if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
 		thread.Status = "running"
 	}

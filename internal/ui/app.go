@@ -87,6 +87,7 @@ type App struct {
 	Engine                  *core.Engine
 	ws                      *compositeWorkspace
 	sidecars                *sidecarStore
+	threadViews             threadViewCache
 	reconciledIndexRevision uint64
 	reconcilingWorkspace    bool
 	knownRepoIDs            map[string]bool
@@ -542,6 +543,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		a.clearDemoData()
 		// Ephemeral Sidecars and navigation state never survive a restart.
 		a.sidecars = newSidecarStore()
+		a.threadViews.reset()
 		a.navigationSidecar = a.sidecars.nav()
 
 		// Repair persisted thread IDs and filter invalid paths before canonical
@@ -2453,7 +2455,6 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 }
 
 func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
-	c := a.uiCtx
 	if t == nil {
 		return
 	}
@@ -2475,8 +2476,6 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	if msg.PermissionMode != "" && !a.setThreadPermissionUI(t, string(msg.PermissionMode)) {
 		return
 	}
-	displayText := formatPromptDisplay(text, msg.QuotedRefs)
-
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
 	if len(t.Messages) == 0 {
 		curTitle := strings.TrimSpace(t.Title)
@@ -2490,25 +2489,27 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			}
 		}
 	}
-
-	if msg.ID == "" {
-		msg.ID = a.nextID("msg-u")
+	if err := a.ensureSeamThread(t); err != nil {
+		a.reportMutationFailure(t, err)
+		return
 	}
-	user := &Message{
-		ID:          msg.ID,
-		IsUser:      true,
-		Text:        displayText,
-		Attachments: atts,
+	input := coreSendInputFromUI(t, msg)
+	result, err := a.workspaceMutator().PreviewTurn(context.Background(), t.ID, input, a.currentLocaleTag())
+	if err != nil {
+		a.reportMutationFailure(t, err)
+		return
 	}
-	if h := msg.handoff; h != nil {
-		// Retries reuse the generated caption but must not repeat the switch marker.
-		user.autoHandoff = h.autoNote
-		if len(t.Messages) == 0 || h.sourceID == t.ID && h.messages == len(t.Messages) {
-			user.HandoffFrom = h.from
-			user.HandoffTo = h.target
+	if len(result.TerminalLogs) > 0 {
+		sc := a.sidecarStore().lookupThread(t.ID)
+		if sc == nil {
+			sc = a.sidecarStore().thread(t.ID)
+		}
+		if sc != nil {
+			sc.TerminalLogs = append(sc.TerminalLogs, result.TerminalLogs...)
 		}
 	}
-	t.Messages = append(t.Messages, user)
+	a.renderThreadFromEngine(t.ID)
+	a.syncThreadStatusFromWorkspace(t)
 	if tab != nil {
 		tab.ForceScrollBottom = true
 	} else {
@@ -2520,74 +2521,8 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			}
 		}
 	}
-
-	t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("$ %s %q", t.Provider, text))
-	targetFile := "main.go"
-	if len(t.Files) > 0 {
-		targetFile = t.Files[0].Name
-		t.Files[0].Added += 3
-	}
-	tgID := a.nextID("tg")
-	replyText := i18n.Tf(a.currentLocaleTag(), "reply.updatedFile", map[string]any{"file": targetFile})
-	if c != nil {
-		replyText = a.tf("reply.updatedFile", map[string]any{"file": targetFile})
-	}
-
-	reply := &Message{
-		ID: a.nextID("msg-a"),
-		Reasoning: &ReasoningBlock{
-			ID:       a.nextID("rs"),
-			Duration: "2s",
-			Steps: []string{
-				"分析补充指令：" + text,
-				"更新 " + targetFile + " 并复跑当前 worktree 测试。",
-			},
-		},
-		Text: replyText,
-		Tools: &ToolCallGroup{
-			ID:    tgID,
-			Label: "Used 2 tools",
-			Open:  false,
-			Items: []*ToolCallItem{
-				{ID: tgID + "-1", Kind: "edit", Label: "Edited " + targetFile, Meta: "0.8s", Detail: "Applied follow-up changes in worktree."},
-				{ID: tgID + "-2", Kind: "file", Label: "Verified tests in worktree", Meta: "1.1s", Detail: "All checks passed."},
-			},
-		},
-	}
-	t.Messages = append(t.Messages, reply)
-	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
-	// Keep UI-local fixture transcripts addressable through the typed workspace
-	// mutation seam so later invalidation/reconcile renders see the committed
-	// local turn instead of a stale canonical copy.
-	if ws := a.workspaceAdapter(); ws != nil && !ws.engineOwnsThread(t.ID) {
-		if err := a.ensureSeamThread(t); err == nil {
-			localTurn := localTurnInput{
-				User: core.Message{
-					ID:                user.ID,
-					Role:              "user",
-					Text:              user.Text,
-					AutoHandoff:       user.autoHandoff,
-					HandoffFrom:       string(user.HandoffFrom),
-					HandoffTo:         string(user.HandoffTo),
-					StagedAttachments: savedAttachmentsFromView(user.Attachments),
-				},
-				Assistant: core.Message{
-					ID:                reply.ID,
-					Role:              "assistant",
-					Text:              reply.Text,
-					ReasoningDuration: reply.Reasoning.Duration,
-					ReasoningSteps:    slices.Clone(reply.Reasoning.Steps),
-					Tools: []core.ToolCall{
-						{ID: tgID + "-1", Kind: "edit", Label: "Edited " + targetFile, DurationText: "0.8s", Output: "Applied follow-up changes in worktree."},
-						{ID: tgID + "-2", Kind: "file", Label: "Verified tests in worktree", DurationText: "1.1s", Output: "All checks passed."},
-					},
-				},
-			}
-			if _, err := ws.RecordLocalTurn(context.Background(), t.ID, localTurn); err == nil {
-				a.syncThreadStatusFromWorkspace(t)
-			}
-		}
-	}
+	a.markChat()
+	a.markSidebar()
 }
 
 type existingWorktreeOption struct {
@@ -2743,7 +2678,22 @@ func (a *App) openEngineNewThread(tab *ChatTab, spec newEngineThreadSpec, msg Qu
 		Elapsed:      "0m 00s",
 	}
 	tab.bindThread(th)
-	a.publishNewThread(th)
+	a.publishNewThread(th, threadCreationInput{
+		ID:             spec.ID,
+		RepoID:         spec.RepoID,
+		Title:          spec.Title,
+		Branch:         spec.Branch,
+		BaseBranch:     spec.BaseBranch,
+		WorktreePath:   spec.WorktreePath,
+		Workspace:      string(spec.Workspace),
+		Provider:       string(spec.Provider),
+		ModelID:        spec.ModelID,
+		ModelLabel:     spec.ModelLabel,
+		Effort:         spec.Effort,
+		ServiceTier:    spec.ServiceTier,
+		PermissionMode: string(spec.Mode),
+		Status:         "ready",
+	})
 	tab.NewPrompt = ""
 	tab.Attachments = nil
 	tab.clearWorktreeTarget()
@@ -2821,8 +2771,14 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			}, QueuedMessage{Text: prompt, Attachments: atts})
 			return
 		}
+		replyID := a.nextID("msg-a")
+		userID := a.nextID("msg-u")
+		replyText := a.tf("reply.startedQuickChat", map[string]any{
+			"model": displayLabel,
+		})
 		reply := &Message{
-			ID: a.nextID("msg-a"),
+			ID:   replyID,
+			Text: replyText,
 		}
 		th := &Thread{
 			ID:          id,
@@ -2837,15 +2793,24 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Status:      StatusReady,
 			Elapsed:     "0m 00s",
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: userID, IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
-		reply.Text = a.tf("reply.startedQuickChat", map[string]any{
-			"model": displayLabel,
-		})
 		tab.bindThread(th)
-		a.publishNewThread(th)
+		a.publishNewThread(th, threadCreationInput{
+			ID:             id,
+			Title:          title,
+			Workspace:      string(WorkspaceQuick),
+			Provider:       string(model.Provider),
+			ModelID:        modelID,
+			ModelLabel:     displayLabel,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			PermissionMode: string(mode),
+			Status:         "ready",
+			Messages:       previewCreationMessages(userID, prompt, atts, replyID, replyText, false),
+		})
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -2912,8 +2877,22 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			}, QueuedMessage{Text: prompt, Attachments: atts})
 			return
 		}
+		replyID := a.nextID("msg-a")
+		userID := a.nextID("msg-u")
+		replyText := a.tf("reply.openedInMainRepo", map[string]any{
+			"repo":   repo.Name,
+			"branch": mainBranch,
+			"model":  displayLabel,
+		})
+		if repo.NonGit || mainBranch == "" {
+			replyText = a.tf("reply.openedInFolder", map[string]any{
+				"folder": repo.Name,
+				"model":  displayLabel,
+			})
+		}
 		reply := &Message{
-			ID: a.nextID("msg-a"),
+			ID:   replyID,
+			Text: replyText,
 		}
 		th := &Thread{
 			ID:           id,
@@ -2932,24 +2911,28 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Status:       StatusReady,
 			Elapsed:      "0m 00s",
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: userID, IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
-		if repo.NonGit || mainBranch == "" {
-			reply.Text = a.tf("reply.openedInFolder", map[string]any{
-				"folder": repo.Name,
-				"model":  displayLabel,
-			})
-		} else {
-			reply.Text = a.tf("reply.openedInMainRepo", map[string]any{
-				"repo":   repo.Name,
-				"branch": mainBranch,
-				"model":  displayLabel,
-			})
-		}
 		tab.bindThread(th)
-		a.publishNewThread(th)
+		a.publishNewThread(th, threadCreationInput{
+			ID:             id,
+			RepoID:         repo.ID,
+			Title:          title,
+			Branch:         mainBranch,
+			BaseBranch:     mainBase,
+			WorktreePath:   repo.Path,
+			Workspace:      string(WorkspaceMainRepo),
+			Provider:       string(model.Provider),
+			ModelID:        modelID,
+			ModelLabel:     displayLabel,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			PermissionMode: string(mode),
+			Status:         "ready",
+			Messages:       previewCreationMessages(userID, prompt, atts, replyID, replyText, false),
+		})
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -3002,8 +2985,15 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			}, QueuedMessage{Text: prompt, Attachments: atts})
 			return
 		}
+		replyID := a.nextID("msg-a")
+		userID := a.nextID("msg-u")
+		replyText := a.tf("reply.openedInWorktree", map[string]any{
+			"branch": targetBranch,
+			"model":  displayLabel,
+		})
 		reply := &Message{
-			ID: a.nextID("msg-a"),
+			ID:   replyID,
+			Text: replyText,
 		}
 		th := &Thread{
 			ID:           id,
@@ -3022,16 +3012,28 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Status:       StatusReady,
 			Elapsed:      "0m 00s",
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: userID, IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
-		reply.Text = a.tf("reply.openedInWorktree", map[string]any{
-			"branch": targetBranch,
-			"model":  displayLabel,
-		})
 		tab.bindThread(th)
-		a.publishNewThread(th)
+		a.publishNewThread(th, threadCreationInput{
+			ID:             id,
+			RepoID:         targetRepoID,
+			Title:          title,
+			Branch:         targetBranch,
+			BaseBranch:     targetBase,
+			WorktreePath:   tab.TargetWorktreePath,
+			Workspace:      string(WorkspaceWorktree),
+			Provider:       string(model.Provider),
+			ModelID:        modelID,
+			ModelLabel:     displayLabel,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			PermissionMode: string(mode),
+			Status:         "ready",
+			Messages:       previewCreationMessages(userID, prompt, atts, replyID, replyText, false),
+		})
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -3049,8 +3051,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	// Case 3: New isolated Git worktree.
 	if engineRepo && engineReady {
 		wt := a.computeWorktreePath(repo, slug)
+		replyID := a.nextID("msg-a")
+		userID := a.nextID("msg-u")
 		reply := &Message{
-			ID:           a.nextID("msg-a"),
+			ID:           replyID,
 			ThinkingLive: true,
 		}
 		th := &Thread{
@@ -3070,12 +3074,28 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Status:       StatusRunning,
 			Elapsed:      "0m 00s",
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: userID, IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
 		tab.bindThread(th)
-		a.publishNewThread(th)
+		a.publishNewThread(th, threadCreationInput{
+			ID:             id,
+			RepoID:         repo.ID,
+			Title:          title,
+			Branch:         branch,
+			BaseBranch:     base,
+			WorktreePath:   wt,
+			Workspace:      string(WorkspaceWorktree),
+			Provider:       string(model.Provider),
+			ModelID:        modelID,
+			ModelLabel:     displayLabel,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			PermissionMode: string(mode),
+			Status:         "ready",
+			Messages:       previewCreationMessages(userID, prompt, atts, replyID, "", true),
+		})
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.ForceScrollBottom = true
@@ -3090,6 +3110,14 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		wt = a.computeWorktreePath(repo, slug)
 	}
 	draft := fmt.Sprintf("package %s\n\nimport \"context\"\n\n// Draft scaffold generated by %s.\nfunc Execute(ctx context.Context) error {\n\treturn nil\n}\n", sanitizePkg(slug), model.CLI)
+	replyID := a.nextID("msg-a")
+	userID := a.nextID("msg-u")
+	replyText := a.tf("reply.startedWorktree", map[string]any{
+		"repo":   repo.Name,
+		"branch": branch,
+		"model":  model.Label,
+	})
+	diffFile := newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft)
 	th := &Thread{
 		ID:           id,
 		RepoID:       repo.ID,
@@ -3107,18 +3135,14 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		Status:       StatusRunning,
 		Elapsed:      "0m 02s",
 		Files: []*DiffFile{
-			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
+			diffFile,
 		},
 		Messages: []*Message{
-			{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+			{ID: userID, IsUser: true, Text: prompt, Attachments: atts},
 			{
-				ID:           a.nextID("msg-a"),
+				ID:           replyID,
 				ThinkingLive: true,
-				Text: a.tf("reply.startedWorktree", map[string]any{
-					"repo":   repo.Name,
-					"branch": branch,
-					"model":  model.Label,
-				}),
+				Text:         replyText,
 				Tools: &ToolCallGroup{
 					ID:    a.nextID("tg"),
 					Label: "Using 1 tool",
@@ -3143,7 +3167,27 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	}
 
 	tab.bindThread(th)
-	a.publishNewThread(th)
+	a.publishNewThread(th, threadCreationInput{
+		ID:             id,
+		RepoID:         repo.ID,
+		Title:          title,
+		Branch:         branch,
+		BaseBranch:     base,
+		WorktreePath:   wt,
+		Workspace:      string(WorkspaceWorktree),
+		Provider:       string(model.Provider),
+		ModelID:        modelID,
+		ModelLabel:     displayLabel,
+		Effort:         effort,
+		ServiceTier:    tab.NewServiceTier,
+		PermissionMode: string(mode),
+		Status:         "ready",
+		Diffs: []core.DiffFile{{
+			ID: diffFile.Path, Name: diffFile.Name, Path: diffFile.Path, ChangeKind: diffFile.ChangeKind,
+			Added: diffFile.Added, Deleted: diffFile.Deleted,
+		}},
+		Messages: previewCreationMessages(userID, prompt, atts, replyID, replyText, true),
+	})
 	tab.NewPrompt = ""
 	tab.Attachments = nil
 	tab.ForceScrollBottom = true
@@ -3169,18 +3213,13 @@ func (a *App) simulateBackgroundHook() {
 	if target == nil {
 		return
 	}
-	headline := "Run git push -u origin " + target.Branch
 	tid := target.ID
-	message := core.Message{ID: a.nextID("msg-hook"), Text: a.t("reply.hookPushPrompt")}
-	approval := core.Approval{
-		ID:       a.nextID("ap"),
-		ThreadID: tid,
-		ToolName: "PreToolUse",
-		Command:  headline,
-		Branch:   target.Branch,
+	if err := a.ensureSeamThread(target); err != nil {
+		a.reportMutationFailure(target, err)
+		return
 	}
-	if _, err := a.workspaceMutator().RecordLocalHookPrompt(context.Background(), tid, message, approval); err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+	if _, err := a.workspaceMutator().PreviewHook(context.Background(), tid, target.Branch, a.t("reply.hookPushPrompt")); err != nil {
+		a.reportMutationFailure(target, err)
 		return
 	}
 	a.renderThreadFromEngine(tid)
@@ -3443,7 +3482,22 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 			Mode:         mode,
 			Status:       StatusReady,
 		}
-		a.publishNewThread(th)
+		a.publishNewThread(th, threadCreationInput{
+			ID:             th.ID,
+			RepoID:         repo.ID,
+			Title:          title,
+			Branch:         mainBranch,
+			BaseBranch:     mainBase,
+			WorktreePath:   repo.Path,
+			Workspace:      string(WorkspaceMainRepo),
+			Provider:       string(prov),
+			ModelID:        modelID,
+			ModelLabel:     displayLabel,
+			Effort:         effort,
+			ServiceTier:    a.NewWorktree.ServiceTier,
+			PermissionMode: string(mode),
+			Status:         "ready",
+		})
 		pane := a.focusedPane()
 		a.openThreadInPane(pane, th.ID)
 		if openInTUI {
@@ -3495,7 +3549,22 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		Mode:         mode,
 		Status:       StatusReady,
 	}
-	a.publishNewThread(th)
+	a.publishNewThread(th, threadCreationInput{
+		ID:             th.ID,
+		RepoID:         repo.ID,
+		Title:          slug,
+		Branch:         branch,
+		BaseBranch:     baseBranch,
+		WorktreePath:   wt,
+		Workspace:      string(WorkspaceWorktree),
+		Provider:       string(prov),
+		ModelID:        modelID,
+		ModelLabel:     displayLabel,
+		Effort:         effort,
+		ServiceTier:    a.NewWorktree.ServiceTier,
+		PermissionMode: string(mode),
+		Status:         "ready",
+	})
 	pane := a.focusedPane()
 	a.openThreadInPane(pane, th.ID)
 	if openInTUI {

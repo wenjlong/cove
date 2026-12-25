@@ -196,7 +196,19 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					Mode:         a.defaultModeFor(defModel.Provider),
 					Status:       StatusReady,
 				}
-				a.publishNewThread(th)
+				a.publishNewThread(th, threadCreationInput{
+					ID:             th.ID,
+					RepoID:         th.RepoID,
+					Title:          th.Title,
+					Branch:         th.Branch,
+					BaseBranch:     th.BaseBranch,
+					WorktreePath:   th.WorktreePath,
+					Workspace:      string(WorkspaceWorktree),
+					Provider:       string(th.Provider),
+					ModelLabel:     th.ModelLabel,
+					PermissionMode: string(th.Mode),
+					Status:         "ready",
+				})
 				a.refreshThreadDiffsAsync(th, nil, false)
 				changed = true
 			}

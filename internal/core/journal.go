@@ -249,6 +249,8 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 		e.mu.Unlock()
 		return
 	}
+	threadSnap := cloneThreadForRollback(th)
+	var bumpedMessageIDs []string
 	beforeStatus := th.Status
 	if frame.Steered != nil {
 		// Engine.SteerQueuedMessage/SendQueuedMessage already appended the user
@@ -297,7 +299,7 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 							tool.Approval = outcome
 						}
 					}
-					e.bumpMessageRevision(threadID, msg.ID)
+					bumpedMessageIDs = append(bumpedMessageIDs, msg.ID)
 				}
 				changed = true
 				apCopy := *a
@@ -323,7 +325,7 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 			q := m.Questions[idx]
 			m.Questions = slices.Delete(slices.Clone(m.Questions), idx, idx+1)
 			m.QuestionHistory = append(m.QuestionHistory, questionHistoryEntry(q, answers, cancel))
-			e.bumpMessageRevision(threadID, m.ID)
+			bumpedMessageIDs = append(bumpedMessageIDs, m.ID)
 			changed = true
 			events = append(events, publishedEvent{"question.resolved", map[string]string{"thread_id": threadID}})
 			break
@@ -342,8 +344,13 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 	}
 	if changed {
 		th.UpdatedAt = time.Now().UTC()
-		_ = e.persistThreadMessagesLocked(th)
-		_ = e.persistLocked()
+		if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+			e.mu.Unlock()
+			return
+		}
+		for _, id := range bumpedMessageIDs {
+			e.bumpMessageRevision(threadID, id)
+		}
 		snap := cloneThread(th, false)
 		thSnap = &snap
 		runCount, pendCount = e.countsLocked()

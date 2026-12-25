@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/i18n"
 )
 
 // demoWorkspaceAdapter owns UI-local Demo Fixture canonical values. It never
@@ -227,6 +229,7 @@ func cloneCoreMessage(m core.Message) core.Message {
 		}
 	}
 	mc.Questions = append([]core.Questionnaire(nil), m.Questions...)
+	mc.SavedQuestions = append([]byte(nil), m.SavedQuestions...)
 	mc.QuestionHistory = append([]core.QuestionHistoryEntry(nil), m.QuestionHistory...)
 	for i := range mc.QuestionHistory {
 		mc.QuestionHistory[i].Items = append([]agent.QuestionItem(nil), m.QuestionHistory[i].Items...)
@@ -566,6 +569,15 @@ func (w *demoWorkspaceAdapter) RemoveRepo(_ context.Context, repoID string) erro
 	}
 	w.indexRevision.Add(1)
 	return nil
+}
+
+func (w *demoWorkspaceAdapter) CreateThread(ctx context.Context, in threadCreationInput) (core.Thread, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return core.Thread{}, err
+		}
+	}
+	return w.RegisterThread(ctx, in.record())
 }
 
 func (w *demoWorkspaceAdapter) RegisterThread(_ context.Context, in core.Thread) (core.Thread, error) {
@@ -1412,49 +1424,125 @@ func (w *demoWorkspaceAdapter) SendMessage(_ context.Context, threadID string, i
 	return msg, nil
 }
 
-func (w *demoWorkspaceAdapter) RecordLocalTurn(ctx context.Context, threadID string, in localTurnInput) (core.Thread, error) {
-	if err := ctx.Err(); err != nil {
-		return core.Thread{}, err
+func nextDemoMessageIDForThread(th core.Thread) string {
+	used := make(map[string]bool, len(th.Messages)+len(th.QueuedMessages))
+	for _, m := range th.Messages {
+		used[m.ID] = true
+	}
+	for _, m := range th.QueuedMessages {
+		used[m.ID] = true
+	}
+	for n := len(th.Messages) + len(th.QueuedMessages) + 1; ; n++ {
+		id := "msg-demo-" + strconv.Itoa(n)
+		if !used[id] {
+			return id
+		}
+	}
+}
+
+func previewDemoTargetFile(th core.Thread) string {
+	for _, d := range th.Diffs {
+		if strings.TrimSpace(d.Name) != "" {
+			return d.Name
+		}
+		if strings.TrimSpace(d.Path) != "" {
+			return filepath.Base(d.Path)
+		}
+	}
+	return "main.go"
+}
+
+// PreviewTurn synthesizes a UI-local Demo Fixture preview prompt/reply turn
+// from the typed semantic send input and commits it to the demo adapter's own
+// state. It never touches the Workspace Engine, persistence, or remote sync.
+func (w *demoWorkspaceAdapter) PreviewTurn(ctx context.Context, threadID string, in core.SendMessageInput, locale string) (previewTurnResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return previewTurnResult{}, err
+		}
 	}
 	if w == nil {
-		return core.Thread{}, core.ErrThreadNotFound
+		return previewTurnResult{}, core.ErrThreadNotFound
+	}
+	text := strings.TrimSpace(in.Text)
+	atts := slices.Clone(in.LocalAttachments)
+	if text == "" && len(atts) == 0 && len(in.Attachments) == 0 {
+		return previewTurnResult{}, errors.New("message text is required")
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]
 	if !ok {
-		return core.Thread{}, core.ErrThreadNotFound
+		return previewTurnResult{}, core.ErrThreadNotFound
 	}
-	appendMessage := func(msg core.Message) {
-		if strings.TrimSpace(msg.ID) == "" {
-			msg.ID = w.nextDemoMessageID(threadID)
-		}
-		for _, existing := range th.Messages {
-			if existing.ID == msg.ID {
-				return
-			}
-		}
-		if msg.Role == "" {
-			msg.Role = "assistant"
-		}
-		th.Messages = append(th.Messages, msg)
-		w.bumpMessageRevisionLocked(threadID, msg.ID)
+	displayText := formatPromptDisplay(text, in.QuotedFiles)
+	userID := nextDemoMessageIDForThread(th)
+	userMsg := core.Message{
+		ID:                userID,
+		Role:              "user",
+		Text:              displayText,
+		StagedAttachments: slices.Clone(atts),
 	}
-	appendMessage(in.User)
-	appendMessage(in.Assistant)
+	if in.Handoff != nil {
+		userMsg.AutoHandoff = in.Handoff.AutoNote
+		userMsg.HandoffFrom = in.Handoff.From
+		userMsg.HandoffTo = in.Handoff.To
+	}
+	for _, att := range atts {
+		if att.IsImage {
+			userMsg.ImageFiles = append(userMsg.ImageFiles, att.Path)
+		} else if att.Path != "" {
+			userMsg.AttachmentFiles = append(userMsg.AttachmentFiles, att.Path)
+		}
+	}
+	th.Messages = append(th.Messages, userMsg)
+	targetFile := previewDemoTargetFile(th)
+	if len(th.Diffs) > 0 {
+		th.Diffs[0].Added += 3
+	}
+	if strings.TrimSpace(locale) == "" {
+		locale = "en"
+	}
+	replyText := i18n.Tf(locale, "reply.updatedFile", map[string]any{"file": targetFile})
+	replyID := nextDemoMessageIDForThread(th)
+	reply := core.Message{
+		ID:                replyID,
+		Role:              "assistant",
+		Text:              replyText,
+		ReasoningDuration: "2s",
+		ReasoningSteps: []string{
+			"分析补充指令：" + text,
+			"更新 " + targetFile + " 并复跑当前 worktree 测试。",
+		},
+		Tools: []core.ToolCall{
+			{ID: "tg-demo-1", Kind: "edit", Label: "Edited " + targetFile, DurationText: "0.8s", Output: "Applied follow-up changes in worktree."},
+			{ID: "tg-demo-2", Kind: "file", Label: "Verified tests in worktree", DurationText: "1.1s", Output: "All checks passed."},
+		},
+	}
+	th.Messages = append(th.Messages, reply)
 	th.Status = "ready"
 	th.UpdatedAt = time.Now().UTC()
 	if len(th.Messages) > 0 {
 		th.Snippet = core.CleanSnippet(th.Messages)
 	}
 	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, userMsg.ID)
+	w.bumpMessageRevisionLocked(threadID, reply.ID)
 	w.bumpThreadRevision(threadID)
-	return cloneCoreThreadView(th), nil
+	logs := []string{
+		fmt.Sprintf("$ %s %q", th.Provider, text),
+		"✓ Updated " + targetFile + " and verified tests.",
+	}
+	return previewTurnResult{Thread: cloneCoreThreadView(th), TerminalLogs: logs}, nil
 }
 
-func (w *demoWorkspaceAdapter) RecordLocalHookPrompt(ctx context.Context, threadID string, message core.Message, approval core.Approval) (core.Thread, error) {
-	if err := ctx.Err(); err != nil {
-		return core.Thread{}, err
+// PreviewHook synthesizes the UI-local Demo Fixture hook prompt and pending
+// approval from semantic branch/prompt inputs and commits them locally.
+func (w *demoWorkspaceAdapter) PreviewHook(ctx context.Context, threadID, branch, prompt string) (core.Thread, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return core.Thread{}, err
+		}
 	}
 	if w == nil {
 		return core.Thread{}, core.ErrThreadNotFound
@@ -1465,21 +1553,20 @@ func (w *demoWorkspaceAdapter) RecordLocalHookPrompt(ctx context.Context, thread
 	if !ok {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
-	if message.ID == "" {
-		message.ID = w.nextDemoMessageID(threadID)
-	}
-	if message.Role == "" {
-		message.Role = "assistant"
+	message := core.Message{
+		ID:   nextDemoMessageIDForThread(th),
+		Role: "assistant",
+		Text: prompt,
 	}
 	th.Messages = append(th.Messages, message)
 	w.bumpMessageRevisionLocked(threadID, message.ID)
-	if approval.ID == "" {
-		approval.ID = "ap-demo-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	}
-	approval.ThreadID = threadID
-	approval.Decision = ""
-	if approval.MessageID == "" {
-		approval.MessageID = message.ID
+	approval := core.Approval{
+		ID:        "ap-demo-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		ThreadID:  threadID,
+		Branch:    branch,
+		ToolName:  "PreToolUse",
+		Command:   "Run git push -u origin " + branch,
+		MessageID: message.ID,
 	}
 	if w.pendingApprovals == nil {
 		w.pendingApprovals = make(map[string]core.Approval)
@@ -1495,20 +1582,7 @@ func (w *demoWorkspaceAdapter) RecordLocalHookPrompt(ctx context.Context, thread
 }
 
 func (w *demoWorkspaceAdapter) nextDemoMessageID(threadID string) string {
-	th := w.threads[threadID]
-	used := make(map[string]bool, len(th.Messages)+len(th.QueuedMessages))
-	for _, m := range th.Messages {
-		used[m.ID] = true
-	}
-	for _, m := range th.QueuedMessages {
-		used[m.ID] = true
-	}
-	for n := len(th.Messages) + len(th.QueuedMessages) + 1; ; n++ {
-		id := "msg-demo-" + strconv.Itoa(n)
-		if !used[id] {
-			return id
-		}
-	}
+	return nextDemoMessageIDForThread(w.threads[threadID])
 }
 
 func demoQueuedMessage(id, text string, in core.SendMessageInput, prevAttachments []core.StagedAttachment, replaceAttachments bool) core.Message {

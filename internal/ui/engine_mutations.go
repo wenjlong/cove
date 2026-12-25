@@ -1,7 +1,6 @@
 package coveui
 
 import (
-	"context"
 	"errors"
 
 	"cove/internal/config"
@@ -31,11 +30,14 @@ func savedAttachmentsFromView(atts []Attachment) []core.StagedAttachment {
 // threads are registered through the workspace seam before any turn or
 // mutation reaches the Engine.
 func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
-	if a == nil || t == nil {
+	if a == nil || t == nil || t.ID == "" {
 		return nil, errors.New("thread is not eligible for Engine state")
 	}
-	ws := a.workspaceAdapter()
-	if ws.ownsDemoThread(t.ID) {
+	ws := a.workspaceReader()
+	if !ws.HasThread(t.ID) {
+		return nil, core.ErrThreadNotFound
+	}
+	if !a.workspaceAdapter().engineOwnsThread(t.ID) {
 		return nil, errors.New("thread is not eligible for Engine state")
 	}
 	eng := a.ensureEngine()
@@ -43,11 +45,6 @@ func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
 		return nil, errors.New(i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable"))
 	}
 	a.configureEnginePersistence(eng)
-	if !ws.engineOwnsThread(t.ID) {
-		if _, err := ws.adoptRealThread(context.Background(), initialThreadRecord(a, t, true)); err != nil {
-			return nil, err
-		}
-	}
 	return eng, nil
 }
 

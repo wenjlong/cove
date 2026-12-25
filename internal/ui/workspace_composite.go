@@ -11,8 +11,9 @@ import (
 // compositeWorkspace routes real IDs to *core.Engine and Demo Fixture IDs to
 // the UI-local in-memory adapter. Views never branch on a demo flag.
 type compositeWorkspace struct {
-	engine *engineWorkspaceAdapter
-	demo   *demoWorkspaceAdapter
+	engine       *engineWorkspaceAdapter
+	demo         *demoWorkspaceAdapter
+	ensureEngine func() *core.Engine
 }
 
 func newCompositeWorkspace(demo *demoWorkspaceAdapter) *compositeWorkspace {
@@ -27,6 +28,13 @@ func (w *compositeWorkspace) setEngine(eng *core.Engine) {
 		return
 	}
 	w.engine.setEngine(eng)
+}
+
+func (w *compositeWorkspace) setEnsureEngine(fn func() *core.Engine) {
+	if w == nil {
+		return
+	}
+	w.ensureEngine = fn
 }
 
 func (w *compositeWorkspace) engineAvailable() bool {
@@ -57,6 +65,14 @@ func (w *compositeWorkspace) ownsDemoThread(threadID string) bool {
 		return false
 	}
 	return w.demo.hasThread(threadID)
+}
+
+func (w *compositeWorkspace) threadBackedByEngine(threadID string) bool {
+	return w != nil && !w.ownsDemoThread(threadID)
+}
+
+func (w *compositeWorkspace) repoBackedByEngine(repoID string) bool {
+	return w != nil && !w.ownsDemoRepo(repoID)
 }
 
 func (w *compositeWorkspace) adoptRealRepo(ctx context.Context, in core.Repo) (core.Repo, error) {
@@ -224,6 +240,32 @@ func (w *compositeWorkspace) RemoveRepo(ctx context.Context, repoID string) erro
 	return w.routeRepo(repoID).RemoveRepo(ctx, repoID)
 }
 
+func (w *compositeWorkspace) CreateThread(ctx context.Context, in threadCreationInput) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, errWorkspaceUnavailable
+	}
+	if w.ownsDemoThread(in.ID) {
+		return w.demo.CreateThread(ctx, in)
+	}
+	wantEngine := !w.ownsDemoRepo(in.RepoID) && (in.RepoID != "" || in.PreferEngine || w.engineAvailable())
+	if w.ownsDemoRepo(in.RepoID) && w.engineOwnsThreadForWorktree(in.RepoID, in.WorktreePath) {
+		wantEngine = true
+	}
+	if wantEngine {
+		if !w.engineAvailable() && w.ensureEngine != nil {
+			w.ensureEngine()
+		}
+		if w.engineAvailable() {
+			// Engine-owned threads start with an empty canonical transcript;
+			// their initial turn path writes the transcript.
+			in.Messages = nil
+			in.QueuedMessages = nil
+			return w.engine.CreateThread(ctx, in)
+		}
+	}
+	return w.demo.CreateThread(ctx, in)
+}
+
 func (w *compositeWorkspace) RegisterThread(ctx context.Context, in core.Thread) (core.Thread, error) {
 	if w.ownsDemoThread(in.ID) || !w.engineAvailable() {
 		return w.demo.RegisterThread(ctx, in)
@@ -372,12 +414,12 @@ func (w *compositeWorkspace) SendMessage(ctx context.Context, threadID string, i
 	return w.routeThread(threadID).SendMessage(ctx, threadID, in)
 }
 
-func (w *compositeWorkspace) RecordLocalTurn(ctx context.Context, threadID string, in localTurnInput) (core.Thread, error) {
-	return w.routeThread(threadID).RecordLocalTurn(ctx, threadID, in)
+func (w *compositeWorkspace) PreviewTurn(ctx context.Context, threadID string, in core.SendMessageInput, locale string) (previewTurnResult, error) {
+	return w.routeThread(threadID).PreviewTurn(ctx, threadID, in, locale)
 }
 
-func (w *compositeWorkspace) RecordLocalHookPrompt(ctx context.Context, threadID string, message core.Message, approval core.Approval) (core.Thread, error) {
-	return w.routeThread(threadID).RecordLocalHookPrompt(ctx, threadID, message, approval)
+func (w *compositeWorkspace) PreviewHook(ctx context.Context, threadID, branch, prompt string) (core.Thread, error) {
+	return w.routeThread(threadID).PreviewHook(ctx, threadID, branch, prompt)
 }
 
 func (w *compositeWorkspace) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {

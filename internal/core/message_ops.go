@@ -198,6 +198,7 @@ func (e *Engine) EditMessage(ctx context.Context, threadID, messageID string, in
 		return Thread{}, errors.New("agent CLI is unavailable")
 	}
 	userMsg := buildIncomingUserMessage(th, text, sendIn, attachments)
+	origSnap := cloneThreadForRollback(th)
 	th.Messages = slices.Clone(th.Messages[:idx])
 	th.SessionID = ""
 	th.ForkPending = false
@@ -212,8 +213,12 @@ func (e *Engine) EditMessage(ctx context.Context, threadID, messageID string, in
 	th.TUIStartedAt = ""
 	accepted = true
 	sendIn.Attachments = nil
-	startErr := e.startTurnLocked(ctx, th, userMsg, sendIn, attachments, false)
+	startErr := e.startTurnLocked(ctx, th, userMsg, sendIn, attachments, false, &origSnap)
 	if startErr != nil {
+		var pf persistFailure
+		if errors.As(startErr, &pf) {
+			*th = origSnap
+		}
 		return Thread{}, startErr
 	}
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
@@ -311,7 +316,7 @@ func (e *Engine) RetryMessage(ctx context.Context, threadID, messageID string, i
 	}, localAtts)
 	// A retried prompt never repeats the original cross-agent switch marker.
 	userMsg.HandoffFrom, userMsg.HandoffTo = "", ""
-	startErr := e.startTurnLocked(ctx, th, userMsg, sendIn, localAtts, false)
+	startErr := e.startTurnLocked(ctx, th, userMsg, sendIn, localAtts, false, nil)
 	if startErr != nil {
 		return Thread{}, startErr
 	}
@@ -355,6 +360,7 @@ func (e *Engine) DeleteMessage(ctx context.Context, threadID, messageID string) 
 		e.mu.Unlock()
 		return Thread{}, ErrThreadBusy
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.Messages = slices.Delete(th.Messages, idx, idx+1)
 	if len(th.Messages) == 0 {
 		th.Snippet = ""
@@ -362,9 +368,11 @@ func (e *Engine) DeleteMessage(ctx context.Context, threadID, messageID string) 
 		th.Snippet = cleanSnippet(th.Messages)
 	}
 	th.UpdatedAt = time.Now().UTC()
+	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	e.bumpMessageRevision(threadID, messageID)
-	_ = e.persistThreadMessagesLocked(th)
-	_ = e.persistLocked()
 	e.mu.Unlock()
 	e.deltas.flushThread(threadID)
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})

@@ -219,7 +219,7 @@ func (a *App) upsertRepoCanonical(cr core.Repo) (core.Repo, error) {
 	if a == nil {
 		return core.Repo{}, errWorkspaceUnavailable
 	}
-	if !a.workspaceAdapter().ownsDemoRepo(cr.ID) {
+	if a.engineBackedRepoID(cr.ID) {
 		if a.ensureEngine() == nil {
 			return core.Repo{}, errWorkspaceUnavailable
 		}

@@ -54,6 +54,7 @@ func (e *Engine) AddQueuedMessage(ctx context.Context, threadID string, in SendM
 		return Message{}, ErrQuestionPending
 	}
 	userMsg := buildQueuedUserMessage(th, text, in, attachments)
+	threadSnap := cloneThreadForRollback(th)
 	if th.Unread {
 		th.Unread = false
 	}
@@ -64,7 +65,10 @@ func (e *Engine) AddQueuedMessage(ctx context.Context, threadID string, in SendM
 		input:       in,
 		attachments: attachments,
 	})
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	e.mu.Unlock()
 	accepted = true
 	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
@@ -150,12 +154,16 @@ func (e *Engine) EditQueuedMessage(ctx context.Context, threadID, messageID stri
 	if in.Handoff != nil {
 		input.Handoff = in.Handoff
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.queue[idx] = queuedMessage{
 		message:     updated,
 		input:       input,
 		attachments: nextAttachments,
 	}
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	e.mu.Unlock()
 	accepted = true
 	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
@@ -251,11 +259,15 @@ func (e *Engine) PromoteQueuedMessage(ctx context.Context, threadID, messageID s
 		e.mu.Unlock()
 		return false, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
 	if idx > 0 {
 		item := th.queue[idx]
 		th.queue = append([]queuedMessage{item}, append(th.queue[:idx], th.queue[idx+1:]...)...)
 	}
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return false, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return true, nil
@@ -284,8 +296,12 @@ func (e *Engine) RemoveQueuedMessage(ctx context.Context, threadID, messageID st
 		e.mu.Unlock()
 		return false, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return false, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
@@ -371,6 +387,8 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 		e.mu.Unlock()
 		return true, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
+	activeSnap := *active
 	th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
 	now := time.Now().UTC()
 	if n := len(th.Messages); n > 0 && th.Messages[n-1].Role == "assistant" {
@@ -380,7 +398,6 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	th.Messages = append(th.Messages, item.message, Message{
 		ID: assistantID, Role: "assistant", IsStreaming: true,
 	})
-	e.bumpTailMessageRevisionsLocked(threadID, th, 3)
 	th.Status = "running"
 	th.Snippet = "工作中…"
 	th.UpdatedAt = now
@@ -389,8 +406,14 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	active.userMsg = item.message
 	active.input = item.input
 	active.attachments = item.attachments
-	_ = e.persistThreadMessagesLocked(th)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+		if cur := e.activeRuns[threadID]; cur == active {
+			*cur = activeSnap
+		}
+		e.mu.Unlock()
+		return false, err
+	}
+	e.bumpTailMessageRevisionsLocked(threadID, th, 3)
 	e.mu.Unlock()
 	e.deltas.flushThread(threadID)
 	e.publishEvent("message.created", map[string]any{"thread_id": threadID, "message": item.message})
@@ -435,8 +458,12 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 	if steer != nil && steer(ctx, threadID, messageID) {
 		e.mu.Lock()
 		if th = e.findThreadLocked(threadID); th != nil {
+			threadSnap := cloneThreadForRollback(th)
 			th.queue = slices.DeleteFunc(th.queue, func(q queuedMessage) bool { return q.message.ID == messageID })
-			e.persistLocked()
+			if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+				e.mu.Unlock()
+				return false, err
+			}
 		}
 		e.mu.Unlock()
 		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
@@ -460,6 +487,7 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 		return false, nil
 	}
 	item := th.queue[idx]
+	queueSnap := cloneThreadForRollback(th)
 	th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
 	active := e.activeRuns[threadID]
 	var handle *agent.RunHandle
@@ -475,7 +503,10 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 			allowSteer = false
 		}
 	}
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, queueSnap, false); err != nil {
+		e.mu.Unlock()
+		return false, err
+	}
 	// Try native live steering before cancelling the active turn.
 	if allowSteer && handle != nil {
 		prompt := item.message.Text
@@ -487,6 +518,12 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 		if handle.Steer(prompt, images) {
 			e.mu.Lock()
 			if th = e.findThreadLocked(threadID); th != nil {
+				threadSnap := cloneThreadForRollback(th)
+				var activeSnap *activeRun
+				if cur := e.activeRuns[threadID]; cur == active {
+					cp := *cur
+					activeSnap = &cp
+				}
 				now := time.Now().UTC()
 				if n := len(th.Messages); n > 0 && th.Messages[n-1].Role == "assistant" {
 					th.Messages[n-1].IsStreaming = false
@@ -495,7 +532,6 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 				th.Messages = append(th.Messages, item.message, Message{
 					ID: assistantID, Role: "assistant", IsStreaming: true,
 				})
-				e.bumpTailMessageRevisionsLocked(threadID, th, 3)
 				th.Status = "running"
 				th.Snippet = "工作中…"
 				th.UpdatedAt = now
@@ -506,8 +542,16 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 					cur.input = item.input
 					cur.attachments = item.attachments
 				}
-				_ = e.persistThreadMessagesLocked(th)
-				e.persistLocked()
+				if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+					if activeSnap != nil {
+						if cur := e.activeRuns[threadID]; cur == active {
+							*cur = *activeSnap
+						}
+					}
+					e.mu.Unlock()
+					return false, err
+				}
+				e.bumpTailMessageRevisionsLocked(threadID, th, 3)
 			}
 			e.mu.Unlock()
 			e.deltas.flushThread(threadID)
@@ -523,6 +567,8 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 		}
 		active = e.activeRuns[threadID]
 	}
+	preCancelSnap := cloneThreadForRollback(th)
+	cancelMsgID := ""
 	if active != nil {
 		delete(e.activeRuns, threadID)
 		th.Status = "ready"
@@ -533,10 +579,9 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 			cancelPendingQuestions(removed)
 			last.Questions = nil
 			if len(removed) > 0 {
-				e.recordSkippedQuestionsLocked(threadID, last, removed)
-			} else {
-				e.bumpMessageRevision(threadID, last.ID)
+				appendSkippedQuestions(last, removed)
 			}
+			cancelMsgID = last.ID
 		}
 	} else if len(th.Messages) > 0 {
 		if last := &th.Messages[len(th.Messages)-1]; last.IsStreaming {
@@ -545,19 +590,33 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 			cancelPendingQuestions(removed)
 			last.Questions = nil
 			if len(removed) > 0 {
-				e.recordSkippedQuestionsLocked(threadID, last, removed)
-			} else {
-				e.bumpMessageRevision(threadID, last.ID)
+				appendSkippedQuestions(last, removed)
 			}
+			cancelMsgID = last.ID
 		}
 	}
-	startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments, false)
+	startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments, false, &preCancelSnap)
+	if startErr != nil {
+		var pf persistFailure
+		if errors.As(startErr, &pf) {
+			if active != nil {
+				e.mu.Lock()
+				e.activeRuns[threadID] = active
+				e.mu.Unlock()
+			}
+			return false, startErr
+		}
+		if active != nil {
+			active.stop()
+		}
+		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+		return true, startErr
+	}
 	if active != nil {
 		active.stop()
 	}
-	if startErr != nil {
-		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-		return true, startErr
+	if cancelMsgID != "" {
+		e.bumpMessageRevision(threadID, cancelMsgID)
 	}
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return true, nil

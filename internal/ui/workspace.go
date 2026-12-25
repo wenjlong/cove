@@ -3,6 +3,8 @@ package coveui
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 
 	"cove/internal/agent"
@@ -39,6 +41,7 @@ type workspaceMutator interface {
 	ReorderRepo(ctx context.Context, repoID string, index int) error
 	RemoveRepo(ctx context.Context, repoID string) error
 
+	CreateThread(ctx context.Context, in threadCreationInput) (core.Thread, error)
 	RegisterThread(ctx context.Context, in core.Thread) (core.Thread, error)
 	RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error)
 	SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (core.Thread, error)
@@ -69,12 +72,13 @@ type workspaceMutator interface {
 	DeleteThread(ctx context.Context, threadID string, removeWorktree, discardIgnored bool) error
 
 	SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error)
-	// RecordLocalTurn commits a UI-local preview prompt/reply turn (used only
-	// by the Demo Fixture adapter) as a typed semantic operation.
-	RecordLocalTurn(ctx context.Context, threadID string, in localTurnInput) (core.Thread, error)
-	// RecordLocalHookPrompt commits a UI-local preview hook notification and
-	// pending approval message (used only by the Demo Fixture adapter).
-	RecordLocalHookPrompt(ctx context.Context, threadID string, message core.Message, approval core.Approval) (core.Thread, error)
+	// PreviewTurn commits a typed UI-local preview prompt/reply turn for the
+	// thread's owning adapter, returning the committed thread plus any preview
+	// terminal lines to project into ephemeral UI state.
+	PreviewTurn(ctx context.Context, threadID string, in core.SendMessageInput, locale string) (previewTurnResult, error)
+	// PreviewHook commits a typed preview hook prompt and pending approval for
+	// the thread's owning adapter and returns the committed thread.
+	PreviewHook(ctx context.Context, threadID, branch, prompt string) (core.Thread, error)
 	EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error)
 	RetryMessage(ctx context.Context, threadID, messageID string, in core.RetryMessageInput) (core.Thread, error)
 	DeleteMessage(ctx context.Context, threadID, messageID string) (core.Thread, error)
@@ -113,12 +117,128 @@ type threadHandoff struct {
 	Goal   string
 }
 
-// localTurnInput carries the semantic prompt and reply of a UI-local preview
-// turn. Demo Fixtures commit these values to the UI-local adapter without
-// touching the Workspace Engine, persistence, remote sync, or snapshots.
-type localTurnInput struct {
-	User      core.Message
-	Assistant core.Message
+// threadCreationInput is the typed semantic creation/registration input for a
+// newly created desktop workspace thread. Creation flows construct this from
+// their explicit workspace values instead of converting a transient view.
+type threadCreationInput struct {
+	ID                string
+	RepoID            string
+	RepoName          string
+	Title             string
+	CustomTitle       string
+	Branch            string
+	BaseBranch        string
+	WorktreePath      string
+	Workspace         string
+	Provider          string
+	ModelID           string
+	ModelLabel        string
+	Effort            string
+	ServiceTier       string
+	PermissionMode    string
+	Status            string
+	SessionID         string
+	ForkPending       bool
+	Pinned            bool
+	Unread            bool
+	HandoffSource     string
+	HandoffGoal       string
+	ImportedDir       *string
+	Goal              *config.SavedGoal
+	ReviewNotes       []config.SavedReviewNote
+	Permissions       []core.PermissionOption
+	AvailableCommands []agent.SlashCommand
+	CacheGeneration   string
+	Diffs             []core.DiffFile
+	Messages          []core.Message
+	QueuedMessages    []core.Message
+	// PreferEngine requests Engine ownership for quick-chat creation when the
+	// host has a live turn runner or background journal policy.
+	PreferEngine bool
+}
+
+// record converts the typed creation input into the canonical registration
+// record owned by the selected workspace adapter.
+func (in threadCreationInput) record() core.Thread {
+	status := "ready"
+	if in.Status == "waiting" {
+		status = "waiting"
+	}
+	return core.Thread{
+		ID:                in.ID,
+		RepoID:            in.RepoID,
+		RepoName:          in.RepoName,
+		Title:             in.Title,
+		CustomTitle:       in.CustomTitle,
+		Branch:            in.Branch,
+		BaseBranch:        in.BaseBranch,
+		WorktreePath:      in.WorktreePath,
+		Workspace:         in.Workspace,
+		Provider:          in.Provider,
+		Model:             in.ModelLabel,
+		ModelID:           in.ModelID,
+		Effort:            in.Effort,
+		ServiceTier:       in.ServiceTier,
+		PermissionMode:    core.ParsePermissionMode(in.PermissionMode),
+		SessionID:         in.SessionID,
+		ForkPending:       in.ForkPending,
+		Pinned:            in.Pinned,
+		Unread:            in.Unread,
+		Status:            status,
+		HandoffSource:     in.HandoffSource,
+		HandoffGoal:       in.HandoffGoal,
+		ImportedDir:       in.ImportedDir,
+		Goal:              in.Goal,
+		ReviewNotes:       core.CloneReviewNotes(in.ReviewNotes),
+		Permissions:       append([]core.PermissionOption(nil), in.Permissions...),
+		AvailableCommands: append([]agent.SlashCommand(nil), in.AvailableCommands...),
+		CacheGeneration:   in.CacheGeneration,
+		Diffs:             core.CloneDiffFiles(in.Diffs),
+		Messages:          append([]core.Message(nil), in.Messages...),
+		QueuedMessages:    append([]core.Message(nil), in.QueuedMessages...),
+	}
+}
+
+// previewCreationMessages builds the canonical initial preview transcript for a
+// newly created Demo Fixture thread from explicit semantic creation values.
+func previewCreationMessages(userID, prompt string, atts []Attachment, replyID, replyText string, streaming bool) []core.Message {
+	user := core.Message{ID: userID, Role: "user", Text: prompt}
+	for _, att := range atts {
+		if att.Path == "" {
+			continue
+		}
+		if att.IsImage {
+			user.ImageFiles = append(user.ImageFiles, att.Path)
+		} else {
+			user.AttachmentFiles = append(user.AttachmentFiles, att.Path)
+		}
+	}
+	return []core.Message{
+		user,
+		{ID: replyID, Role: "assistant", Text: replyText, IsStreaming: streaming},
+	}
+}
+
+// creationWorkDir resolves the working directory used for provider permission
+// metadata on a newly created thread without reading any transient view.
+func (a *App) creationWorkDir(in threadCreationInput) string {
+	if in.ImportedDir != nil {
+		return *in.ImportedDir
+	}
+	if p := strings.TrimSpace(in.WorktreePath); p != "" {
+		return expandHome(p)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return ""
+}
+
+// previewTurnResult carries the committed preview thread plus preview terminal
+// log lines that the UI projects into ephemeral thread Sidecar state.
+type previewTurnResult struct {
+	Thread       core.Thread
+	TerminalLogs []string
 }
 
 // workspace combines the read and mutation seams. Views depend only on
@@ -298,7 +418,7 @@ func (w *engineWorkspaceAdapter) UpsertRepo(_ context.Context, in core.Repo) (co
 	if err != nil {
 		return core.Repo{}, err
 	}
-	return eng.UpsertRepo(in), nil
+	return eng.UpsertRepo(in)
 }
 
 func (w *engineWorkspaceAdapter) RenameRepo(ctx context.Context, repoID, name string) (core.Repo, error) {
@@ -323,6 +443,17 @@ func (w *engineWorkspaceAdapter) RemoveRepo(ctx context.Context, repoID string) 
 		return err
 	}
 	return eng.RemoveRepo(normalizeWorkspaceContext(ctx), repoID)
+}
+
+func (w *engineWorkspaceAdapter) CreateThread(_ context.Context, in threadCreationInput) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.RegisterDesktopThread(in.record()); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(in.ID)
 }
 
 func (w *engineWorkspaceAdapter) RegisterThread(_ context.Context, in core.Thread) (core.Thread, error) {
@@ -624,12 +755,31 @@ func (w *engineWorkspaceAdapter) SendMessage(ctx context.Context, threadID strin
 	return eng.SendMessage(normalizeWorkspaceContext(ctx), threadID, in)
 }
 
-func (w *engineWorkspaceAdapter) RecordLocalTurn(context.Context, string, localTurnInput) (core.Thread, error) {
-	return core.Thread{}, errors.New("local preview turns require the demo workspace adapter")
+// PreviewTurn on an Engine-owned thread executes the typed send-turn semantic
+// operation through the Workspace Engine; preview UI synthesis itself belongs
+// to the Demo Fixture adapter.
+func (w *engineWorkspaceAdapter) PreviewTurn(ctx context.Context, threadID string, in core.SendMessageInput, _ string) (previewTurnResult, error) {
+	if _, err := w.SendMessage(ctx, threadID, in); err != nil {
+		return previewTurnResult{}, err
+	}
+	th, err := w.canonicalThread(threadID)
+	if err != nil {
+		return previewTurnResult{}, err
+	}
+	return previewTurnResult{Thread: th}, nil
 }
 
-func (w *engineWorkspaceAdapter) RecordLocalHookPrompt(context.Context, string, core.Message, core.Approval) (core.Thread, error) {
-	return core.Thread{}, errors.New("local preview hooks require the demo workspace adapter")
+// PreviewHook on an Engine-owned thread records a canonical pending hook
+// approval preview through the Workspace Engine semantic operation.
+func (w *engineWorkspaceAdapter) PreviewHook(ctx context.Context, threadID, branch, prompt string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.PreviewHookPrompt(normalizeWorkspaceContext(ctx), threadID, branch, prompt); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
 }
 
 func (w *engineWorkspaceAdapter) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {

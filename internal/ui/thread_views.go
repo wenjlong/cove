@@ -3,12 +3,102 @@ package coveui
 import (
 	"context"
 	"slices"
-	"strings"
+	"sync"
 
 	"cove/internal/agent"
-	"cove/internal/config"
 	"cove/internal/core"
 )
+
+// threadViewCache stores composed transient thread views keyed by canonical
+// thread ID and the revision they were composed from. It is derived UI state
+// owned by the App/wiring (never a Sidecar): Sidecars carry only ephemeral
+// interaction state, while this cache enables unchanged-revision reuse.
+type threadViewCacheEntry struct {
+	view     *Thread
+	revision uint64
+}
+
+type threadViewCache struct {
+	mu      sync.RWMutex
+	entries map[string]threadViewCacheEntry
+}
+
+func (c *threadViewCache) get(id string) *Thread {
+	if c == nil || id == "" {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.entries[id].view
+}
+
+func (c *threadViewCache) getEntry(id string) (*Thread, uint64) {
+	if c == nil || id == "" {
+		return nil, 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry := c.entries[id]
+	return entry.view, entry.revision
+}
+
+func (c *threadViewCache) put(id string, view *Thread, revision uint64) {
+	if c == nil || id == "" || view == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[string]threadViewCacheEntry)
+	}
+	c.entries[id] = threadViewCacheEntry{view: view, revision: revision}
+	c.mu.Unlock()
+}
+
+func (c *threadViewCache) revision(id string) uint64 {
+	if c == nil || id == "" {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.entries[id].revision
+}
+
+func (c *threadViewCache) all() []*Thread {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]*Thread, 0, len(c.entries))
+	for _, entry := range c.entries {
+		if entry.view != nil {
+			out = append(out, entry.view)
+		}
+	}
+	return out
+}
+
+func (c *threadViewCache) prune(alive map[string]bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	for id := range c.entries {
+		if !alive[id] {
+			delete(c.entries, id)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *threadViewCache) reset() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.entries = nil
+	c.mu.Unlock()
+}
 
 // threads composes transient desktop thread views in canonical workspace order.
 // Each view combines the per-ID workspace read plus the thread's Sidecar-owned
@@ -32,29 +122,32 @@ func (a *App) threads() []*Thread {
 
 // engineCallbackThread resolves a rendered thread view for Engine lifecycle
 // callbacks. On headless fallbacks the callback can run on an Engine goroutine,
-// so it only reads an already-rendered Sidecar view instead of composing or
-// mutating Sidecar state off the UI thread.
+// so it only reads an already-composed view from the derived view cache
+// instead of composing or mutating Sidecar state off the UI thread.
 func (a *App) engineCallbackThread(id string) *Thread {
 	if a == nil || id == "" {
 		return nil
 	}
 	if a.deferSignalSync.Load() {
-		if a.sidecars == nil {
-			return nil
-		}
-		sc := a.sidecars.lookupThread(id)
-		if sc == nil {
-			return nil
-		}
-		return sc.view
+		return a.threadViews.get(id)
 	}
 	return a.threadByID(id)
 }
 
+// threadViewRevision returns the canonical revision the derived transient
+// view cache last composed for threadID.
+func (a *App) threadViewRevision(id string) uint64 {
+	if a == nil {
+		return 0
+	}
+	return a.threadViews.revision(id)
+}
+
 // threadByID returns the transient view for one canonical thread ID, lazily
-// creating its Sidecar view on first access. Revision-driven refreshes happen
-// at invalidation/render points (or explicit event rendering), never mid-handler
-// before pending UI mutations have been committed through the workspace seam.
+// creating its Sidecar and derived view on first access. Revision-driven
+// refreshes happen at invalidation/render points (or explicit event rendering),
+// never mid-handler before pending UI mutations have been committed through
+// the workspace seam.
 func (a *App) threadByID(id string) *Thread {
 	if a == nil || id == "" {
 		return nil
@@ -67,9 +160,9 @@ func (a *App) threadByID(id string) *Thread {
 	if sc == nil {
 		return nil
 	}
-	if sc.view != nil {
-		sc.syncFromView(sc.view)
-		return sc.view
+	if view := a.threadViews.get(id); view != nil {
+		sc.syncFromView(view)
+		return view
 	}
 	return a.syncThreadView(id, false)
 }
@@ -82,33 +175,28 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 	if !reader.HasThread(id) {
 		return nil
 	}
-	store := a.sidecarStore()
-	sc := store.thread(id)
+	sc := a.sidecarStore().thread(id)
 	if sc == nil {
 		return nil
 	}
 	rev := reader.ThreadRevision(id)
-	if !force && sc.view != nil && sc.revision == rev {
-		return sc.view
+	cached, cachedRev := a.threadViews.getEntry(id)
+	if !force && cached != nil && cachedRev == rev {
+		return cached
 	}
-	if sc.view != nil {
+	if cached != nil {
 		// Capture direct ephemeral view changes before canonical fields refresh.
-		sc.syncFromView(sc.view)
-	}
-	if !force && sc.view != nil {
-		// Message revisions can advance with the thread revision; pull only the
-		// changed header/messages by ID. No whole-workspace transcript clone.
+		sc.syncFromView(cached)
 	}
 	header, err := reader.ThreadHeaderByID(id)
 	if err != nil {
 		return nil
 	}
-	th := applyEngineThreadHeader(sc.view, header)
+	th := applyEngineThreadHeader(cached, header)
 	sc.syncFromView(th)
 	a.syncThreadMessages(id, sc, th, force)
 	sc.syncFromView(th)
-	sc.view = th
-	sc.revision = rev
+	a.threadViews.put(id, th, rev)
 	return th
 }
 
@@ -232,8 +320,8 @@ func (a *App) installThreadView(th *Thread) *Thread {
 	}
 	store := a.sidecarStore()
 	sc := store.thread(th.ID)
-	sc.view = th
-	sc.revision = a.workspaceReader().ThreadRevision(th.ID)
+	rev := a.workspaceReader().ThreadRevision(th.ID)
+	a.threadViews.put(th.ID, th, rev)
 	sc.syncFromView(th)
 	for _, m := range th.Messages {
 		if m == nil || m.ID == "" {
@@ -252,188 +340,31 @@ func (a *App) installThreadView(th *Thread) *Thread {
 	return th
 }
 
-// initialThreadRecord builds the creation record for a newly created desktop
-// thread. Engine-owned threads start with an empty canonical transcript and
-// queue so the Engine turn path owns all subsequent transcript writes; Demo
-// Fixtures keep their initial transcript in the local adapter.
-func initialThreadRecord(a *App, th *Thread, includeTranscript bool) core.Thread {
-	repoName := ""
-	if a != nil {
-		if r := a.repoByID(th.RepoID); r != nil {
-			repoName = r.Name
-		}
-	}
-	status := "ready"
-	if th.Status == StatusWaiting {
-		status = "waiting"
-	}
-	prNumber, prURL := "", ""
-	if a != nil {
-		if pr := a.currentPR(th); pr != nil {
-			prNumber, prURL = pr.Number, pr.URL
-		}
-	}
-	record := core.Thread{
-		ID:                th.ID,
-		RepoID:            th.RepoID,
-		RepoName:          repoName,
-		Title:             th.Title,
-		CustomTitle:       th.CustomTitle,
-		Branch:            th.Branch,
-		BaseBranch:        th.BaseBranch,
-		WorktreePath:      th.WorktreePath,
-		Workspace:         string(th.Workspace),
-		Provider:          string(th.Provider),
-		Model:             th.ModelLabel,
-		ModelID:           th.ModelID,
-		Effort:            th.Effort,
-		ServiceTier:       th.ServiceTier,
-		ServiceTiers:      slices.Clone(th.ServiceTiers),
-		CurrentTier:       th.CurrentTier,
-		PermissionMode:    th.Mode,
-		SessionID:         th.SessionID,
-		ForkPending:       th.ForkPending,
-		ContextWindowID:   th.ContextWindowID,
-		ContextOptions:    th.ContextOptions,
-		ContextUsed:       th.ContextUsed,
-		ContextWindow:     th.ContextWindow,
-		Goal:              (*config.SavedGoal)(th.goal),
-		AvailableCommands: slices.Clone(th.AvailableCommands),
-		CacheGeneration:   th.cacheGeneration,
-		ImportedDir:       th.ImportedDir,
-		HandoffSource:     th.HandoffSource,
-		HandoffGoal:       th.HandoffGoal,
-		Unread:            th.Unread,
-		Pinned:            th.Pinned,
-		Status:            status,
-		UpdatedAt:         th.updatedAt,
-		PRNumber:          prNumber,
-		PRURL:             prURL,
-		ReviewNotes:       slices.Clone(th.ReviewNotes),
-		Tasks:             slices.Clone(th.tasks),
-		ExternalSource:    th.ExternalSource,
-		ExternalID:        th.ExternalID,
-		ExternalUpdatedAt: th.ExternalUpdatedAt,
-		ExternalMsgCount:  th.ExternalMsgCount,
-	}
-	if record.RepoName == "" && a != nil {
-		if r := a.repoByID(th.RepoID); r != nil {
-			record.RepoName = r.Name
-		}
-	}
-	if len(th.Files) > 0 {
-		record.Diffs = make([]core.DiffFile, 0, len(th.Files))
-		for _, f := range th.Files {
-			if f == nil {
-				continue
-			}
-			record.Diffs = append(record.Diffs, core.DiffFile{
-				ID: f.Path, Name: f.Name, Path: f.Path, ChangeKind: f.ChangeKind,
-				Added: f.Added, Deleted: f.Deleted,
-			})
-		}
-	}
-	if a != nil {
-		if catalog := a.modeCatalog(th.Provider, a.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
-			record.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), a.t)
-		}
-	}
-	if !includeTranscript {
-		return record
-	}
-	for _, m := range th.Messages {
-		if m == nil {
-			continue
-		}
-		role := "assistant"
-		if m.IsUser {
-			role = "user"
-		}
-		cm := core.Message{
-			ID:           m.ID,
-			Role:         role,
-			Text:         m.Text,
-			IsStreaming:  m.ThinkingLive,
-			Outcome:      string(m.outcome),
-			WorkDuration: m.WorkDuration,
-			HandoffFrom:  string(m.HandoffFrom),
-			HandoffTo:    string(m.HandoffTo),
-			Suggestions:  slices.Clone(m.Suggestions),
-			CI:           slices.Clone(m.CI),
-		}
-		for _, att := range m.Attachments {
-			if att.Path != "" {
-				if att.IsImage {
-					cm.ImageFiles = append(cm.ImageFiles, att.Path)
-				} else {
-					cm.AttachmentFiles = append(cm.AttachmentFiles, att.Path)
-				}
-			}
-		}
-		if m.Reasoning != nil {
-			cm.ReasoningDuration = m.Reasoning.Duration
-			cm.ReasoningSteps = slices.Clone(m.Reasoning.Steps)
-		}
-		if m.CreatedPR != nil {
-			cm.CreatedPR = &config.SavedPRBadge{
-				Repo: m.CreatedPR.Repo, Number: m.CreatedPR.Number, Title: m.CreatedPR.Title, URL: m.CreatedPR.URL,
-			}
-		}
-		if m.Usage != nil {
-			usage := *m.Usage
-			cm.Usage = (*config.SavedUsage)(&usage)
-		}
-		for _, card := range m.Approvals {
-			if card == nil {
-				continue
-			}
-			var decision string
-			switch card.State {
-			case ApprovalApproved:
-				decision = "approved"
-			case ApprovalDenied:
-				decision = "denied"
-			case ApprovalCancelled:
-				decision = "cancelled"
-			default:
-				continue
-			}
-			cm.Approvals = append(cm.Approvals, config.SavedApproval{
-				ToolID: card.ToolID, Headline: card.Headline, Decision: decision,
-			})
-		}
-		record.Messages = append(record.Messages, cm)
-	}
-	for _, q := range th.Queue {
-		record.QueuedMessages = append(record.QueuedMessages, core.Message{
-			ID:             q.ID,
-			Role:           "user",
-			Text:           strings.TrimSpace(q.Text),
-			QuotedFiles:    slices.Clone(q.QuotedRefs),
-			PermissionMode: q.PermissionMode,
-		})
-	}
-	return record
-}
-
-// publishNewThread registers a newly created thread in its owning workspace
-// adapter (Demo Fixture adapter for demo IDs, Workspace Engine otherwise) and
-// attaches its transient UI view to the thread Sidecar.
-func (a *App) publishNewThread(th *Thread) *Thread {
+// publishNewThread registers a newly created thread through the typed semantic
+// workspace creation operation and attaches its transient UI view to the
+// thread Sidecar. Routing between Engine and UI-local Demo Fixture storage is
+// owned by the composite adapter, never this handler.
+func (a *App) publishNewThread(th *Thread, in threadCreationInput) *Thread {
 	if a == nil || th == nil || th.ID == "" {
 		return th
 	}
 	ws := a.workspaceAdapter()
 	if !ws.HasThread(th.ID) {
-		attachEngine := !ws.ownsDemoRepo(th.RepoID) && (th.RepoID != "" || a.Runner != nil || a.usingBackgroundClient() || ws.engineAvailable())
-		if ws.ownsDemoRepo(th.RepoID) && ws.engineOwnsThreadForWorktree(th.RepoID, th.WorktreePath) {
-			attachEngine = true
+		if in.ID == "" {
+			in.ID = th.ID
 		}
-		if attachEngine && a.ensureEngine() != nil {
-			_, _ = ws.adoptRealThread(context.Background(), initialThreadRecord(a, th, false))
-		} else {
-			_, _ = ws.demo.RegisterThread(context.Background(), initialThreadRecord(a, th, true))
+		if in.RepoName == "" && in.RepoID != "" {
+			if r := a.repoByID(in.RepoID); r != nil {
+				in.RepoName = r.Name
+			}
 		}
+		if in.Provider != "" && len(in.Permissions) == 0 {
+			if catalog := a.modeCatalog(Provider(in.Provider), a.creationWorkDir(in)); catalog != nil && len(catalog.modes) > 0 {
+				in.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(in.Provider), catalog.modes), a.t)
+			}
+		}
+		in.PreferEngine = a.Runner != nil || a.usingBackgroundClient()
+		_, _ = ws.CreateThread(context.Background(), in)
 	}
 	return a.installThreadView(th)
 }

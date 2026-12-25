@@ -188,9 +188,13 @@ func (e *Engine) SetThreadBranch(ctx context.Context, threadID, branch string) (
 		e.mu.Unlock()
 		return snapshot, nil
 	}
+	prev := cloneThreadForRollback(th)
 	th.Branch = branch
 	th.UpdatedAt = time.Now().UTC()
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, prev, false); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	snapshot := cloneThread(th, true)
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
@@ -254,10 +258,14 @@ func (e *Engine) SetThreadPullRequest(ctx context.Context, threadID, url, number
 		e.mu.Unlock()
 		return snapshot, nil
 	}
+	prev := cloneThreadForRollback(th)
 	th.PRURL = url
 	th.PRNumber = number
 	th.UpdatedAt = time.Now().UTC()
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, prev, false); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	snapshot := cloneThread(th, true)
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
@@ -290,10 +298,14 @@ func (e *Engine) SetThreadReviewNotes(ctx context.Context, threadID string, note
 		e.mu.Unlock()
 		return snapshot, nil
 	}
+	prev := cloneThreadForRollback(th)
 	th.reviewNotes = CloneReviewNotes(normalized)
 	th.ReviewNotes = CloneReviewNotes(normalized)
 	th.UpdatedAt = time.Now().UTC()
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, prev, false); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	snapshot := cloneThread(th, true)
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
@@ -324,10 +336,15 @@ func (e *Engine) SetThreadDiffs(ctx context.Context, threadID string, diffs []Di
 		totalAdd += d.Added
 		totalDel += d.Deleted
 	}
+	prev := cloneThreadForRollback(th)
 	th.Diffs = CloneDiffFiles(normalized)
 	th.Added = totalAdd
 	th.Deleted = totalDel
 	th.UpdatedAt = time.Now().UTC()
+	if err := e.commitThreadLocked(th, prev, false); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	snapshot := cloneThread(th, true)
 	e.mu.Unlock()
 	e.publishEvent("diff.updated", map[string]any{
@@ -381,12 +398,15 @@ func (e *Engine) SetMessageChangedFiles(ctx context.Context, threadID, messageID
 		e.mu.Unlock()
 		return snapshot, nil
 	}
+	prev := cloneThreadForRollback(th)
 	msg.ChangedFiles = CloneDiffFiles(normalized)
 	if len(msg.ChangedFiles) > 0 {
 		msg.saved = nil
 	}
-	_ = e.persistThreadMessagesLocked(th)
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, prev, true); err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	e.bumpMessageRevision(threadID, messageID)
 	snapshot := cloneNotificationMessage(*msg)
 	e.mu.Unlock()
@@ -418,13 +438,14 @@ func (e *Engine) RecordMessageCIWatch(ctx context.Context, threadID, messageID s
 		e.mu.Unlock()
 		return Message{}, ErrMessageNotFound
 	}
+	threadSnap := cloneThreadForRollback(th)
 	changed := false
 	for i := range msg.CI {
-		prev := &msg.CI[i]
-		if prev.Branch == watch.Branch && prev.Head == watch.Head &&
-			(prev.URL == watch.URL || prev.URL == "" || watch.URL == "") {
-			if prev.URL == "" && watch.URL != "" {
-				prev.URL = watch.URL
+		cur := &msg.CI[i]
+		if cur.Branch == watch.Branch && cur.Head == watch.Head &&
+			(cur.URL == watch.URL || cur.URL == "" || watch.URL == "") {
+			if cur.URL == "" && watch.URL != "" {
+				cur.URL = watch.URL
 				changed = true
 			}
 			if !changed {
@@ -439,8 +460,10 @@ func (e *Engine) RecordMessageCIWatch(ctx context.Context, threadID, messageID s
 		msg.CI = append(msg.CI, watch)
 	}
 	msg.saved = nil
-	_ = e.persistThreadMessagesLocked(th)
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	e.bumpMessageRevision(threadID, messageID)
 	snapshot := cloneNotificationMessage(*msg)
 	e.mu.Unlock()
@@ -480,6 +503,7 @@ func (e *Engine) SetMessageCreatedPR(ctx context.Context, threadID, messageID st
 		e.mu.Unlock()
 		return snapshot, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
 	if normalized == nil {
 		msg.CreatedPR = nil
 	} else {
@@ -487,8 +511,10 @@ func (e *Engine) SetMessageCreatedPR(ctx context.Context, threadID, messageID st
 		msg.CreatedPR = &cp
 	}
 	msg.saved = nil
-	_ = e.persistThreadMessagesLocked(th)
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	e.bumpMessageRevision(threadID, messageID)
 	snapshot := cloneNotificationMessage(*msg)
 	e.mu.Unlock()
@@ -524,13 +550,78 @@ func (e *Engine) SetMessageApprovals(ctx context.Context, threadID, messageID st
 		e.mu.Unlock()
 		return snapshot, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
 	msg.Approvals = CloneApprovals(normalized)
 	msg.saved = nil
-	_ = e.persistThreadMessagesLocked(th)
-	_ = e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	e.bumpMessageRevision(threadID, messageID)
 	snapshot := cloneNotificationMessage(*msg)
 	e.mu.Unlock()
+	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
+	return snapshot, nil
+}
+
+// PreviewHookPrompt records a canonical local hook preview message and pending
+// approval on an Engine-owned thread. Validation and persistence complete
+// before invalidation is published; failures leave the committed thread and
+// approval state untouched.
+func (e *Engine) PreviewHookPrompt(ctx context.Context, threadID, branch, prompt string) (Thread, error) {
+	if err := semanticContextErr(ctx); err != nil {
+		return Thread{}, err
+	}
+	if e == nil {
+		return Thread{}, ErrThreadNotFound
+	}
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return Thread{}, errors.New("hook prompt is required")
+	}
+	branch = strings.TrimSpace(branch)
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return Thread{}, errors.New("engine is closed")
+	}
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return Thread{}, ErrThreadNotFound
+	}
+	threadSnap := cloneThreadForRollback(th)
+	approvalsSnap := cloneApprovalsForRollback(e.approvals)
+	msg := Message{
+		ID:   "msg-" + randomHex(4),
+		Role: "assistant",
+		Text: prompt,
+	}
+	th.Messages = append(th.Messages, msg)
+	approval := &Approval{
+		ID:        "ap-" + randomHex(4),
+		ThreadID:  threadID,
+		Branch:    branch,
+		ToolName:  "PreToolUse",
+		Command:   "Run git push -u origin " + branch,
+		CreatedAt: time.Now().UTC(),
+		MessageID: msg.ID,
+	}
+	e.approvals = append([]*Approval{approval}, e.approvals...)
+	th.Status = "waiting"
+	th.Unread = true
+	th.Snippet = cleanSnippet(th.Messages)
+	th.UpdatedAt = time.Now().UTC()
+	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+		e.approvals = approvalsSnap
+		e.mu.Unlock()
+		return Thread{}, err
+	}
+	e.bumpMessageRevision(threadID, msg.ID)
+	snapshot := cloneThread(th, true)
+	apCopy := *approval
+	e.mu.Unlock()
+	e.publishEvent("approval.requested", apCopy)
 	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
 	return snapshot, nil
 }

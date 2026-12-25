@@ -349,8 +349,7 @@ func (a *App) ensureQueueWorkspaceThread(t *Thread) error {
 	if a == nil || t == nil || t.ID == "" {
 		return errWorkspaceUnavailable
 	}
-	ws := a.workspaceAdapter()
-	if ws.ownsDemoThread(t.ID) || ws.engineOwnsThread(t.ID) {
+	if a.workspaceReader().HasThread(t.ID) {
 		return nil
 	}
 	_, err := a.ensureEngineThread(t)

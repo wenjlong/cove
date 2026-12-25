@@ -15,31 +15,31 @@ func (a *App) ensureSeamThread(t *Thread) error {
 	if a == nil || t == nil || t.ID == "" {
 		return core.ErrThreadNotFound
 	}
-	ws := a.workspaceAdapter()
-	if ws.HasThread(t.ID) {
-		if a.engineBackedThread(t) {
-			a.ensureEngine()
-		}
-		return nil
+	if !a.workspaceReader().HasThread(t.ID) {
+		return core.ErrThreadNotFound
 	}
-	if ws.ownsDemoRepo(t.RepoID) || !ws.engineAvailable() && !a.engineBackedThread(t) {
-		_, err := ws.RegisterThread(context.Background(), initialThreadRecord(a, t, true))
-		return err
+	if a.workspaceAdapter().engineOwnsThread(t.ID) {
+		a.ensureEngine()
 	}
-	if !ws.engineAvailable() && t.RepoID == "" && a.Runner == nil && !a.usingBackgroundClient() && a.hasOnlyDemoRepos() {
-		_, err := ws.RegisterThread(context.Background(), initialThreadRecord(a, t, true))
-		return err
-	}
-	_, err := a.ensureEngineThread(t)
-	return err
+	return nil
 }
 
-func (a *App) mutateThreadThroughSeam(t *Thread, fn func(context.Context, workspaceMutator, string) (core.Thread, error)) (core.Thread, bool) {
-	if err := a.ensureSeamThread(t); err != nil {
-		a.reportMutationFailure(t, err)
-		return core.Thread{}, false
+// runThreadMutation ensures the thread is addressable through the seam and
+// invokes one typed semantic thread mutation.
+func (a *App) runThreadMutation(t *Thread, fn func(context.Context, workspaceMutator, string) (core.Thread, error)) (core.Thread, error) {
+	if a == nil || t == nil || t.ID == "" {
+		return core.Thread{}, core.ErrThreadNotFound
 	}
-	updated, err := fn(context.Background(), a.workspaceMutator(), t.ID)
+	if err := a.ensureSeamThread(t); err != nil {
+		return core.Thread{}, err
+	}
+	return fn(context.Background(), a.workspaceMutator(), t.ID)
+}
+
+// mutateThreadThroughSeam reports semantic mutation failures through the
+// shared feedback helper before returning handled=false.
+func (a *App) mutateThreadThroughSeam(t *Thread, fn func(context.Context, workspaceMutator, string) (core.Thread, error)) (core.Thread, bool) {
+	updated, err := a.runThreadMutation(t, fn)
 	if err != nil {
 		a.reportMutationFailure(t, err)
 		return core.Thread{}, false
@@ -64,22 +64,36 @@ func (a *App) mutateMessageThroughSeam(t *Thread, msg *Message, fn func(context.
 	return updated, true
 }
 
-func (a *App) applyThreadMetadataToView(t *Thread, updated core.Thread) {
-	if t != nil {
-		t.Branch = updated.Branch
-		t.ReviewNotes = slices.Clone(updated.ReviewNotes)
+// threadViewMirrors returns the distinct transient views sharing thread ID:
+// the caller's view and, when different, the currently resolved view.
+func (a *App) threadViewMirrors(t *Thread) []*Thread {
+	if t == nil {
+		return nil
 	}
+	views := []*Thread{t}
 	if cur := a.threadByID(t.ID); cur != nil && cur != t {
-		cur.Branch = updated.Branch
-		cur.ReviewNotes = slices.Clone(updated.ReviewNotes)
+		views = append(views, cur)
+	}
+	return views
+}
+
+func applyThreadMetadataToView(t *Thread, updated core.Thread) {
+	if t == nil {
+		return
+	}
+	t.Branch = updated.Branch
+	t.ReviewNotes = slices.Clone(updated.ReviewNotes)
+}
+
+// applyThreadMetadataToView mirrors committed branch and review-note metadata
+// onto the caller's transient view and the currently resolved view.
+func (a *App) applyThreadMetadataToView(t *Thread, updated core.Thread) {
+	for _, view := range a.threadViewMirrors(t) {
+		applyThreadMetadataToView(view, updated)
 	}
 }
 
-func (a *App) applyMessageMetadataToView(t *Thread, msg *Message, updated core.Message) {
-	target := msg
-	if cur := threadMessageByID(a.threadByID(t.ID), msg.ID); cur != nil {
-		target = cur
-	}
+func applyCIMetadataToView(target, original *Message, updated core.Message) {
 	if target == nil {
 		return
 	}
@@ -92,60 +106,66 @@ func (a *App) applyMessageMetadataToView(t *Thread, msg *Message, updated core.M
 	} else {
 		target.CreatedPR = nil
 	}
-	if target != msg {
-		msg.CI = slices.Clone(updated.CI)
-		if updated.CreatedPR != nil {
-			msg.CreatedPR = &PRBadge{
-				Repo: updated.CreatedPR.Repo, Number: updated.CreatedPR.Number,
-				Title: updated.CreatedPR.Title, URL: updated.CreatedPR.URL,
-			}
-		} else {
-			msg.CreatedPR = nil
+	if original != nil && target != original {
+		applyCIMetadataToView(original, nil, updated)
+	}
+}
+
+func (a *App) applyMessageMetadataToView(t *Thread, msg *Message, updated core.Message) {
+	if msg == nil {
+		return
+	}
+	target := msg
+	if t != nil {
+		if cur := threadMessageByID(a.threadByID(t.ID), msg.ID); cur != nil {
+			target = cur
 		}
 	}
+	applyCIMetadataToView(target, msg, updated)
+}
+
+// mutateThreadView runs one typed thread mutation, preserves the existing
+// mutation-failure feedback path, and mirrors the committed result onto the
+// caller's view and sibling transient view.
+func (a *App) mutateThreadView(t *Thread, fn func(context.Context, workspaceMutator, string) (core.Thread, error), apply func(*Thread, core.Thread)) (core.Thread, bool) {
+	updated, ok := a.mutateThreadThroughSeam(t, fn)
+	if !ok {
+		return core.Thread{}, false
+	}
+	for _, view := range a.threadViewMirrors(t) {
+		if apply != nil {
+			apply(view, updated)
+		}
+	}
+	return updated, true
 }
 
 func (a *App) setThreadBranchCanonical(t *Thread, branch string) bool {
-	updated, ok := a.mutateThreadThroughSeam(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
+	_, ok := a.mutateThreadView(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
 		return ws.SetThreadBranch(ctx, id, branch)
+	}, func(view *Thread, updated core.Thread) {
+		view.Branch = updated.Branch
+		view.ReviewNotes = slices.Clone(updated.ReviewNotes)
 	})
-	if !ok {
-		return false
-	}
-	a.applyThreadMetadataToView(t, updated)
-	return true
+	return ok
 }
 
 func (a *App) setThreadWorktreeCanonical(t *Thread, worktreePath string) bool {
-	updated, ok := a.mutateThreadThroughSeam(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
+	_, ok := a.mutateThreadView(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
 		return ws.SetThreadWorktree(ctx, id, worktreePath)
+	}, func(view *Thread, updated core.Thread) {
+		view.WorktreePath = updated.WorktreePath
 	})
-	if !ok {
-		return false
-	}
-	if t != nil {
-		t.WorktreePath = updated.WorktreePath
-	}
-	if cur := a.threadByID(t.ID); cur != nil && cur != t {
-		cur.WorktreePath = updated.WorktreePath
-	}
-	return true
+	return ok
 }
 
 func (a *App) setThreadImportedDirCanonical(t *Thread, dir string) bool {
-	updated, ok := a.mutateThreadThroughSeam(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
+	_, ok := a.mutateThreadView(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
 		return ws.SetThreadImportedDir(ctx, id, dir)
+	}, func(view *Thread, updated core.Thread) {
+		view.ImportedDir = cloneStringPtr(updated.ImportedDir)
 	})
-	if !ok {
-		return false
-	}
-	if t != nil {
-		t.ImportedDir = cloneStringPtr(updated.ImportedDir)
-	}
-	if cur := a.threadByID(t.ID); cur != nil && cur != t {
-		cur.ImportedDir = cloneStringPtr(updated.ImportedDir)
-	}
-	return true
+	return ok
 }
 
 func cloneStringPtr(in *string) *string {
@@ -164,17 +184,13 @@ func (a *App) setThreadPullRequestCanonical(t *Thread, url, number string) bool 
 }
 
 func (a *App) setThreadReviewNotesCanonical(t *Thread, notes []config.SavedReviewNote) bool {
-	updated, ok := a.mutateThreadThroughSeam(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
+	_, ok := a.mutateThreadView(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
 		return ws.SetThreadReviewNotes(ctx, id, notes)
+	}, func(view *Thread, updated core.Thread) {
+		view.ReviewNotes = slices.Clone(updated.ReviewNotes)
 	})
 	if !ok {
 		return false
-	}
-	if t != nil {
-		t.ReviewNotes = slices.Clone(updated.ReviewNotes)
-	}
-	if cur := a.threadByID(t.ID); cur != nil && cur != t {
-		cur.ReviewNotes = slices.Clone(updated.ReviewNotes)
 	}
 	a.markDiff()
 	return true
@@ -225,16 +241,7 @@ func (a *App) recordMessageCIWatchCanonical(t *Thread, msg *Message, watch confi
 	if !ok {
 		return false
 	}
-	target := msg
-	if cur := threadMessageByID(a.threadByID(t.ID), msg.ID); cur != nil {
-		target = cur
-	}
-	if target != nil {
-		target.CI = slices.Clone(updated.CI)
-	}
-	if target != msg {
-		msg.CI = slices.Clone(updated.CI)
-	}
+	a.applyMessageMetadataToView(t, msg, updated)
 	return true
 }
 

@@ -21,6 +21,7 @@ func (a *App) workspaceAdapter() *compositeWorkspace {
 	if eng := a.engineSnapshot(); eng != nil {
 		ws.setEngine(eng)
 	}
+	ws.setEnsureEngine(a.ensureEngine)
 	return ws
 }
 
@@ -115,15 +116,16 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	// Clean up per-thread UI-only state on vanished views; the Sidecar store
 	// reconciliation below closes terminals, cancels TUI contexts, and prunes
 	// sidecars purely from index membership.
-	store := a.sidecarStore()
-	for _, sc := range store.threadViews() {
-		if sc == nil || sc.view == nil || aliveThreads[sc.view.ID] {
+	for _, view := range a.threadViews.all() {
+		if view == nil || aliveThreads[view.ID] {
 			continue
 		}
-		a.cleanupThreadState(sc.view.ID, sc.view.WorktreePath)
+		a.cleanupThreadState(view.ID, view.WorktreePath)
 	}
 
+	store := a.sidecarStore()
 	result := store.reconcile(reader)
+	a.threadViews.prune(aliveThreads)
 	removedThreads := make(map[string]bool, len(result.Threads)+len(vanishedThreads))
 	for _, id := range result.Threads {
 		removedThreads[id] = true

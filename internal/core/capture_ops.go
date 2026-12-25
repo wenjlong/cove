@@ -533,10 +533,12 @@ func (e *Engine) SyncTUISession(ctx context.Context, threadID string, in TUISync
 		e.mu.Unlock()
 		return TUISyncResult{}, ErrThreadBusy
 	}
+	threadSnap := cloneThreadForRollback(th)
 	changed := false
 	transcriptChanged := false
 	sessionBound := false
 	titleChanged := false
+	var bumpedMessageIDs []string
 	if sid := strings.TrimSpace(in.SessionID); sid != "" && strings.TrimSpace(th.SessionID) == "" {
 		if applyThreadSessionLocked(th, sid, false) {
 			changed = true
@@ -558,7 +560,7 @@ func (e *Engine) SyncTUISession(ctx context.Context, threadID string, in TUISync
 				if old, ok := oldByID[m.ID]; ok && MessagesEqual(old, m) {
 					continue
 				}
-				e.bumpMessageRevision(threadID, m.ID)
+				bumpedMessageIDs = append(bumpedMessageIDs, m.ID)
 			}
 			if len(th.Messages) > 0 {
 				th.Snippet = cleanSnippet(th.Messages)
@@ -588,10 +590,13 @@ func (e *Engine) SyncTUISession(ctx context.Context, threadID string, in TUISync
 		return TUISyncResult{Thread: snapshot}, nil
 	}
 	th.UpdatedAt = time.Now().UTC()
-	if transcriptChanged {
-		_ = e.persistThreadMessagesLocked(th)
+	if err := e.commitThreadLocked(th, threadSnap, transcriptChanged); err != nil {
+		e.mu.Unlock()
+		return TUISyncResult{}, err
 	}
-	_ = e.persistLocked()
+	for _, id := range bumpedMessageIDs {
+		e.bumpMessageRevision(threadID, id)
+	}
 	snapshot := workspaceThreadSnapshot(th)
 	e.mu.Unlock()
 	e.deltas.flushThread(threadID)
@@ -696,11 +701,23 @@ func (e *Engine) ImportExternalThread(ctx context.Context, in ExternalThreadInpu
 		e.mu.Unlock()
 		return Thread{}, errors.New("thread already exists")
 	}
+	persistSnap := e.snapshotPersistLocked()
+	prevThreads := e.threads
 	e.threads = append([]*Thread{th}, e.threads...)
 	if len(th.Messages) > 0 {
-		_ = e.persistThreadMessagesLocked(th)
+		if err := e.persistThreadMessagesLocked(th); err != nil {
+			e.threads = prevThreads
+			e.restorePersistLocked(persistSnap)
+			e.mu.Unlock()
+			return Thread{}, wrapPersistFailure(err)
+		}
 	}
-	_ = e.persistLocked()
+	if err := e.persistLocked(); err != nil {
+		e.threads = prevThreads
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return Thread{}, wrapPersistFailure(err)
+	}
 	snapshot := workspaceThreadSnapshot(th)
 	e.bumpMessageRevisions(th.ID, th.Messages)
 	e.mu.Unlock()
@@ -736,8 +753,10 @@ func (e *Engine) SyncExternalThread(ctx context.Context, threadID string, in Ext
 		e.mu.Unlock()
 		return ExternalThreadSyncResult{Thread: snapshot}, nil
 	}
+	threadSnap := cloneThreadForRollback(th)
 	changed := false
 	transcriptChanged := false
+	var bumpedMessageIDs []string
 	extSource := strings.TrimSpace(in.ExternalSource)
 	extID := strings.TrimSpace(in.ExternalID)
 	if th.ExternalSource == "" {
@@ -791,7 +810,7 @@ func (e *Engine) SyncExternalThread(ctx context.Context, threadID string, in Ext
 				if old, ok := oldByID[m.ID]; ok && MessagesEqual(old, m) {
 					continue
 				}
-				e.bumpMessageRevision(threadID, m.ID)
+				bumpedMessageIDs = append(bumpedMessageIDs, m.ID)
 			}
 			th.ExternalMsgCount = len(th.Messages)
 			th.ExternalUpdatedAt = extUpdated
@@ -808,10 +827,13 @@ func (e *Engine) SyncExternalThread(ctx context.Context, threadID string, in Ext
 		return ExternalThreadSyncResult{Thread: snapshot}, nil
 	}
 	th.UpdatedAt = time.Now().UTC()
-	if transcriptChanged {
-		_ = e.persistThreadMessagesLocked(th)
+	if err := e.commitThreadLocked(th, threadSnap, transcriptChanged); err != nil {
+		e.mu.Unlock()
+		return ExternalThreadSyncResult{}, err
 	}
-	_ = e.persistLocked()
+	for _, id := range bumpedMessageIDs {
+		e.bumpMessageRevision(threadID, id)
+	}
 	snapshot := workspaceThreadSnapshot(th)
 	e.mu.Unlock()
 	e.deltas.flushThread(threadID)
@@ -900,9 +922,21 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 			return Thread{}, ErrSessionAlreadyImported
 		}
 	}
+	persistSnap := e.snapshotPersistLocked()
+	prevThreads := e.threads
 	e.threads = append([]*Thread{th}, e.threads...)
-	_ = e.persistThreadMessagesLocked(th)
-	_ = e.persistLocked()
+	if err := e.persistThreadMessagesLocked(th); err != nil {
+		e.threads = prevThreads
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return Thread{}, wrapPersistFailure(err)
+	}
+	if err := e.persistLocked(); err != nil {
+		e.threads = prevThreads
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return Thread{}, wrapPersistFailure(err)
+	}
 	snapshot := workspaceThreadSnapshot(th)
 	e.bumpMessageRevisions(th.ID, th.Messages)
 	e.mu.Unlock()

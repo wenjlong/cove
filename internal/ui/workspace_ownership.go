@@ -4,11 +4,11 @@ package coveui
 // Workspace Engine (or is a newly created real thread that will be adopted).
 // UI-local Demo Fixture threads are owned only by the Demo Fixture adapter.
 func (a *App) engineBackedThread(th *Thread) bool {
-	return a != nil && th != nil && !a.workspaceAdapter().ownsDemoThread(th.ID)
+	return a != nil && th != nil && a.workspaceAdapter().threadBackedByEngine(th.ID)
 }
 
 func (a *App) engineBackedThreadID(id string) bool {
-	return a != nil && id != "" && !a.workspaceAdapter().ownsDemoThread(id)
+	return a != nil && id != "" && a.workspaceAdapter().threadBackedByEngine(id)
 }
 
 // engineBackedRepo reports whether a repository view belongs to the Workspace
@@ -16,11 +16,11 @@ func (a *App) engineBackedThreadID(id string) bool {
 // owned only by the UI-local Demo Fixture adapter and never touch disk, Git,
 // persistence, or snapshots through those paths.
 func (a *App) engineBackedRepo(r Repo) bool {
-	return a != nil && !a.workspaceAdapter().ownsDemoRepo(r.ID)
+	return a != nil && a.workspaceAdapter().repoBackedByEngine(r.ID)
 }
 
 func (a *App) engineBackedRepoID(id string) bool {
-	return a != nil && id != "" && !a.workspaceAdapter().ownsDemoRepo(id)
+	return a != nil && id != "" && a.workspaceAdapter().repoBackedByEngine(id)
 }
 
 // engineOwnsThreadID reports whether the Workspace Engine currently owns id.

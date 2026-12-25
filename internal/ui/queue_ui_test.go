@@ -3,7 +3,6 @@ package coveui
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"cove/internal/agent"
 	"cove/internal/core"
@@ -180,13 +179,22 @@ func TestDesktopQueueUIInLightAndDarkThemes(t *testing.T) {
 			if err := tester.Click(app.t("chat.queueSteerNow")); err != nil {
 				t.Fatalf("click steer now: %v", err)
 			}
-			select {
-			case got := <-turn.steered:
-				if got != "steer this prompt" {
-					t.Fatalf("steered prompt = %q", got)
+			var gotSteered string
+			steerSeen := false
+			frameUntil(t, tester, "queued steer reached the active Engine turn", func() bool {
+				if steerSeen {
+					return true
 				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("queued steer did not reach the active Engine turn")
+				select {
+				case gotSteered = <-turn.steered:
+					steerSeen = true
+					return true
+				default:
+					return false
+				}
+			})
+			if gotSteered != "steer this prompt" {
+				t.Fatalf("steered prompt = %q", gotSteered)
 			}
 			frameUntil(t, tester, "steered prompt committed", func() bool {
 				ct, err := app.workspaceReader().ThreadByID(th.ID)

@@ -58,7 +58,7 @@ func TestChatTranscriptAndComposerRenderFromCanonicalReadsAndSidecars(t *testing
 			otherView := app.threadByID(second.ID)
 			otherMsg := otherView.Messages[0]
 			otherRev := app.sidecarStore().message(second.ID, "other-1").revision
-			otherThreadRev := app.sidecarStore().thread(second.ID).revision
+			otherThreadRev := app.threadViewRevision(second.ID)
 
 			app.selectThread(th.ID)
 			frameUntil(t, tester, "transcript rendered", func() bool {
@@ -188,14 +188,14 @@ func TestChatTranscriptAndComposerRenderFromCanonicalReadsAndSidecars(t *testing
 			if got := scroll.Y(); got != scrollY {
 				t.Fatalf("scroll position changed after update: %v -> %v", scrollY, got)
 			}
-			if got := store.thread(th.ID).revision; got == 0 {
+			if got := app.threadViewRevision(th.ID); got == 0 {
 				t.Fatal("thread sidecar revision not recorded")
 			}
 			// Unrelated thread and its message sidecar were not rebuilt.
 			if app.threadByID(second.ID) != otherView || app.threadByID(second.ID).Messages[0] != otherMsg {
 				t.Fatal("unrelated thread view was rebuilt during another thread's update")
 			}
-			if store.message(second.ID, "other-1").revision != otherRev || store.thread(second.ID).revision != otherThreadRev {
+			if store.message(second.ID, "other-1").revision != otherRev || app.threadViewRevision(second.ID) != otherThreadRev {
 				t.Fatal("unrelated thread/message sidecar revisions moved")
 			}
 		})

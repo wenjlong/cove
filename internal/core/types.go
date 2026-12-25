@@ -5,6 +5,7 @@
 package core
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -130,6 +131,9 @@ type Message struct {
 	QuotedFiles       []string               `json:"-"`
 	StagedAttachments []StagedAttachment     `json:"-"`
 
+	// SavedQuestions preserves the pre-QuestionHistory public wire field. It is
+	// a serialization projection of canonical QuestionHistory, not storage.
+	SavedQuestions   []byte                 // Wire-compatible JSON projection of QuestionHistory.
 	QuestionHistory  []QuestionHistoryEntry `json:"-"` // Canonical resolved/dismissed questionnaire history.
 	activities       []ToolCall
 	timelineRecorded bool
@@ -277,6 +281,19 @@ func cloneQuestionHistory(entries []QuestionHistoryEntry) []QuestionHistoryEntry
 		out[i] = cloneQuestionHistoryEntry(entry)
 	}
 	return out
+}
+
+// projectSavedQuestions serializes canonical question history into the legacy
+// SavedQuestions wire bytes without storing it as canonical state.
+func projectSavedQuestions(history []QuestionHistoryEntry) []byte {
+	if len(history) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(history)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // ModelOption describes one selectable LLM model for a CLI agent provider.

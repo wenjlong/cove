@@ -1,9 +1,10 @@
 package coveui
 
 import (
-	"crypto/rand"
+	"context"
 	"strings"
-	"time"
+
+	"cove/internal/core"
 )
 
 func cloneHandoffFiles(th *Thread) []*DiffFile {
@@ -71,29 +72,37 @@ func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effor
 
 // The thread is Cove's timeline. The CLI session and its capabilities belong
 // only to the previous provider and cannot be resumed by the receiving one.
-func (a *App) switchAgent(t *Thread, h *handoffInput) {
-	a.discardGoalControls(t, true)
-	t.resetAgentSession()
-	t.Provider, t.ModelID, t.Effort = h.target, h.model, h.effort
-	t.ModelLabel = a.composerModelLabel(h.target, h.model, h.effort, false)
-	t.Mode = h.mode
-	t.ServiceTier, t.ServiceTiers, t.CurrentTier = h.serviceTier, nil, ""
-	t.ContextWindowID, t.ContextOptions = "", nil
-	a.prepareEngineThreadForTurn(t)
-}
-
-func (t *Thread) resetAgentSession() {
-	// A persistent ACP worker can retain the previous conversation even without a session ID.
-	t.cancelPendingTUISync()
-	t.cacheGeneration = rand.Text()
-	t.SessionID, t.SessionMode, t.ForkPending = "", "", false
-	t.ContextUsed, t.ContextWindow = 0, 0
-	t.AvailableCommands = nil
-	t.goal, t.goalUnsupported, t.resumeOnQuota = nil, false, false
-	t.pendingGoal = ""
-	t.goalFallback = ""
-	t.AgentTermCmd, t.AgentTermErr = "", ""
-	t.tuiUsed, t.tuiStartedAt = false, time.Time{}
+func (a *App) switchAgent(t *Thread, h *handoffInput) bool {
+	if t == nil || h == nil {
+		return false
+	}
+	if !a.resetThreadAgentSession(t) {
+		return false
+	}
+	selection := threadModelSelection{
+		Provider:    string(h.target),
+		ModelID:     h.model,
+		ModelLabel:  a.composerModelLabel(h.target, h.model, h.effort, false),
+		Effort:      h.effort,
+		ServiceTier: h.serviceTier,
+	}
+	if updated, ok := a.commitThreadMutation(t, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadModel(context.Background(), t.ID, selection)
+	}); !ok {
+		return false
+	} else {
+		applyThreadModelView(t, updated)
+		a.markThreadViewSynced(t.ID)
+	}
+	if updated, ok := a.commitThreadMutation(t, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadPermission(context.Background(), t.ID, string(h.mode))
+	}); !ok {
+		return false
+	} else {
+		applyThreadPermissionView(t, updated)
+		a.markThreadViewSynced(t.ID)
+	}
+	return true
 }
 
 func (a *App) startHandoff(pane *ChatPane, src *Thread, h *handoffInput, text string) *Thread {
@@ -102,15 +111,44 @@ func (a *App) startHandoff(pane *ChatPane, src *Thread, h *handoffInput, text st
 		return nil
 	}
 	target := a.handoffWorktreeToAgent(pane, src, h.target)
-	target.HandoffSource = src.ID
-	target.HandoffGoal = handoffClip(h.goal, 8000)
-	if h.kind == handoffReview {
-		target.Title = a.t("handoff.review") + " · " + src.displayTitle()
+	if target == nil {
+		return nil
 	}
-	if h.kind == handoffVerify {
-		target.Title = a.t("handoff.verify") + " · " + src.displayTitle()
+	if updated, ok := a.commitThreadMutation(target, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadHandoff(context.Background(), target.ID, threadHandoff{
+			Source: src.ID, Goal: handoffClip(h.goal, 8000),
+		})
+	}); !ok {
+		return nil
+	} else {
+		applyThreadHandoffView(target, updated)
+		a.markThreadViewSynced(target.ID)
 	}
-	target.Mode = h.mode
+	title := ""
+	switch h.kind {
+	case handoffReview:
+		title = a.t("handoff.review") + " · " + src.displayTitle()
+	case handoffVerify:
+		title = a.t("handoff.verify") + " · " + src.displayTitle()
+	}
+	if title != "" {
+		if updated, ok := a.commitThreadMutation(target, func(ws workspaceMutator) (core.Thread, error) {
+			return ws.SetThreadGeneratedTitle(context.Background(), target.ID, title)
+		}); !ok {
+			return nil
+		} else {
+			applyThreadGeneratedTitleView(target, updated)
+			a.markThreadViewSynced(target.ID)
+		}
+	}
+	if updated, ok := a.commitThreadMutation(target, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadPermission(context.Background(), target.ID, string(h.mode))
+	}); !ok {
+		return nil
+	} else {
+		applyThreadPermissionView(target, updated)
+		a.markThreadViewSynced(target.ID)
+	}
 	a.dispatchQueuedMessage(a.activeTab(), target, QueuedMessage{Text: text, handoff: h})
 	a.Sync()
 	return target

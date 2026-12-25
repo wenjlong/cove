@@ -858,6 +858,7 @@
   "chat.queueEdit": "Edit queued message",
   "chat.queueRemove": "Remove queued message",
   "toast.queueActionFailed": "Queue action failed",
+  "toast.threadUpdateFailed": "Could not save thread changes.",
   "toast.queuedMessage": "Queued (#{pos})",
   "toast.steeredMessage": "Interrupted current turn and sent",
   "app.menu.checkAgentUpdates": "Check Agent Updates…",

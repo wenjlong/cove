@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -582,17 +583,27 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 	}
 
 	applyMode := func(mode agent.PermissionMode) {
+		applied := true
 		if tab.pendingSwitch != nil {
 			tab.pendingSwitch.mode = mode
 		} else if boundThread != nil {
-			boundThread.Mode = mode
+			if updated, ok := a.commitThreadMutation(boundThread, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.SetThreadPermission(context.Background(), boundThread.ID, string(mode))
+			}); ok {
+				applyThreadPermissionView(boundThread, updated)
+				a.markThreadViewSynced(boundThread.ID)
+			} else {
+				applied = false
+			}
 		} else {
 			tab.NewMode = mode
 		}
-		if tab.pendingSwitch == nil {
+		if tab.pendingSwitch == nil && applied {
 			a.rememberModeSelection(prov, mode, false)
 		}
-		a.savePreferences()
+		if applied {
+			a.savePreferences()
+		}
 		a.SimplePicker.Open = false
 		a.markChat()
 		a.markOverlays()
@@ -999,26 +1010,30 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 				tab.NewMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
 			}
 			a.rememberModelSelection(prov, modelID, effort, false)
+			a.savePreferences()
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
 			if prov != th.Provider {
 				a.stageSwitch(tab, th, prov, modelID, effort)
 				return
 			}
 			tab.pendingSwitch = nil
-			if prov == ProviderCodeBuddy && th.ModelID != modelID {
-				th.ContextWindowID = ""
-				th.ContextOptions = nil
-				th.ContextWindow = 0
-				th.ContextUsed = 0
+			selection := threadModelSelection{
+				Provider: string(prov), ModelID: modelID, Effort: effort,
+				ModelLabel: a.composerModelLabel(prov, modelID, effort, false),
 			}
-			th.setModelID(modelID)
-			th.Effort = effort
-			th.ModelLabel = a.composerModelLabel(prov, modelID, effort, false)
-			a.prepareEngineThreadForTurn(th)
-			a.rememberModelSelection(prov, modelID, effort, false)
+			if th.ModelID == modelID {
+				selection.ServiceTier = th.ServiceTier
+			}
+			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.SetThreadModel(context.Background(), th.ID, selection)
+			}); ok {
+				applyThreadModelView(th, updated)
+				a.markThreadViewSynced(th.ID)
+				a.rememberModelSelection(prov, modelID, effort, false)
+				a.savePreferences()
+			}
 		}
 	}
-	a.savePreferences()
 	a.closeModelPicker()
 	a.markChat()
 	a.markTabs()
@@ -1313,10 +1328,16 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 							tiers, current = boundThread.ServiceTiers, boundThread.CurrentTier
 						}
 						a.renderSpeedChoices(pal, "speed-"+pane.ID+"-"+tab.ID, tiers, current, *selected, func(value string) {
-							*selected = value
 							if boundThread != nil && tab.pendingSwitch == nil {
-								a.persistEngineThreadUpdate(boundThread, core.UpdateThreadInput{ServiceTier: &value})
-								a.savePreferences()
+								if updated, ok := a.commitThreadMutation(boundThread, func(ws workspaceMutator) (core.Thread, error) {
+									return ws.SetThreadServiceTier(context.Background(), boundThread.ID, value)
+								}); ok {
+									boundThread.ServiceTier = updated.ServiceTier
+									a.markThreadViewSynced(boundThread.ID)
+									a.savePreferences()
+								}
+							} else {
+								*selected = value
 							}
 							a.closeModelPicker()
 							a.markChat()

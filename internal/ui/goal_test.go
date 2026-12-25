@@ -134,6 +134,8 @@ func TestGoalSessionReplacement(t *testing.T) {
 	a.DisableLiveTerminal()
 	defer a.Close()
 	th := &Thread{ID: "mock-thread", Provider: ProviderClaude, SessionID: "old", AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
+	setTestThreads(a, th)
+	th = a.threadByID(th.ID)
 	a.setThreadSession(th, "replacement")
 	if th.supportsGoal() {
 		t.Error("inherited goal capability from a different session")
@@ -194,10 +196,18 @@ func TestGoalSnapshotDoesNotAddWorkToOrdinaryReply(t *testing.T) {
 	a.DisableLiveTerminal()
 	defer a.Close()
 	th := &Thread{ID: "mock", Provider: ProviderCodex, SessionID: "mock-session"}
+	setTestThreads(a, th)
+	th = a.threadByID(th.ID)
 	for _, g := range []*agent.Goal{nil, {Status: "paused", Objective: "Check mock data"}} {
 		msg := &Message{ID: "mock-message"}
 		a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: g}, nil, false)
-		if msg.Tools != nil || th.goal != g {
+		if g == nil {
+			if msg.Tools != nil || th.goal != nil {
+				t.Error("a session snapshot became work in this reply or was lost")
+			}
+			continue
+		}
+		if msg.Tools != nil || th.goal == nil || th.goal.Objective != g.Objective || th.goal.Status != g.Status {
 			t.Error("a session snapshot became work in this reply or was lost")
 		}
 	}

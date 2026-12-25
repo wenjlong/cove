@@ -1182,10 +1182,9 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 	case agent.EventSession:
 		// Keep a failed fork pending for the next attempt.
 		if ev.SessionID != "" {
-			th.ForkPending = false
 			msg.handoff = nil
+			a.setThreadSession(th, ev.SessionID)
 		}
-		a.setThreadSession(th, ev.SessionID)
 
 	case agent.EventSessionConfig:
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
@@ -1413,15 +1412,19 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 
 	case agent.EventSessionInfo:
 		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
-			th.Title = title
-			if !th.IsDemo {
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Title: &title})
-				a.savePreferences()
-			}
-			if th.CustomTitle == "" {
-				// Session bindings update the labels without replacing a pressed tab.
-				if a.CommandPalette.Open {
-					a.markOverlays()
+			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.SetThreadGeneratedTitle(context.Background(), th.ID, title)
+			}); ok {
+				applyThreadGeneratedTitleView(th, updated)
+				a.markThreadViewSynced(th.ID)
+				if !th.IsDemo {
+					a.savePreferences()
+				}
+				if th.CustomTitle == "" {
+					// Session bindings update the labels without replacing a pressed tab.
+					if a.CommandPalette.Open {
+						a.markOverlays()
+					}
 				}
 			}
 		}
@@ -2168,33 +2171,33 @@ func (a *App) openThreadInIDE(th *Thread) {
 }
 
 func (a *App) setThreadSession(th *Thread, sessionID string) {
-	if sessionID != "" && sessionID != th.SessionID {
-		// Pi and ZCode discover worktree commands before the new session ID.
-		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
-			th.AvailableCommands = nil
-		}
-		if th.SessionID != "" {
-			a.discardGoalControls(th, true)
-			th.pendingGoal = ""
-		}
-		th.SessionID = sessionID
-		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
-		th.goalFallback = ""
-		th.SessionMode = ""
-		// A replacement session must report its own capabilities. The explicit
-		// choice stays pending until the agent validates it against that list.
-		th.ServiceTiers = nil
-		th.CurrentTier = ""
-		th.ContextOptions = nil
-		if th.Provider == ProviderCodeBuddy {
-			th.ContextWindow = 0
-			th.ContextUsed = 0
-		}
-		a.prepareEngineThreadForTurn(th)
-		if !th.IsDemo {
-			a.savePreferences()
-		}
+	if th == nil {
+		return
 	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || (sessionID == th.SessionID && !th.ForkPending) {
+		return
+	}
+	prev := th.SessionID
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadSession(context.Background(), th.ID, sessionID, false)
+	}); !ok {
+		return
+	} else {
+		applyThreadSessionView(th, updated)
+		a.markThreadViewSynced(th.ID)
+	}
+	if prev != "" && prev != sessionID {
+		a.discardGoalControls(th, true)
+		th.pendingGoal = ""
+	}
+	th.goalUnsupported, th.resumeOnQuota = false, false
+	th.goalFallback = ""
+	th.SessionMode = ""
+	if !th.IsDemo {
+		a.savePreferences()
+	}
+	a.markChat()
 }
 
 // handleHookEvent processes the Engine HookFallback events that belong to the

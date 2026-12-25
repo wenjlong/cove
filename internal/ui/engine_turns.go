@@ -94,11 +94,15 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 			if titleSrc == "" && len(atts) > 0 {
 				titleSrc = atts[0].Name
 			}
-			t.Title = promptTitle(titleSrc)
+			if !a.setThreadGeneratedTitleUI(t, promptTitle(titleSrc)) {
+				return true, false
+			}
 		}
 	}
 	if msg.PermissionMode != "" {
-		t.Mode = msg.PermissionMode
+		if !a.setThreadPermissionUI(t, string(msg.PermissionMode)) {
+			return true, false
+		}
 	}
 	eng := a.prepareEngineThreadForTurn(t)
 	if eng == nil {

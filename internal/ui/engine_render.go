@@ -56,17 +56,13 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	dst.ServiceTiers = slices.Clone(src.ServiceTiers)
 	dst.CurrentTier = src.CurrentTier
 	dst.ContextWindowID = src.ContextWindowID
-	if src.ContextOptions != nil {
-		dst.ContextOptions = src.ContextOptions
-	}
+	dst.ContextOptions = cloneContextWindowConfig(src.ContextOptions)
 	dst.ContextUsed = src.ContextUsed
 	dst.ContextWindow = src.ContextWindow
 	dst.SessionID = src.SessionID
 	dst.ForkPending = src.ForkPending
 	dst.Mode = src.PermissionMode
-	if src.AvailableCommands != nil {
-		dst.AvailableCommands = slices.Clone(src.AvailableCommands)
-	}
+	dst.AvailableCommands = slices.Clone(src.AvailableCommands)
 	dst.Unread = src.Unread
 	dst.Pinned = src.Pinned
 	dst.Status = uiThreadStatusFromCore(src.Status)

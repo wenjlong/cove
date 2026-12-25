@@ -743,13 +743,14 @@ func (a *App) commitRenameTab() {
 				tab.CustomTitle = a.RenameTab.Draft
 			}
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
-			updated, err := a.withEngineThreadEchoMuted(func() (core.Thread, error) {
-				return a.workspaceMutator().RenameThread(context.Background(), th.ID, a.RenameTab.Draft)
-			})
-			if err == nil {
-				th.Title, th.CustomTitle = updated.Title, updated.CustomTitle
+			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.RenameThread(context.Background(), th.ID, a.RenameTab.Draft)
+			}); ok {
+				applyThreadTitleView(th, updated)
 				a.markThreadViewSynced(th.ID)
-				a.savePreferences()
+				if !th.IsDemo {
+					a.savePreferences()
+				}
 			}
 		} else {
 			tab.CustomTitle = a.RenameTab.Draft
@@ -780,19 +781,17 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 		}
 		return
 	}
-	updated, err := a.withEngineThreadEchoMuted(func() (core.Thread, error) {
-		return a.workspaceMutator().SetThreadUnread(context.Background(), th.ID, unread)
-	})
-	if err != nil {
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadUnread(context.Background(), th.ID, unread)
+	}); !ok {
 		return
+	} else {
+		th.Unread = updated.Unread
 	}
 	if sc != nil {
 		sc.ManualUnread = unread
-		if sc.view != nil {
-			sc.view.Unread = updated.Unread
-		}
-		a.markThreadViewSynced(th.ID)
 	}
+	a.markThreadViewSynced(th.ID)
 	// Bump only the thread's turn signal so fine-grained unread watchers update
 	// without rebuilding the sidebar or tab strip mid-click.
 	bumpSig(th.turnRev)
@@ -810,19 +809,17 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 	if th.Unread {
 		return
 	}
-	updated, err := a.withEngineThreadEchoMuted(func() (core.Thread, error) {
-		return a.workspaceMutator().SetThreadUnread(context.Background(), th.ID, true)
-	})
-	if err != nil {
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadUnread(context.Background(), th.ID, true)
+	}); !ok {
 		return
+	} else {
+		th.Unread = updated.Unread
 	}
 	if sc := a.sidecarStore().thread(th.ID); sc != nil {
 		sc.ManualUnread = false
-		if sc.view != nil {
-			sc.view.Unread = updated.Unread
-		}
-		a.markThreadViewSynced(th.ID)
 	}
+	a.markThreadViewSynced(th.ID)
 	bumpSig(th.turnRev)
 	if persist && !th.IsDemo {
 		a.savePreferences()

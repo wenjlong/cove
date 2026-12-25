@@ -52,6 +52,14 @@ type workspaceMutator interface {
 	SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error)
 	SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error)
 	SetThreadPinned(ctx context.Context, threadID string, pinned bool) (core.Thread, error)
+	SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error)
+	SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error)
+	SetThreadReviewNotes(ctx context.Context, threadID string, notes []config.SavedReviewNote) (core.Thread, error)
+	SetThreadDiffs(ctx context.Context, threadID string, diffs []core.DiffFile) (core.Thread, error)
+	SetMessageChangedFiles(ctx context.Context, threadID, messageID string, files []core.DiffFile) (core.Message, error)
+	RecordMessageCIWatch(ctx context.Context, threadID, messageID string, watch config.SavedCI) (core.Message, error)
+	SetMessageCreatedPR(ctx context.Context, threadID, messageID string, pr *config.SavedPRBadge) (core.Message, error)
+	SetMessageApprovals(ctx context.Context, threadID, messageID string, approvals []config.SavedApproval) (core.Message, error)
 	ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (core.Thread, error)
 	UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool
 	SetThreadCacheGeneration(threadID, generation string)
@@ -456,6 +464,94 @@ func (w *engineWorkspaceAdapter) ApplyThreadSessionConfig(ctx context.Context, t
 		return core.Thread{}, err
 	}
 	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadBranch(normalizeWorkspaceContext(ctx), threadID, branch); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadPullRequest(normalizeWorkspaceContext(ctx), threadID, url, number); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadReviewNotes(ctx context.Context, threadID string, notes []config.SavedReviewNote) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadReviewNotes(normalizeWorkspaceContext(ctx), threadID, notes); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadDiffs(ctx context.Context, threadID string, diffs []core.DiffFile) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadDiffs(normalizeWorkspaceContext(ctx), threadID, diffs); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetMessageChangedFiles(ctx context.Context, threadID, messageID string, files []core.DiffFile) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	if _, err := eng.SetMessageChangedFiles(normalizeWorkspaceContext(ctx), threadID, messageID, files); err != nil {
+		return core.Message{}, err
+	}
+	return eng.WorkspaceThreadMessageByID(threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) RecordMessageCIWatch(ctx context.Context, threadID, messageID string, watch config.SavedCI) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	if _, err := eng.RecordMessageCIWatch(normalizeWorkspaceContext(ctx), threadID, messageID, watch); err != nil {
+		return core.Message{}, err
+	}
+	return eng.WorkspaceThreadMessageByID(threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) SetMessageCreatedPR(ctx context.Context, threadID, messageID string, pr *config.SavedPRBadge) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	if _, err := eng.SetMessageCreatedPR(normalizeWorkspaceContext(ctx), threadID, messageID, pr); err != nil {
+		return core.Message{}, err
+	}
+	return eng.WorkspaceThreadMessageByID(threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) SetMessageApprovals(ctx context.Context, threadID, messageID string, approvals []config.SavedApproval) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	if _, err := eng.SetMessageApprovals(normalizeWorkspaceContext(ctx), threadID, messageID, approvals); err != nil {
+		return core.Message{}, err
+	}
+	return eng.WorkspaceThreadMessageByID(threadID, messageID)
 }
 
 func (w *engineWorkspaceAdapter) UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool {

@@ -3166,7 +3166,7 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 	cp.CanManageQueue = true
 	cp.Permissions = slices.Clone(t.Permissions)
 	cp.AvailableCommands = slices.Clone(t.AvailableCommands)
-	cp.ReviewNotes = slices.Clone(t.reviewNotes)
+	cp.ReviewNotes = CloneReviewNotes(t.reviewNotes)
 	cp.ServiceTiers = slices.Clone(t.ServiceTiers)
 	cp.ServiceTier = t.serviceTier
 	cp.Tasks = slices.Clone(t.Tasks)
@@ -3187,7 +3187,7 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 		for i := range cp.Messages {
 			presentMessage(&cp.Messages[i])
 		}
-		cp.Diffs = slices.Clone(t.Diffs)
+		cp.Diffs = CloneDiffFiles(t.Diffs)
 	} else {
 		cp.Messages = nil
 		// Keep lightweight file metadata without full line arrays in global snapshots.

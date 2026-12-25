@@ -103,6 +103,21 @@ func (f *workspaceContractFixture) setRunner(r agent.Runner) {
 	}
 }
 
+func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(core.Event)) *core.Engine {
+	t.Helper()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath:             prefsPath,
+		DisableHookServer:     true,
+		DisableStartupRefresh: true,
+		DisableDefaultRunner:  true,
+		Observer:              observer,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return eng
+}
+
 func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.Engine, *workspaceContractRunner, string) {
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")

@@ -283,6 +283,38 @@ func (w *compositeWorkspace) ApplyThreadSessionConfig(ctx context.Context, threa
 	return w.routeThread(threadID).ApplyThreadSessionConfig(ctx, threadID, in)
 }
 
+func (w *compositeWorkspace) SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadBranch(ctx, threadID, branch)
+}
+
+func (w *compositeWorkspace) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadPullRequest(ctx, threadID, url, number)
+}
+
+func (w *compositeWorkspace) SetThreadReviewNotes(ctx context.Context, threadID string, notes []config.SavedReviewNote) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadReviewNotes(ctx, threadID, notes)
+}
+
+func (w *compositeWorkspace) SetThreadDiffs(ctx context.Context, threadID string, diffs []core.DiffFile) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadDiffs(ctx, threadID, diffs)
+}
+
+func (w *compositeWorkspace) SetMessageChangedFiles(ctx context.Context, threadID, messageID string, files []core.DiffFile) (core.Message, error) {
+	return w.routeThread(threadID).SetMessageChangedFiles(ctx, threadID, messageID, files)
+}
+
+func (w *compositeWorkspace) RecordMessageCIWatch(ctx context.Context, threadID, messageID string, watch config.SavedCI) (core.Message, error) {
+	return w.routeThread(threadID).RecordMessageCIWatch(ctx, threadID, messageID, watch)
+}
+
+func (w *compositeWorkspace) SetMessageCreatedPR(ctx context.Context, threadID, messageID string, pr *config.SavedPRBadge) (core.Message, error) {
+	return w.routeThread(threadID).SetMessageCreatedPR(ctx, threadID, messageID, pr)
+}
+
+func (w *compositeWorkspace) SetMessageApprovals(ctx context.Context, threadID, messageID string, approvals []config.SavedApproval) (core.Message, error) {
+	return w.routeThread(threadID).SetMessageApprovals(ctx, threadID, messageID, approvals)
+}
+
 func (w *compositeWorkspace) UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool {
 	return w.routeThread(threadID).UpdateThreadPermissions(threadID, permissions)
 }

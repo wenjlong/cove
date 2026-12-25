@@ -151,11 +151,17 @@ func TestPreviousCommitCIFinishesAfterSwitch(t *testing.T) {
 	msg := th.Messages[0]
 	old := strings.Repeat("a", 40)
 	newHead := strings.Repeat("b", 40)
-	msg.CI = []config.SavedCI{
+	watches := []config.SavedCI{
 		{Head: old, Branch: th.Branch, URL: mockPRURL, Started: time.Now().Unix()},
 		{Head: newHead, Branch: th.Branch, URL: mockPRURL, Started: time.Now().Unix()},
 		{Head: strings.Repeat("c", 40), Branch: th.Branch, URL: mockPRURL, Started: time.Now().Add(-48 * time.Hour).Unix()},
 	}
+	for _, watch := range watches {
+		if _, err := a.workspaceMutator().RecordMessageCIWatch(context.Background(), th.ID, msg.ID, watch); err != nil {
+			t.Fatalf("RecordMessageCIWatch: %v", err)
+		}
+	}
+	a.renderThreadFromEngine(th.ID)
 	pr := mockPullRequest()
 	pr.HeadRefOID = newHead
 	a.prs.entries = map[string]*prEntry{mockPRURL: {pr: pr, next: time.Now().Add(time.Minute)}}
@@ -199,7 +205,10 @@ func TestOldCIResultOpensSpecificCommit(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
 	th := a.threads()[0]
 	check := config.SavedCI{Head: strings.Repeat("d", 40), URL: mockPRURL, Result: "passed"}
-	th.Messages[0].CI = []config.SavedCI{check}
+	if _, err := a.workspaceMutator().RecordMessageCIWatch(context.Background(), th.ID, th.Messages[0].ID, check); err != nil {
+		t.Fatalf("RecordMessageCIWatch: %v", err)
+	}
+	a.renderThreadFromEngine(th.ID)
 	a.prs.entries = map[string]*prEntry{mockPRURL: {pr: mockPullRequest()}}
 	var opened string
 	a.openURLFunc = func(raw string) { opened = raw }

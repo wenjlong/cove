@@ -3965,17 +3965,35 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 
 func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, decision agent.ApprovalDecision) {
 	outcome := "denied"
-	ap.State = ApprovalDenied
+	targetState := ApprovalDenied
 	if decision != agent.ApprovalDeny {
 		outcome = "approved"
-		ap.State = ApprovalApproved
+		targetState = ApprovalApproved
 	}
+	if t != nil && m != nil && m.ID != "" {
+		history := savedApprovalsFromCards(m.Approvals, ap, outcome)
+		alreadyCommitted := false
+		canonical, readErr := a.workspaceReader().ThreadMessageByID(t.ID, m.ID)
+		if readErr == nil {
+			if normalized, err := core.NormalizeApprovalHistory(history); err == nil && slices.Equal(canonical.Approvals, normalized) {
+				alreadyCommitted = true
+			} else if a.engineThread(t) != nil && len(canonical.Approvals) > 0 {
+				alreadyCommitted = true
+			}
+		}
+		if !alreadyCommitted && !a.setMessageApprovalsCanonical(t, m, history) {
+			return
+		}
+	}
+	ap.State = targetState
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
 	if a.engineThread(t) == nil {
 		t.refreshRequestStatus()
 	}
+	a.markChat()
+	a.markSidebar()
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {

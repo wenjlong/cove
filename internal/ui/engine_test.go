@@ -137,7 +137,8 @@ func TestEngineDesktopHooksUpdateUISidecarsOnly(t *testing.T) {
 	if canonical.Goal == nil || canonical.Goal.Objective != "Ship hooks" || len(canonical.Tasks) != 1 || canonical.Tasks[0].Label != "watch" {
 		t.Fatalf("canonical Engine state missing observed events: %+v", canonical)
 	}
-	if canonical.Messages[len(canonical.Messages)-1].CreatedPR != nil {
-		t.Fatal("desktop PR badge hook mutated canonical Engine transcript")
+	lastMsg := canonical.Messages[len(canonical.Messages)-1]
+	if lastMsg.CreatedPR == nil || lastMsg.CreatedPR.Number != "12" || lastMsg.CreatedPR.Title != "Hook PR" {
+		t.Fatalf("desktop PR badge hook did not persist canonical badge: %+v", lastMsg.CreatedPR)
 	}
 }

@@ -3,6 +3,8 @@ package coveui
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,7 +224,7 @@ func cloneCoreMessage(m core.Message) core.Message {
 		}
 	}
 	mc.Questions = append([]core.Questionnaire(nil), m.Questions...)
-	mc.ChangedFiles = append([]core.DiffFile(nil), m.ChangedFiles...)
+	mc.ChangedFiles = core.CloneDiffFiles(m.ChangedFiles)
 	mc.CI = append([]config.SavedCI(nil), m.CI...)
 	mc.Images = append([]core.MessageImage(nil), m.Images...)
 	mc.ImageFiles = append([]string(nil), m.ImageFiles...)
@@ -251,9 +253,9 @@ func cloneCoreThreadView(in core.Thread) core.Thread {
 	cp.ServiceTiers = append([]agent.ServiceTier(nil), in.ServiceTiers...)
 	cp.AvailableCommands = append([]agent.SlashCommand(nil), in.AvailableCommands...)
 	cp.Permissions = append([]core.PermissionOption(nil), in.Permissions...)
-	cp.ReviewNotes = append([]config.SavedReviewNote(nil), in.ReviewNotes...)
+	cp.ReviewNotes = core.CloneReviewNotes(in.ReviewNotes)
 	cp.QueuedMessages = append([]core.Message(nil), in.QueuedMessages...)
-	cp.Diffs = append([]core.DiffFile(nil), in.Diffs...)
+	cp.Diffs = core.CloneDiffFiles(in.Diffs)
 	cp.Messages = make([]core.Message, 0, len(in.Messages))
 	for _, m := range in.Messages {
 		cp.Messages = append(cp.Messages, cloneCoreMessage(m))
@@ -330,9 +332,9 @@ func (w *demoWorkspaceAdapter) ThreadHeaderByID(threadID string) (core.Thread, e
 	out.ServiceTiers = append([]agent.ServiceTier(nil), th.ServiceTiers...)
 	out.AvailableCommands = append([]agent.SlashCommand(nil), th.AvailableCommands...)
 	out.Permissions = append([]core.PermissionOption(nil), th.Permissions...)
-	out.ReviewNotes = append([]config.SavedReviewNote(nil), th.ReviewNotes...)
+	out.ReviewNotes = core.CloneReviewNotes(th.ReviewNotes)
 	out.QueuedMessages = append([]core.Message(nil), th.QueuedMessages...)
-	out.Diffs = append([]core.DiffFile(nil), th.Diffs...)
+	out.Diffs = core.CloneDiffFiles(th.Diffs)
 	out.Messages = nil
 	return out, nil
 }
@@ -664,6 +666,252 @@ func (w *demoWorkspaceAdapter) SetThreadGoal(_ context.Context, threadID string,
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
 	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	branch = strings.TrimSpace(branch)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.Branch == branch {
+		return cloneCoreThreadView(th), nil
+	}
+	th.Branch = branch
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	url = strings.TrimSpace(url)
+	number = strings.TrimSpace(number)
+	if (url == "") != (number == "") {
+		return core.Thread{}, errors.New("pull request url and number are required together")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.PRURL == url && th.PRNumber == number {
+		return cloneCoreThreadView(th), nil
+	}
+	th.PRURL = url
+	th.PRNumber = number
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadReviewNotes(ctx context.Context, threadID string, notes []config.SavedReviewNote) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	normalized, err := core.NormalizeReviewNotes(notes)
+	if err != nil {
+		return core.Thread{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if slices.EqualFunc(th.ReviewNotes, normalized, func(a, b config.SavedReviewNote) bool {
+		return reflect.DeepEqual(a, b)
+	}) {
+		return cloneCoreThreadView(th), nil
+	}
+	th.ReviewNotes = core.CloneReviewNotes(normalized)
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadDiffs(ctx context.Context, threadID string, diffs []core.DiffFile) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	normalized, err := core.NormalizeDiffFiles(diffs)
+	if err != nil {
+		return core.Thread{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	totalAdd, totalDel := 0, 0
+	for _, d := range normalized {
+		totalAdd += d.Added
+		totalDel += d.Deleted
+	}
+	th.Diffs = core.CloneDiffFiles(normalized)
+	th.Added = totalAdd
+	th.Deleted = totalDel
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) findMessageLocked(th *core.Thread, messageID string) *core.Message {
+	if th == nil || messageID == "" {
+		return nil
+	}
+	for i := range th.Messages {
+		if th.Messages[i].ID == messageID {
+			return &th.Messages[i]
+		}
+	}
+	return nil
+}
+
+func (w *demoWorkspaceAdapter) SetMessageChangedFiles(ctx context.Context, threadID, messageID string, files []core.DiffFile) (core.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Message{}, err
+	}
+	normalized, err := core.NormalizeDiffFiles(files)
+	if err != nil {
+		return core.Message{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	msg := w.findMessageLocked(&th, messageID)
+	if msg == nil {
+		return core.Message{}, core.ErrMessageNotFound
+	}
+	if slices.EqualFunc(msg.ChangedFiles, normalized, func(a, b core.DiffFile) bool {
+		return reflect.DeepEqual(a, b)
+	}) {
+		return cloneCoreMessage(*msg), nil
+	}
+	msg.ChangedFiles = core.CloneDiffFiles(normalized)
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, messageID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreMessage(*msg), nil
+}
+
+func (w *demoWorkspaceAdapter) RecordMessageCIWatch(ctx context.Context, threadID, messageID string, watch config.SavedCI) (core.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Message{}, err
+	}
+	watch, err := core.NormalizeCIWatch(watch)
+	if err != nil {
+		return core.Message{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	msg := w.findMessageLocked(&th, messageID)
+	if msg == nil {
+		return core.Message{}, core.ErrMessageNotFound
+	}
+	changed := false
+	for i := range msg.CI {
+		prev := &msg.CI[i]
+		if prev.Branch == watch.Branch && prev.Head == watch.Head &&
+			(prev.URL == watch.URL || prev.URL == "" || watch.URL == "") {
+			if prev.URL == "" && watch.URL != "" {
+				prev.URL = watch.URL
+				changed = true
+			}
+			if !changed {
+				return cloneCoreMessage(*msg), nil
+			}
+			break
+		}
+	}
+	if !changed {
+		msg.CI = append(msg.CI, watch)
+	}
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, messageID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreMessage(*msg), nil
+}
+
+func (w *demoWorkspaceAdapter) SetMessageCreatedPR(ctx context.Context, threadID, messageID string, pr *config.SavedPRBadge) (core.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Message{}, err
+	}
+	normalized, err := core.NormalizeSavedPRBadge(pr)
+	if err != nil {
+		return core.Message{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	msg := w.findMessageLocked(&th, messageID)
+	if msg == nil {
+		return core.Message{}, core.ErrMessageNotFound
+	}
+	same := (msg.CreatedPR == nil) == (normalized == nil)
+	if same && normalized != nil && msg.CreatedPR != nil {
+		same = *msg.CreatedPR == *normalized
+	}
+	if same {
+		return cloneCoreMessage(*msg), nil
+	}
+	if normalized == nil {
+		msg.CreatedPR = nil
+	} else {
+		cp := *normalized
+		msg.CreatedPR = &cp
+	}
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, messageID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreMessage(*msg), nil
+}
+
+func (w *demoWorkspaceAdapter) SetMessageApprovals(ctx context.Context, threadID, messageID string, approvals []config.SavedApproval) (core.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Message{}, err
+	}
+	normalized, err := core.NormalizeApprovalHistory(approvals)
+	if err != nil {
+		return core.Message{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	msg := w.findMessageLocked(&th, messageID)
+	if msg == nil {
+		return core.Message{}, core.ErrMessageNotFound
+	}
+	if slices.Equal(msg.Approvals, normalized) {
+		return cloneCoreMessage(*msg), nil
+	}
+	msg.Approvals = core.CloneApprovals(normalized)
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, messageID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreMessage(*msg), nil
 }
 
 func (w *demoWorkspaceAdapter) UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool {
@@ -1081,6 +1329,10 @@ func (w *demoWorkspaceAdapter) ApplyCIResult(threadID string, in core.CIResult) 
 	if !ok {
 		return false, core.ErrThreadNotFound
 	}
+	if strings.TrimSpace(in.Head) == "" {
+		return false, nil
+	}
+	terminal := in.Result == "passed" || in.Result == "failed"
 	changed := false
 	for mi := range th.Messages {
 		msgChanged := false
@@ -1089,13 +1341,19 @@ func (w *demoWorkspaceAdapter) ApplyCIResult(threadID string, in core.CIResult) 
 			if watch.Head != in.Head {
 				continue
 			}
-			if in.Result == "passed" || in.Result == "failed" {
-				if watch.Result != in.Result {
-					watch.Result = in.Result
-					th.Unread = true
-					changed = true
-					msgChanged = true
-				}
+			if in.HasPR && watch.Branch == in.Branch && watch.URL == "" {
+				watch.URL = in.URL
+				changed = true
+				msgChanged = true
+			}
+			if watch.URL != in.URL || (!in.HasPR && watch.Result != "") {
+				continue
+			}
+			if terminal && watch.Result != in.Result {
+				watch.Result = in.Result
+				th.Unread = true
+				changed = true
+				msgChanged = true
 			}
 		}
 		if msgChanged {

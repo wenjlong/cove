@@ -3937,16 +3937,24 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 
 func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, decision agent.ApprovalDecision) {
 	outcome := "denied"
-	ap.State = ApprovalDenied
+	targetState := ApprovalDenied
 	if decision != agent.ApprovalDeny {
 		outcome = "approved"
-		ap.State = ApprovalApproved
+		targetState = ApprovalApproved
 	}
+	if t != nil && m != nil && m.ID != "" {
+		history := savedApprovalsFromCards(m.Approvals, ap, outcome)
+		if !a.setMessageApprovalsCanonical(t, m, history) {
+			return
+		}
+	}
+	ap.State = targetState
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
-	a.persistEngineMessageSidecars(t, m)
 	t.refreshRequestStatus()
+	a.markChat()
+	a.markSidebar()
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {

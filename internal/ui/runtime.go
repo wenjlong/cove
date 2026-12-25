@@ -1291,9 +1291,13 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" {
 				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
 					// A reply can create several PRs. Keep its most recent creation.
-					msg.CreatedPR = pr
-					if a.canSyncSignals() {
-						bumpSig(th.sessionRev)
+					if a.setMessageCreatedPRCanonical(th, msg, pr) {
+						if cur := threadMessageByID(th, msg.ID); cur != nil {
+							msg = cur
+						}
+						if a.canSyncSignals() {
+							bumpSig(th.sessionRev)
+						}
 					}
 					a.watchCI(th, msg, pr, "", "")
 				} else if r := a.repoByID(th.RepoID); r != nil {
@@ -1820,7 +1824,9 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 
 		a.runOnUI(func() {
 			if statusErr == nil {
-				th.Files = files
+				if a.setThreadDiffsCanonical(th, files) {
+					th.Files = files
+				}
 			}
 			if a.ActiveThreadID != th.ID || reqSeq != a.previewRequestSeq {
 				a.markDiff()
@@ -1917,12 +1923,19 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 		files := buildDiffFiles(changes)
 		snapshot := snapshotChanges(turnChanges, files)
 		a.postOnUI(func() {
-			th.Files = files
+			if a.setThreadDiffsCanonical(th, files) {
+				th.Files = files
+			}
 			a.overlaps.nextIdle = time.Time{}
 			if snapshot != nil && attachToMsg.InlineDiff == nil {
-				attachToMsg.InlineDiff = snapshot
-				a.persistEngineMessageSidecars(th, attachToMsg)
-				a.savePreferences()
+				changedFiles := coreDiffFilesFromInlineBlock(snapshot)
+				if a.setMessageChangedFilesCanonical(th, attachToMsg, changedFiles) {
+					attachToMsg.InlineDiff = snapshot
+					if cur := threadMessageByID(a.threadByID(th.ID), attachToMsg.ID); cur != nil && cur != attachToMsg {
+						cur.InlineDiff = snapshot
+					}
+					a.savePreferences()
+				}
 			}
 			if a.canSyncSignals() {
 				bumpSig(th.filesRev)

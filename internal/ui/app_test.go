@@ -200,12 +200,19 @@ func TestSwitchToLongChat(t *testing.T) {
 	app.syncThreadView(longTab.ThreadID, false)
 	thread := app.threadByID(longTab.ThreadID)
 	thread.Messages = nil
+	records := make([]core.Message, 0, 60)
 	for i := range 60 {
-		thread.Messages = append(thread.Messages, &Message{
+		msg := &Message{
 			ID:   app.nextID("msg"),
 			Text: fmt.Sprintf("Message %d\n\n", i) + strings.Repeat("- Synthetic **result** with `code`\n", 8+i%5),
-		})
+		}
+		thread.Messages = append(thread.Messages, msg)
+		records = append(records, core.Message{ID: msg.ID, Role: "assistant", Text: msg.Text})
 	}
+	if err := app.workspaceMutator().ReplaceThreadTranscript(longTab.ThreadID, records); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	app.markThreadViewSynced(longTab.ThreadID)
 	approval := &ApprovalCard{ID: "synthetic-approval", Headline: "Confirm synthetic action", State: ApprovalPending}
 	thread.Messages[0].Approvals = []*ApprovalCard{approval}
 	tester := ui.NewTester(app.View, 1320, 840)
@@ -3706,9 +3713,12 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if th == nil {
 		t.Fatal("expected active thread")
 	}
-	th.Messages = nil
-	msg := &Message{ID: "msg-rich-1", ThinkingLive: true}
-	th.Messages = append(th.Messages, msg)
+	if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, []core.Message{{ID: "msg-rich-1", Role: "assistant"}}); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	app.renderThreadFromEngine(th.ID)
+	msg := th.Messages[0]
+	msg.ThinkingLive = true
 
 	app.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventPlan,

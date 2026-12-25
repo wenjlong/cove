@@ -46,12 +46,12 @@ func (o *workspaceContractObserver) set(fn func(core.Event)) {
 
 type workspaceContractFixture struct {
 	ws          workspaceContract
+	prefsPath   string
 	setObserver func(fn func(core.Event)) bool
 }
 
-func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) *core.Engine {
+func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(core.Event)) *core.Engine {
 	t.Helper()
-	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	eng, err := core.NewEngine(core.Options{
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
@@ -63,6 +63,11 @@ func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) *core.E
 		t.Fatalf("NewEngine: %v", err)
 	}
 	return eng
+}
+
+func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) *core.Engine {
+	t.Helper()
+	return newWorkspaceContractEngineAt(t, filepath.Join(t.TempDir(), "preferences.json"), observer)
 }
 
 func workspaceContractCases() []struct {
@@ -77,10 +82,12 @@ func workspaceContractCases() []struct {
 			name: "engine",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng := newWorkspaceContractEngine(t, relay.handle)
+				prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+				eng := newWorkspaceContractEngineAt(t, prefsPath, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				return &workspaceContractFixture{
 					ws:          &engineWorkspaceAdapter{engine: eng},
+					prefsPath:   prefsPath,
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
 				}
 			},
@@ -98,12 +105,14 @@ func workspaceContractCases() []struct {
 			name: "composite",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng := newWorkspaceContractEngine(t, relay.handle)
+				prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+				eng := newWorkspaceContractEngineAt(t, prefsPath, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				composite := newCompositeWorkspace(newDemoWorkspaceAdapter())
 				composite.setEngine(eng)
 				return &workspaceContractFixture{
 					ws:          composite,
+					prefsPath:   prefsPath,
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
 				}
 			},

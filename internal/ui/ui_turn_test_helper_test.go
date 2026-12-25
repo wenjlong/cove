@@ -90,6 +90,17 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	}
 	th.cancelLocalTurnForTest()
 	th.cancelPendingTUISync()
+	if len(th.Messages) > 0 {
+		// Keep synthetic legacy-path transcripts seeded through the workspace
+		// seam so diff/CI metadata mutations address canonical message IDs.
+		if th.IsDemo {
+			if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, engineMessagesFromView(th)); err == nil {
+				a.markThreadViewSynced(th.ID)
+			}
+		} else {
+			_ = a.persistEngineThreadTranscript(th)
+		}
+	}
 	terminalDone := th.closeAgentTUI()
 	// A preview or failed launch can also hold a now-stale resume command.
 	th.AgentTermCmd = ""
@@ -264,6 +275,9 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
 					a.applyBackgroundClientEvent(th, targetMsg, ev, baseline)
+					if ev.Kind == agent.EventDone && !th.IsDemo {
+						a.persistBackgroundThreadState(th)
+					}
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)

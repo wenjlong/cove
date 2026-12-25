@@ -26,6 +26,16 @@ func (a *App) muteEngineEcho(fn func()) {
 	fn()
 }
 
+// withEngineThreadEchoMuted runs a semantic thread mutation while the caller
+// applies its returned canonical values locally, avoiding a duplicate
+// invalidation render.
+func (a *App) withEngineThreadEchoMuted(fn func() (core.Thread, error)) (core.Thread, error) {
+	var value core.Thread
+	var err error
+	a.muteEngineEcho(func() { value, err = fn() })
+	return value, err
+}
+
 func engineRepoRecord(r Repo) core.Repo {
 	return core.Repo{
 		ID:             r.ID,
@@ -327,7 +337,7 @@ func (a *App) adoptDesktopThreadsIntoEngine(eng *core.Engine) {
 	}
 	a.seedEngineHostSettings(eng)
 	ws := a.workspaceAdapter()
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th == nil || th.IsDemo {
 			continue
 		}

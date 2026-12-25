@@ -630,7 +630,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 			tab.syncSignals()
 		}
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		setIfDiff(th.statusSig, th.Status)
 		if syncAllMessages {
 			for _, msg := range th.Messages {

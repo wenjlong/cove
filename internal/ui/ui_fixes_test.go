@@ -251,7 +251,7 @@ func TestSavePreferencesPersistsAllMessageFieldsThroughEngine(t *testing.T) {
 			},
 		}},
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.savePreferences()
 
 	loaded, err := config.Load(prefsPath)

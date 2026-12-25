@@ -37,7 +37,7 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 				SessionID: "mock-session", Workspace: WorkspaceQuick, Mode: agent.ModePlan,
 				Status: StatusReady, Messages: []*Message{msg},
 			}
-			app.Threads = []*Thread{th}
+			setTestThreads(app, th)
 			app.ActiveThreadID = th.ID
 			app.resetChatPanes()
 			tester := ui.NewTester(app.View, 880, 580)
@@ -141,7 +141,7 @@ func TestOhMyPiSteerAcceptedAsTurnEnds(t *testing.T) {
 		ID: "mock-thread", Provider: ProviderOhMyPi, Status: StatusRunning,
 		Messages: []*Message{reply}, runningMessage: reply,
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(_ string, _ []string) bool {
 		th.RunHandle, th.runningMessage, th.Status = nil, nil, StatusReady
 		return true

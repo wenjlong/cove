@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"slices"
+	"strings"
 
 	"cove/internal/core"
 )
@@ -16,7 +17,7 @@ func (a *App) workspaceAdapter() *compositeWorkspace {
 	}
 	a.wsMu.Lock()
 	if a.ws == nil {
-		a.ws = newCompositeWorkspace(demoWorkspaceFromViews(nil, a.Threads))
+		a.ws = newCompositeWorkspace(demoWorkspaceFromViews(nil, nil))
 	}
 	ws := a.ws
 	a.wsMu.Unlock()
@@ -34,12 +35,29 @@ func (a *App) workspaceReader() workspaceReader {
 	return a.workspaceAdapter()
 }
 
+func (a *App) nav() *navigationSidecar {
+	if a == nil {
+		return newNavigationSidecar()
+	}
+	store := a.sidecarStore()
+	if a.navigationSidecar == nil {
+		a.navigationSidecar = store.nav()
+	}
+	if store.navigation != a.navigationSidecar {
+		store.navigation = a.navigationSidecar
+	}
+	return a.navigationSidecar
+}
+
 func (a *App) sidecarStore() *sidecarStore {
 	if a == nil {
 		return newSidecarStore()
 	}
 	if a.sidecars == nil {
 		a.sidecars = newSidecarStore()
+	}
+	if a.navigationSidecar == nil {
+		a.navigationSidecar = a.sidecars.nav()
 	}
 	return a.sidecars
 }
@@ -83,9 +101,11 @@ func demoWorkspaceFromViews(repos []Repo, threads []*Thread) *demoWorkspaceAdapt
 	return demo
 }
 
-// reconcileWorkspaceInvalidation prunes Sidecars and rendered views whenever
-// the canonical workspace index materially changes. It runs on the UI thread
-// and is index-driven rather than event-kind-specific.
+// reconcileWorkspaceInvalidation prunes Sidecars and rendered thread navigation
+// whenever the canonical workspace index materially changes. It runs on the UI
+// thread and is index-driven rather than event-kind-specific. Thread views
+// themselves are composed lazily from per-ID workspace reads plus Thread
+// Sidecars, so vanished IDs simply stop resolving.
 func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	if a == nil {
 		return sidecarPruneResult{}
@@ -95,6 +115,15 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	if !force && rev == a.reconciledIndexRevision {
 		return sidecarPruneResult{}
 	}
+	if a.reconcilingWorkspace {
+		return sidecarPruneResult{}
+	}
+	a.reconcilingWorkspace = true
+	defer func() { a.reconcilingWorkspace = false }()
+	// Mark reconciled before any tab closes call Sync so nested reconciliation
+	// does not repeat the same index transition.
+	a.reconciledIndexRevision = rev
+
 	reader := a.workspaceReader()
 	aliveRepos := make(map[string]bool)
 	for _, repo := range reader.Repos() {
@@ -102,6 +131,14 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 			aliveRepos[repo.ID] = true
 		}
 	}
+	aliveThreadIDs := reader.ThreadIDs()
+	aliveThreads := make(map[string]bool, len(aliveThreadIDs))
+	for _, id := range aliveThreadIDs {
+		if id != "" {
+			aliveThreads[id] = true
+		}
+	}
+
 	var vanishedRepos []string
 	for id := range a.knownRepoIDs {
 		if !aliveRepos[id] {
@@ -109,17 +146,36 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 		}
 	}
 	a.knownRepoIDs = aliveRepos
-	for _, th := range a.Threads {
-		if th == nil || th.ID == "" {
-			continue
-		}
-		if _, err := reader.ThreadByID(th.ID); err == nil {
-			a.sidecarStore().thread(th.ID)
+	var vanishedThreads []string
+	for id := range a.knownThreadIDs {
+		if !aliveThreads[id] {
+			vanishedThreads = append(vanishedThreads, id)
 		}
 	}
-	result := a.sidecarStore().reconcile(reader)
-	removedThreads := make(map[string]bool, len(result.Threads))
+	a.knownThreadIDs = aliveThreads
+
+	// Clean up runtime/terminal state on thread views before Sidecar pruning
+	// drops their views.
+	store := a.sidecarStore()
+	for id, sc := range store.threads {
+		if sc == nil || sc.view == nil || aliveThreads[id] {
+			continue
+		}
+		th := sc.view
+		if th.Term != nil {
+			th.Term.Close()
+			th.Term = nil
+		}
+		th.closeAgentTUI()
+		a.cleanupThreadState(th.ID, th.WorktreePath)
+	}
+
+	result := store.reconcile(reader)
+	removedThreads := make(map[string]bool, len(result.Threads)+len(vanishedThreads))
 	for _, id := range result.Threads {
+		removedThreads[id] = true
+	}
+	for _, id := range vanishedThreads {
 		removedThreads[id] = true
 	}
 	removedRepos := make(map[string]bool, len(vanishedRepos)+len(result.Repos))
@@ -129,21 +185,8 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	for _, id := range result.Repos {
 		removedRepos[id] = true
 	}
-	// A repository disappearing from the workspace index also removes its
-	// sessions from desktop views, tabs, and selection.
+
 	if len(removedRepos) > 0 {
-		for _, th := range a.Threads {
-			if th != nil && removedRepos[th.RepoID] {
-				removedThreads[th.ID] = true
-				if th.Term != nil {
-					th.Term.Close()
-					th.Term = nil
-				}
-				th.closeAgentTUI()
-				a.cleanupThreadState(th.ID, th.WorktreePath)
-				a.removeThreadFromTabs(th.ID)
-			}
-		}
 		for id := range removedRepos {
 			a.cleanupRepoState(id)
 			if a.repoMenu.id == id {
@@ -167,29 +210,16 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 		}
 	}
 	if len(removedThreads) > 0 {
-		for _, th := range a.Threads {
-			if th == nil || !removedThreads[th.ID] {
-				continue
-			}
-			if th.Term != nil {
-				th.Term.Close()
-				th.Term = nil
-			}
-			th.closeAgentTUI()
-			a.cleanupThreadState(th.ID, th.WorktreePath)
-			a.removeThreadFromTabs(th.ID)
+		for id := range removedThreads {
+			a.removeThreadFromTabs(id)
 		}
-		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool {
-			return th != nil && removedThreads[th.ID]
-		})
-		alive := make([]string, 0, len(a.Threads))
-		for _, th := range a.Threads {
-			if th != nil {
-				alive = append(alive, th.ID)
-			}
-		}
-		a.ActiveThreadID = fallbackSelection(a.ActiveThreadID, alive)
+		// Fall back active thread selection using canonical index order.
+		a.ActiveThreadID = fallbackSelection(a.ActiveThreadID, aliveThreadIDs)
 		a.ActiveFileIdx = 0
+		a.pruneNavHistory(aliveThreads)
+		if a.ActiveThreadID == "" {
+			a.syncActiveThreadFromFocus()
+		}
 	}
 	// Fall back repository selection in every open blank tab when its selected
 	// ID vanished or the canonical order changed.
@@ -210,6 +240,36 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 			a.setActiveRepoSelection("")
 		}
 	}
-	a.reconciledIndexRevision = rev
 	return result
+}
+
+// pruneNavHistory removes vanished thread IDs from ephemeral navigation history
+// while preserving page entries and clamping the cursor.
+func (a *App) pruneNavHistory(alive map[string]bool) {
+	if a == nil || a.navigationSidecar == nil || len(a.NavHistory) == 0 {
+		return
+	}
+	oldIdx := a.NavIdx
+	newIdx := 0
+	filtered := a.NavHistory[:0]
+	for i, entry := range a.NavHistory {
+		if strings.HasPrefix(entry, navPagePrefix) || alive[entry] {
+			if i <= oldIdx {
+				newIdx = len(filtered)
+			}
+			filtered = append(filtered, entry)
+		}
+	}
+	a.NavHistory = filtered
+	if len(a.NavHistory) == 0 {
+		a.NavIdx = 0
+		return
+	}
+	if newIdx >= len(a.NavHistory) {
+		newIdx = len(a.NavHistory) - 1
+	}
+	if newIdx < 0 {
+		newIdx = 0
+	}
+	a.NavIdx = newIdx
 }

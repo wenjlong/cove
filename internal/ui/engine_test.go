@@ -94,7 +94,7 @@ func TestEngineDesktopHooksUpdateUISidecarsOnly(t *testing.T) {
 		ModelLabel: "Mock Model",
 		Status:     StatusReady,
 	}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	runner := newWBContractRunner()
 	runner.onStart = func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) {

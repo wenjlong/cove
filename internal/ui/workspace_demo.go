@@ -241,6 +241,10 @@ func (w *demoWorkspaceAdapter) hasRepo(repoID string) bool {
 	return false
 }
 
+func (w *demoWorkspaceAdapter) HasThread(threadID string) bool {
+	return w.hasThread(threadID)
+}
+
 func (w *demoWorkspaceAdapter) hasThread(threadID string) bool {
 	if w == nil || threadID == "" {
 		return false

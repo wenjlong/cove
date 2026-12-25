@@ -82,7 +82,7 @@ func TestDetailsBlockPreservesOriginatingRenderContext(t *testing.T) {
 			app, tester := newHeadlessApp(dark, "en")
 			defer app.Close()
 			app.ShowDiff = false
-			first, second := app.Threads[0], app.Threads[1]
+			first, second := app.threads()[0], app.threads()[1]
 			first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
 			if err := os.WriteFile(filepath.Join(first.WorktreePath, "report.txt"), []byte("first pane report\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -419,7 +419,7 @@ func TestBotAttachmentLightboxAndSplitGalleryIsolation(t *testing.T) {
 		defer app.Close()
 		app.ShowDiff = false
 
-		first, second := app.Threads[0], app.Threads[1]
+		first, second := app.threads()[0], app.threads()[1]
 		first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
 		pngData := writeSyntheticPNGBytes(t, 16, 16)
 

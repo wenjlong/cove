@@ -478,7 +478,7 @@ func TestRemoteLocalUnread(t *testing.T) {
 func TestRemoteLocalNotification(t *testing.T) {
 	a, tester := newHeadlessApp(true, "en")
 	defer a.Close()
-	previous, target := a.activeThread(), a.Threads[len(a.Threads)-1]
+	previous, target := a.activeThread(), a.threads()[len(a.threads())-1]
 	host := remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"}
 	a.switchHost(host)
 	r := a.remoteWorkspace()

@@ -87,7 +87,7 @@ func (a *App) setProjectTreeCollapsed(collapsed bool) {
 		affected[repo.ID] = true
 		a.setRepoCollapsed(repo.ID, collapsed)
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th != nil && affected[th.RepoID] {
 			a.setWorktreeCollapsed(worktreeGroupKey(th), collapsed)
 		}
@@ -97,7 +97,7 @@ func (a *App) setProjectTreeCollapsed(collapsed bool) {
 
 func (a *App) setRepoSessionsCollapsed(repoID string, collapsed bool) {
 	a.setRepoCollapsed(repoID, false)
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th != nil && th.RepoID == repoID {
 			a.setWorktreeCollapsed(worktreeGroupKey(th), collapsed)
 		}
@@ -326,6 +326,7 @@ func (a *App) togglePinRepo(id string) {
 
 func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSnapshot) {
 	a.sig.sidebarRev.Get()
+	a.syncThreadViewRevisions()
 	q := strings.ToLower(strings.TrimSpace(a.sig.searchQuery.Get()))
 	statusFilter := a.sig.statusFilter.Get()
 	locale := a.currentLocaleTag()
@@ -351,7 +352,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			unpinnedRepos = append(unpinnedRepos, repo)
 		}
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th == nil {
 			continue
 		}

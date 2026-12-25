@@ -50,7 +50,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			a, tester, dir := setupSharedPR(t)
 			a.LocaleOverride, a.ThemeMode = tc.locale, tc.theme
-			creator, pusher := a.Threads[0], a.Threads[1]
+			creator, pusher := a.threads()[0], a.threads()[1]
 			head := runSyntheticGit(t, dir, "rev-parse", "HEAD")
 			pr := mockPullRequest()
 			pr.CI, pr.HeadRefOID = git.CheckPending, head
@@ -126,7 +126,7 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 	pr.CI, pr.HeadRefOID = git.CheckPending, head
 	a.prs.read = func(context.Context, string) (git.PullRequest, error) { return pr, nil }
 	a.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
-	th := a.Threads[1]
+	th := a.threads()[1]
 	emitPRTool(a, th, th.Messages[0], "new", "git push -u origin HEAD", " * [new branch] HEAD -> fix/widgets", false)
 	frameUntil(t, tester, "new PR resolved", func() bool { return len(th.Messages[0].CI) == 1 && th.Messages[0].CI[0].URL == mockPRURL })
 	saved := savedMessagesForTest(t, a, th)
@@ -139,7 +139,7 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 	pr.CI = git.CheckPassed
 	app.recordCI(mockPRURL, pr)
 	app.recordCI(mockPRURL, pr)
-	got := app.Threads[0].Messages[0].CI
+	got := app.threads()[0].Messages[0].CI
 	if len(got) != 1 || got[0].Result != "passed" || saved[0].CI[0].Result != "" {
 		t.Fatalf("restored watch or snapshot isolation: %+v", got)
 	}
@@ -147,7 +147,7 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 
 func TestPreviousCommitCIFinishesAfterSwitch(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
-	th := a.Threads[0]
+	th := a.threads()[0]
 	msg := th.Messages[0]
 	old := strings.Repeat("a", 40)
 	newHead := strings.Repeat("b", 40)
@@ -179,7 +179,7 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 	origin := t.TempDir()
 	runSyntheticGit(t, origin, "init", "--bare")
 	runSyntheticGit(t, dir, "remote", "add", "origin", origin)
-	th := a.Threads[0]
+	th := a.threads()[0]
 	th.IsDemo = false
 	defer func() { th.IsDemo = true }()
 	msg := th.Messages[0]
@@ -197,7 +197,7 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 
 func TestOldCIResultOpensSpecificCommit(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
-	th := a.Threads[0]
+	th := a.threads()[0]
 	check := config.SavedCI{Head: strings.Repeat("d", 40), URL: mockPRURL, Result: "passed"}
 	th.Messages[0].CI = []config.SavedCI{check}
 	a.prs.entries = map[string]*prEntry{mockPRURL: {pr: mockPullRequest()}}

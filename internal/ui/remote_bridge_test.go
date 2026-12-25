@@ -129,7 +129,7 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 	restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
 		ID: th.ID, Workspace: "quick", Provider: "codex", Messages: savedMessagesForTest(t, a, th),
 	}}})
-	assertTimeline(restored, restored.Threads[0])
+	assertTimeline(restored, restored.threads()[0])
 }
 
 func (syntheticRemoteRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
@@ -148,7 +148,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.Runner = syntheticRemoteRunner{}
 	setTestRepos(t, app, Repo{ID: "r1", Name: "demo", Path: tmp, BaseBranch: "main"})
-	app.Threads = []*Thread{{
+	setTestThreads(app, &Thread{
 		ID:           "th-live-1",
 		RepoID:       "r1",
 		Title:        "Live sync test",
@@ -160,7 +160,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 		ModelLabel:   "Claude Code",
 		Status:       StatusReady,
 		IsDemo:       false,
-	}}
+	})
 	app.ActiveThreadID = "th-live-1"
 	defer app.Close()
 
@@ -201,7 +201,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	}()
 
 	// 2. Desktop sends a message -> mobile MUST receive real-time SSE events immediately.
-	app.dispatchPromptToThread(nil, app.Threads[0], "hello from desktop", nil, nil)
+	app.dispatchPromptToThread(nil, app.threads()[0], "hello from desktop", nil, nil)
 
 	seen := map[string]bool{}
 	deadline := time.After(2 * time.Second)
@@ -228,7 +228,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 		t.Fatalf("unexpected remote thread messages: %+v", remoteTh.Messages)
 	}
 
-	// 3. Mobile sends a message -> desktop app.Threads MUST update immediately.
+	// 3. Mobile sends a message -> desktop app.threads() MUST update immediately.
 	postReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/threads/th-live-1/messages",
 		strings.NewReader(`{"text":"hello from phone","permission_mode":"ask"}`))
 	postReq.Header.Set("Authorization", "Bearer "+token)
@@ -243,10 +243,10 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	waitDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(waitDeadline) {
 		app.testMu.Lock()
-		n := len(app.Threads[0].Messages)
+		n := len(app.threads()[0].Messages)
 		lastText := ""
 		if n > 0 {
-			lastText = app.Threads[0].Messages[n-1].Text
+			lastText = app.threads()[0].Messages[n-1].Text
 		}
 		app.testMu.Unlock()
 		if n >= 4 && strings.Contains(lastText, "hello from phone") {
@@ -256,7 +256,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	}
 
 	app.testMu.Lock()
-	msgs := app.Threads[0].Messages
+	msgs := app.threads()[0].Messages
 	app.testMu.Unlock()
 	if len(msgs) < 4 || msgs[2].Text != "hello from phone" || !strings.Contains(msgs[3].Text, "hello from phone") {
 		t.Fatalf("expected mobile prompt and reply synced into desktop App, got len=%d", len(msgs))
@@ -307,7 +307,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	stateDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(stateDeadline) {
 		app.testMu.Lock()
-		for _, m := range app.Threads[0].Messages {
+		for _, m := range app.threads()[0].Messages {
 			if m == nil {
 				continue
 			}
@@ -340,7 +340,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	patchResp.Body.Close()
 
 	app.testMu.Lock()
-	gotModelID, gotModelLabel, gotEffort := app.Threads[0].ModelID, app.Threads[0].ModelLabel, app.Threads[0].Effort
+	gotModelID, gotModelLabel, gotEffort := app.threads()[0].ModelID, app.threads()[0].ModelLabel, app.threads()[0].Effort
 	app.testMu.Unlock()
 	if gotModelID != "claude-opus-4-6" || gotModelLabel != "Claude Opus 4.6" || gotEffort != "high" {
 		t.Fatalf("expected model updated on desktop, got id=%q label=%q effort=%q", gotModelID, gotModelLabel, gotEffort)
@@ -356,7 +356,7 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	delResp.Body.Close()
 
 	app.testMu.Lock()
-	remaining := len(app.Threads)
+	remaining := len(app.threads())
 	app.testMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected thread deleted from desktop App, still have %d", remaining)
@@ -375,7 +375,7 @@ func TestDesktopEngineSSEDeliversCoalescedEventsOnce(t *testing.T) {
 		Provider:  ProviderClaude,
 		Status:    StatusReady,
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
 	eng := app.ensureEngine()
 	app.seedEngineForTest(eng)
@@ -752,13 +752,14 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 	app.DisableLiveTerminal()
 	defer app.Close()
 	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning}
-	app.Threads = []*Thread{thread}
+	setTestThreads(app, thread)
 	msg := &Message{ID: "mock-message", ThinkingLive: true}
 	thread.Messages = []*Message{msg}
 	reply := &captureQuestionReply{pending: true}
 	app.applyDesktopEventForTest(thread, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 		{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
 	}}, nil, false)
+	app.seedEngineForTest(app.ensureEngine())
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -811,7 +812,7 @@ func TestDesktopPhoneAttachmentMessage(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.attachmentDir = t.TempDir()
 	app.Runner = newWBContractRunner()
-	app.Threads = []*Thread{{ID: "synthetic-thread", Provider: ProviderCodex, Status: StatusReady}}
+	setTestThreads(app, &Thread{ID: "synthetic-thread", Provider: ProviderCodex, Status: StatusReady})
 	defer app.Close()
 
 	eng := app.ensureEngine()
@@ -822,7 +823,7 @@ func TestDesktopPhoneAttachmentMessage(t *testing.T) {
 	if err != nil || msg.AttachedSummary != "mock.log" {
 		t.Fatalf("unexpected user message: %+v, %v", msg, err)
 	}
-	attachment := app.Threads[0].Messages[0].Attachments[0]
+	attachment := app.threads()[0].Messages[0].Attachments[0]
 	if data, err := os.ReadFile(attachment.Path); err != nil || string(data) != "synthetic" {
 		t.Fatalf("desktop attachment contents: %q, %v", data, err)
 	}
@@ -857,7 +858,7 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	first := waitTurn()
 	uiThread := app.threadByID(created.ID)
 	if uiThread == nil {
-		t.Fatalf("desktop did not project Engine-created thread: %+v", app.Threads)
+		t.Fatalf("desktop did not project Engine-created thread: %+v", app.threads())
 	}
 	waitUntil(t, "active Engine turn projected", func() bool {
 		return uiThread.Status == StatusRunning && len(uiThread.Messages) >= 2 && uiThread.Messages[len(uiThread.Messages)-1].ThinkingLive
@@ -979,7 +980,7 @@ func TestRemoteQueueActions(t *testing.T) {
 		ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active},
 		Queue: []QueuedMessage{{ID: "mock-first", Text: "First"}, {ID: "mock-second", Text: "Second"}, {ID: "mock-third", Text: "Third"}},
 	}
-	app.Threads = []*Thread{thread}
+	setTestThreads(app, thread)
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -1071,7 +1072,7 @@ func TestDesktopThreadUnreadSync(t *testing.T) {
 	dir := t.TempDir()
 	app.PrefsPath = filepath.Join(dir, "preferences.json")
 	thread := &Thread{ID: "synthetic-thread", ModelID: "synthetic-model", Workspace: WorkspaceQuick}
-	app.Threads = []*Thread{thread}
+	setTestThreads(app, thread)
 	auth, err := remote.NewAuthStore(filepath.Join(dir, "devices.json"))
 	if err != nil {
 		t.Fatal(err)

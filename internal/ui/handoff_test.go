@@ -469,7 +469,7 @@ func fetch(send func() int) int {
 			shot("preview")
 			tester.Key(0, ui.KeyEscape)
 			tester.Advance(300 * time.Millisecond)
-			if a.activeThread() != th || len(a.Threads) != 3 {
+			if a.activeThread() != th || len(a.threads()) != 3 {
 				t.Fatal("cancel created a chat")
 			}
 			a.ShowDiff = true
@@ -491,7 +491,7 @@ func fetch(send func() int) int {
 			}
 			shot("verify")
 			click(a.t("handoff.submitVerify"))
-			if a.activeThread() == th || a.activeThread().HandoffSource != th.ID || a.activeThread().Provider != ProviderKimi || len(a.Threads) != 4 {
+			if a.activeThread() == th || a.activeThread().HandoffSource != th.ID || a.activeThread().Provider != ProviderKimi || len(a.threads()) != 4 {
 				t.Fatal("verify should run once in new tab")
 			}
 			shot("result")

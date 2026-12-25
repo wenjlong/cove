@@ -42,7 +42,7 @@ func (a *App) stopOverlapPolling() {
 func (a *App) overlapTargets(includeIdle bool) map[string][]string {
 	dirs := make(map[string][]string)
 	active := make(map[string]bool)
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if !th.hasWorkspaceDir() || th.WorktreeCreating || th.IsDemo || a.isRemovingWorktree(th) {
 			continue
 		}
@@ -132,7 +132,7 @@ func (a *App) pollOverlaps() {
 // identifies the edits without guessing which conversation made them.
 func (a *App) overlapTask(repoID, dir string) string {
 	var first *Thread
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.RepoID != repoID || !th.hasWorkspaceDir() || th.WorktreeCreating || th.IsDemo || a.isRemovingWorktree(th) || filepath.Clean(expandHome(th.WorktreePath)) != dir {
 			continue
 		}

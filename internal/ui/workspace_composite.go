@@ -142,6 +142,13 @@ func (w *compositeWorkspace) ThreadIDs() []string {
 	return out
 }
 
+func (w *compositeWorkspace) HasThread(threadID string) bool {
+	if w == nil {
+		return false
+	}
+	return w.engineOwnsThread(threadID) || (w.demo != nil && w.demo.hasThread(threadID))
+}
+
 func (w *compositeWorkspace) ThreadByID(threadID string) (core.Thread, error) {
 	if w.ownsDemoThread(threadID) {
 		return w.demo.ThreadByID(threadID)

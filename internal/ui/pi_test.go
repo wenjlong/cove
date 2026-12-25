@@ -182,8 +182,8 @@ func TestPiRecoveredActivitySamePosition(t *testing.T) {
 			Messages: savedMessagesForTest(t, app, th),
 		}},
 	})
-	if len(restored.Threads) != 1 || len(restored.Threads[0].Messages) != 1 {
+	if len(restored.threads()) != 1 || len(restored.threads()[0].Messages) != 1 {
 		t.Fatal("expected one restored Pi message")
 	}
-	assertOrder(restored.Threads[0].Messages[0])
+	assertOrder(restored.threads()[0].Messages[0])
 }

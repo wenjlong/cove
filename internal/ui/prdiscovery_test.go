@@ -14,7 +14,7 @@ func setupSharedPR(t *testing.T) (*App, *ui.Tester, string) {
 	a, tester := setupPRApp(t, "en", 1)
 	dir := t.TempDir()
 	initSynthGitRepo(t, dir, "fix/widgets")
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		th.WorktreePath, th.Branch = dir, "fix/widgets"
 		th.Messages = []*Message{{ID: "reply-" + th.ID, Text: "Widget update"}}
 	}
@@ -39,7 +39,7 @@ func TestPRDiscoverySharedCheckout(t *testing.T) {
 	a.pollPRs()
 	a.pollPRs()
 	frameUntil(t, tester, "discovered open PR", func() bool { return tester.HasText(a.t("pr.failed")) })
-	first, second := a.Threads[0], a.Threads[1]
+	first, second := a.threads()[0], a.threads()[1]
 	if calls.Load() != 1 || a.currentPR(second) == nil || a.currentPR(second).URL != mockPRURL || latestSessionPR(first) != nil {
 		t.Fatal("expected a single shared lookup without creating chat history")
 	}
@@ -68,7 +68,7 @@ func TestPRDiscoveryDetachedHead(t *testing.T) {
 	frameUntil(t, tester, "associated PR", func() bool { return tester.HasText(a.t("pr.failed")) })
 	runSyntheticGit(t, dir, "switch", "--detach")
 	a.pollPRs()
-	frameUntil(t, tester, "detached HEAD", func() bool { return a.currentPR(a.Threads[0]) == nil })
+	frameUntil(t, tester, "detached HEAD", func() bool { return a.currentPR(a.threads()[0]) == nil })
 }
 
 func TestPRDiscoveryRejectsStaleDetails(t *testing.T) {
@@ -81,11 +81,11 @@ func TestPRDiscoveryRejectsStaleDetails(t *testing.T) {
 	}
 	a.pollPRs()
 	frameUntil(t, tester, "fork details", func() bool { return a.prs.entries[mockPRURL] != nil && a.prs.entries[mockPRURL].pr.HeadRepo != "" })
-	if a.currentPR(a.Threads[0]) != nil {
+	if a.currentPR(a.threads()[0]) != nil {
 		t.Fatal("wrong fork shown on shared checkout")
 	}
 	a.pollPRs()
-	if a.currentPR(a.Threads[0]) != nil {
+	if a.currentPR(a.threads()[0]) != nil {
 		t.Fatal("wrong fork appeared after cache eviction")
 	}
 }
@@ -95,7 +95,7 @@ func TestSharedPRVisibleOnceWhenCollapsed(t *testing.T) {
 	a.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
 	a.pollPRs()
 	frameUntil(t, tester, "shared status", func() bool { return tester.HasText(a.t("pr.failed")) })
-	second := a.Threads[1]
+	second := a.threads()[1]
 	a.selectThread(second.ID)
 	tester.Frame()
 	count := 0
@@ -127,7 +127,7 @@ func TestRepoRefreshFindsExternallyCreatedPR(t *testing.T) {
 		return mockPRURL, nil
 	}
 	a.pollPRs()
-	key := threadWorktreeKey(a.Threads[0])
+	key := threadWorktreeKey(a.threads()[0])
 	frameUntil(t, tester, "initial negative lookup", func() bool { return lookups.Load() == 1 && a.prs.worktrees[key].cancel == nil })
 	a.refreshRepoWorktrees(a.repos()[0])
 	frameUntil(t, tester, "new PR after repository refresh", func() bool { return tester.HasText(a.t("pr.failed")) })

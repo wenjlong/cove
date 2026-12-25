@@ -49,7 +49,7 @@ func TestDesktopAppSavePresentationThroughEngine(t *testing.T) {
 		Provider:     ProviderClaude,
 		Status:       StatusReady,
 	}
-	app.Threads = append(app.Threads, realThread)
+	appendTestThreads(app, realThread)
 	worktreeKey := worktreeGroupKey(realThread)
 	app.setRepoCollapsed("repo-real", true)
 	app.setWorktreeName(worktreeKey, "Shared Label")
@@ -328,7 +328,7 @@ func TestDesktopAppFailureNotificationThroughEngine(t *testing.T) {
 
 func TestDesktopNotifierRendersCompletedFailedAndQuestionAndNavigates(t *testing.T) {
 	app, got := newNotificationTestApp("en")
-	target := app.Threads[0]
+	target := app.threads()[0]
 	notifier := desktopNotifier{app: app}
 
 	notifier.OnThreadNotification(core.ThreadNotification{

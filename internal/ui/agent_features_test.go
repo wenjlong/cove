@@ -179,7 +179,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 		Status:     StatusReady,
 		IsDemo:     false,
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
 	app.resetChatPanes()
 	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
@@ -347,7 +347,7 @@ func TestSlashReviewDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			th := &Thread{ID: tc.name, Provider: tc.provider, Workspace: WorkspaceQuick, AvailableCommands: tc.commands}
-			app.Threads = []*Thread{th}
+			setTestThreads(app, th)
 			before := len(runner.reqs)
 			app.dispatchPromptToThread(nil, th, "/review example", nil, nil)
 			waitUntil(t, "Engine slash review turn", func() bool {
@@ -383,7 +383,7 @@ func TestACPCLIPermissionPicker(t *testing.T) {
 				ID: "mock-thread", Title: "Mock session", Workspace: WorkspaceQuick,
 				Provider: tc.provider, Mode: agent.ModeAsk, Status: StatusReady,
 			}
-			app.Threads = []*Thread{thread}
+			setTestThreads(app, thread)
 			app.ActiveThreadID = thread.ID
 			app.resetChatPanes()
 			tester := ui.NewTester(app.View, 880, 580)

@@ -188,9 +188,16 @@ func TestSwitchToLongChat(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.ThemeMode = 1
 	pane := app.focusedPane()
-	pane.Tabs[0].CustomTitle = "Short chat"
+	shortID := pane.Tabs[0].ThreadID
+	if _, err := app.workspaceMutator().RenameThread(context.Background(), shortID, "Short chat"); err != nil {
+		t.Fatalf("rename short thread: %v", err)
+	}
+	app.syncThreadView(shortID, false)
 	longTab := pane.Tabs[1]
-	longTab.CustomTitle = "Long chat"
+	if _, err := app.workspaceMutator().RenameThread(context.Background(), longTab.ThreadID, "Long chat"); err != nil {
+		t.Fatalf("rename long thread: %v", err)
+	}
+	app.syncThreadView(longTab.ThreadID, false)
 	thread := app.threadByID(longTab.ThreadID)
 	thread.Messages = nil
 	for i := range 60 {
@@ -332,8 +339,8 @@ func TestNewWorktreeInTabAndSend(t *testing.T) {
 	if app.activeTab().ThreadID == "" {
 		t.Fatalf("expected new thread bound to tab")
 	}
-	if len(app.Threads) != 4 {
-		t.Fatalf("expected 4 threads after creation, got %d", len(app.Threads))
+	if len(app.threads()) != 4 {
+		t.Fatalf("expected 4 threads after creation, got %d", len(app.threads()))
 	}
 }
 
@@ -1261,8 +1268,8 @@ func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	app.EnableLiveRuntime()
 	defer app.Close()
 
-	if len(app.repos()) != 0 || len(app.Threads) != 0 {
-		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.repos()), len(app.Threads))
+	if len(app.repos()) != 0 || len(app.threads()) != 0 {
+		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.repos()), len(app.threads()))
 	}
 
 	tester := ui.NewTester(app.View, 1320, 840)
@@ -1617,7 +1624,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 
 func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
-	beforeThreads := len(app.Threads)
+	beforeThreads := len(app.threads())
 
 	// Clear files on active thread and open the Diff panel to verify Delete Worktree footer stays visible even at 0 files.
 	app.activeThread().Files = nil
@@ -1629,7 +1636,7 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	if err := tester.Click("删除 Worktree"); err != nil {
 		t.Fatalf("click 删除 Worktree with 0 files: %v", err)
 	}
-	if !app.ConfirmDelete.Open || len(app.Threads) != beforeThreads {
+	if !app.ConfirmDelete.Open || len(app.threads()) != beforeThreads {
 		t.Fatalf("expected confirmation modal open before deleting thread")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -1640,8 +1647,8 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	if err := tester.Click("确认删除"); err != nil {
 		t.Fatalf("click 确认删除: %v", err)
 	}
-	if app.ConfirmDelete.Open || len(app.Threads) != beforeThreads-1 {
-		t.Fatalf("expected thread deleted after confirmation, got %d threads", len(app.Threads))
+	if app.ConfirmDelete.Open || len(app.threads()) != beforeThreads-1 {
+		t.Fatalf("expected thread deleted after confirmation, got %d threads", len(app.threads()))
 	}
 
 	// Remove a repository from the sidebar (2-step Confirm morph: 1st click arms, 2nd click removes).
@@ -1859,7 +1866,7 @@ func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 
 	// Add a 2nd session to api-rate-limit, then remove ONLY that single session
 	// without deleting the original sibling session in the same worktree.
-	before := len(app.Threads)
+	before := len(app.threads())
 	if err := tester.Click("在 api-rate-limit 新建会话"); err != nil {
 		t.Fatalf("open sibling session tab: %v", err)
 	}
@@ -1868,21 +1875,21 @@ func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 	if err := tester.Click("在 api-rate-limit 启动"); err != nil {
 		t.Fatalf("start sibling session: %v", err)
 	}
-	if len(app.Threads) != before+1 {
-		t.Fatalf("expected %d threads, got %d", before+1, len(app.Threads))
+	if len(app.threads()) != before+1 {
+		t.Fatalf("expected %d threads, got %d", before+1, len(app.threads()))
 	}
 	// 2-step Confirm morph on removing a single sibling session.
 	if err := tester.Click("移除会话 补充单元测试"); err != nil {
 		t.Fatalf("arm remove single sibling session: %v", err)
 	}
-	if len(app.Threads) != before+1 {
-		t.Fatalf("first click on remove session must only arm confirm morph, got %d", len(app.Threads))
+	if len(app.threads()) != before+1 {
+		t.Fatalf("first click on remove session must only arm confirm morph, got %d", len(app.threads()))
 	}
 	if err := tester.Click("移除会话 补充单元测试"); err != nil {
 		t.Fatalf("confirm remove single sibling session: %v", err)
 	}
-	if len(app.Threads) != before {
-		t.Fatalf("expected only single session removed (%d remaining), got %d", before, len(app.Threads))
+	if len(app.threads()) != before {
+		t.Fatalf("expected only single session removed (%d remaining), got %d", before, len(app.threads()))
 	}
 	if app.threadByID("th-1") == nil {
 		t.Fatalf("expected original worktree session th-1 to remain intact")
@@ -2334,7 +2341,7 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	}
 
 	// Open the Orca-style "+ New Worktree" modal from acme/web-console's "+" button.
-	before := len(app.Threads)
+	before := len(app.threads())
 	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
 		t.Fatalf("click repo + button: %v", err)
 	}
@@ -2385,8 +2392,8 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	if err := tester.Click("以对话方式打开"); err != nil {
 		t.Fatalf("click 以对话方式打开: %v", err)
 	}
-	if app.NewWorktree.Open || len(app.Threads) != before+1 {
-		t.Fatalf("expected 1 new worktree thread created, got %d", len(app.Threads))
+	if app.NewWorktree.Open || len(app.threads()) != before+1 {
+		t.Fatalf("expected 1 new worktree thread created, got %d", len(app.threads()))
 	}
 	created := app.activeThread()
 	if created.RepoID != "repo-2" || created.BaseBranch != "release/v2" || created.Provider != ProviderAntigravity || created.ModelID != "gemini-4-neon-xhigh" || created.Effort != "xhigh" || !strings.HasPrefix(created.Branch, "feat/") {
@@ -2499,7 +2506,7 @@ func TestMainDirectoryTerminalDoesNotBlockUI(t *testing.T) {
 		app.LastProvider = ProviderMiMoCode
 		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main", IsDemo: true}
 		setTestRepos(t, app, repo)
-		app.Threads = nil
+		clearTestThreads(app)
 		app.resetChatPanes()
 
 		unblock := make(chan struct{})
@@ -2657,7 +2664,7 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 	app.ShowOnboarding = false
 	app.WorktreeRoot = wtRoot
 	setTestRepos(t, app, Repo{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}})
-	app.Threads = nil
+	clearTestThreads(app)
 	app.resetChatPanes()
 
 	var (
@@ -2741,11 +2748,11 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 	}
 	app.ApplyPreferences(prefsPath, p)
 
-	if len(app.Threads) != 3 {
-		t.Fatalf("expected 3 restored threads, got %d", len(app.Threads))
+	if len(app.threads()) != 3 {
+		t.Fatalf("expected 3 restored threads, got %d", len(app.threads()))
 	}
 	seen := map[string]bool{}
-	for _, th := range app.Threads {
+	for _, th := range app.threads() {
 		if th.ID == "" {
 			t.Fatalf("expected non-empty thread ID")
 		}
@@ -2765,9 +2772,9 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 	}
 
 	// Selecting the second thread must mark ONLY its own worktree group active.
-	betaID := app.Threads[1].ID
-	groupsA := app.groupThreadsByWorktree(app.repos()[0], []*Thread{app.Threads[0]}, betaID)
-	groupsB := app.groupThreadsByWorktree(app.repos()[1], []*Thread{app.Threads[1]}, betaID)
+	betaID := app.threads()[1].ID
+	groupsA := app.groupThreadsByWorktree(app.repos()[0], []*Thread{app.threads()[0]}, betaID)
+	groupsB := app.groupThreadsByWorktree(app.repos()[1], []*Thread{app.threads()[1]}, betaID)
 	if groupsA[0].containsActive {
 		t.Fatalf("expected repo-a worktree NOT active when repo-b thread %q is selected", betaID)
 	}
@@ -2859,7 +2866,7 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 		Status:       StatusReady,
 		IsDemo:       false,
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
 	app.Panes[0].Tabs[0].ThreadID = th.ID
 
@@ -5704,7 +5711,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 				IsDemo:       true,
 			}
 			th2.Unread = false
-			app.Threads = append(app.Threads, th2Sib)
+			appendTestThreads(app, th2Sib)
 			wtKey := normalizeWorktreeKey(th2.RepoID, th2.WorktreePath, th2.Branch)
 			app.setWorktreeCollapsed(wtKey, true)
 			app.markSidebar()
@@ -5780,8 +5787,8 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		app.LocaleOverride = "en"
 		app.ThemeMode = theme
 		setTestRepos(t, app, Repo{ID: "repo", Path: "/mock/project", Name: "Example"})
-		app.Threads = []*Thread{{ID: "one", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "First", Workspace: WorkspaceWorktree}, {ID: "two", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "Second", Workspace: WorkspaceWorktree}}
-		groups := app.groupThreadsByWorktree(app.repos()[0], app.Threads, "")
+		setTestThreads(app, &Thread{ID: "one", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "First", Workspace: WorkspaceWorktree}, &Thread{ID: "two", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "Second", Workspace: WorkspaceWorktree})
+		groups := app.groupThreadsByWorktree(app.repos()[0], app.threads(), "")
 		if len(groups) != 1 || groups[0].shortBranch != "checkout" {
 			t.Fatalf("unexpected detached groups %+v", groups)
 		}
@@ -5796,8 +5803,8 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 			savePNG(t, filepath.Join(dir, fmt.Sprintf("worktree-%d.png", theme)), tester.Image())
 		}
-		groups = app.groupThreadsByWorktree(app.repos()[0], app.Threads, "")
-		if groups[0].shortBranch != "Shared label" || groups[0].branch != "" || app.Threads[0].Title != "First" {
+		groups = app.groupThreadsByWorktree(app.repos()[0], app.threads(), "")
+		if groups[0].shortBranch != "Shared label" || groups[0].branch != "" || app.threads()[0].Title != "First" {
 			t.Fatalf("renamed group %+v", groups[0])
 		}
 		if got := app.worktreeName(groups[0].key); got != "Shared label" {

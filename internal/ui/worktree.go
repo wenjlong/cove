@@ -25,7 +25,7 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 	}
 	changed := false
 	missing := make(map[string][]*Thread)
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating || a.isRemovingWorktree(th) {
 			continue
 		}
@@ -78,13 +78,10 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 	if len(removed) > 0 {
 		var removedIDs []string
 		for th := range removed {
-			if !th.IsDemo {
-				removedIDs = append(removedIDs, th.ID)
-			}
+			removedIDs = append(removedIDs, th.ID)
 		}
-		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool { return removed[th] })
-		for _, id := range removedIDs {
-			a.deleteEngineThreadRecord(id)
+		if len(removedIDs) > 0 {
+			a.deleteThreadsCanonical(removedIDs...)
 		}
 	}
 	return changed || len(removed) > 0
@@ -177,7 +174,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		done(git.WorktreeRemoval{}, core.ErrWorktreeBusy)
 		return
 	}
-	for _, sibling := range a.Threads {
+	for _, sibling := range a.threads() {
 		if !sibling.isWorktree() || threadWorktreeKey(sibling) != key {
 			continue
 		}
@@ -202,7 +199,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 			delete(a.removingWorktrees, key)
 			// Keep sibling sessions and their history until Git removes the checkout.
 			if err == nil && a.threadByID(id) == nil {
-				for _, sibling := range a.Threads {
+				for _, sibling := range a.threads() {
 					if sibling.isWorktree() && threadWorktreeKey(sibling) == key {
 						id = sibling.ID
 						break

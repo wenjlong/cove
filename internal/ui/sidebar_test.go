@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,13 +32,7 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 				Repo{ID: "repo-1", Name: "Example Project", Path: "/tmp/example-project"},
 				Repo{ID: "repo-2", Name: "Example Library", Path: "/tmp/example-library"},
 			)
-			app.Threads = []*Thread{
-				{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, IsDemo: true},
-				{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", IsDemo: true},
-				{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", IsDemo: true},
-				{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, IsDemo: true},
-				{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, IsDemo: true},
-			}
+			setTestThreads(app, &Thread{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, IsDemo: true}, &Thread{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", IsDemo: true}, &Thread{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", IsDemo: true}, &Thread{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, IsDemo: true}, &Thread{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, IsDemo: true})
 			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
 			tester := ui.NewTester(app.View, 1200, 840)
 			click := func(label string) {
@@ -178,7 +173,7 @@ func TestSidebarPinProject(t *testing.T) {
 				t.Fatal("pinning a project should expand a collapsed Pinned section")
 			}
 			checkOrder(secPinned, "Pinned quick chat", "Mock C", "Nested session", secProjects, "Mock A", "Unpinned repo session", "Mock B", secChats)
-			if app.Threads[0].Pinned || app.repos()[0].ID != "a" {
+			if app.threads()[0].Pinned || app.repos()[0].ID != "a" {
 				t.Fatal("pinning a project changed session pins or the underlying project order")
 			}
 
@@ -350,15 +345,17 @@ func TestSidebarVirtualizesLongWorktree(t *testing.T) {
 			app.ThemeMode = mode
 			app.CompactDensity = mode == 2
 			setTestRepos(t, app, Repo{ID: "mock", Name: "Mock project"}, Repo{ID: "other", Name: "Other project"})
-			app.Threads = nil
+			clearTestThreads(app)
+			threads := make([]*Thread, 0, 250)
 			for i := range 250 {
 				id := fmt.Sprintf("mock-%03d", i)
-				app.Threads = append(app.Threads, &Thread{
+				threads = append(threads, &Thread{
 					ID: id, Title: "Session " + id, RepoID: "mock", Branch: "feat/shared",
 					Provider: ProviderClaude, Status: StatusReady, IsDemo: true,
 				})
 			}
-			app.Panes = []*ChatPane{{ID: "pane", Tabs: []*ChatTab{{ID: "tab", ThreadID: app.Threads[0].ID}}}}
+			setTestThreads(app, threads...)
+			app.Panes = []*ChatPane{{ID: "pane", Tabs: []*ChatTab{{ID: "tab", ThreadID: app.threads()[0].ID}}}}
 			tester := ui.NewTester(app.View, 1200, 760)
 			pos, ok := tester.Find("Session mock-001")
 			if !ok || tester.HasText("Session mock-125") || tester.HasText("Other project") {
@@ -367,7 +364,7 @@ func TestSidebarVirtualizesLongWorktree(t *testing.T) {
 
 			tester.Scroll(pos.Center(), 0, 50000)
 			tester.Frame()
-			last := app.Threads[len(app.Threads)-1]
+			last := app.threads()[len(app.threads())-1]
 			if !tester.HasText(last.Title) || tester.HasText("Session mock-125") {
 				t.Fatal("scrolling to the end should mount the last session and retire distant rows")
 			}
@@ -384,7 +381,9 @@ func TestSidebarVirtualizesLongWorktree(t *testing.T) {
 			if !tester.HasText("Session mock-125") || tester.HasText("Session mock-124") {
 				t.Fatal("search should reveal a previously unmounted match")
 			}
-			app.Threads[125].Title = "Updated mock-125"
+			if _, err := app.workspaceMutator().RenameThread(context.Background(), "mock-125", "Updated mock-125"); err != nil {
+				t.Fatal(err)
+			}
 			app.markSidebar()
 			tester.Frame()
 			if !tester.HasText("Updated mock-125") || tester.HasText("Session mock-125") {
@@ -426,7 +425,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 					reply,
 				},
 			}
-			app.Threads = []*Thread{active, withPR}
+			setTestThreads(app, active, withPR)
 			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1", ThreadID: active.ID}}}}
 			var openedURL string
 			app.openURLFunc = func(url string) { openedURL = url }
@@ -529,35 +528,32 @@ func TestSidebarSessionRowFullHitArea(t *testing.T) {
 				Path:       "/tmp/example-workspace",
 				BaseBranch: "main",
 			})
-			app.Threads = []*Thread{
-				{
-					ID:           "th-1",
-					RepoID:       "repo-1",
-					Title:        "Active session",
-					Branch:       "feat/alpha",
-					BaseBranch:   "main",
-					WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
-					Provider:     ProviderAntigravity,
-					ModelID:      "gemini-4-neon",
-					ModelLabel:   "Gemini 4 Neon",
-					Status:       StatusReady,
-					IsDemo:       true,
-				},
-				{
-					ID:           "th-2",
-					RepoID:       "repo-1",
-					Title:        "Second session",
-					Branch:       "main",
-					BaseBranch:   "main",
-					WorktreePath: "/tmp/example-workspace",
-					Workspace:    WorkspaceMainRepo,
-					Provider:     ProviderAntigravity,
-					ModelID:      "gemini-4-neon",
-					ModelLabel:   "Gemini 4 Neon",
-					Status:       StatusReady,
-					IsDemo:       true,
-				},
-			}
+			setTestThreads(app, &Thread{
+				ID:           "th-1",
+				RepoID:       "repo-1",
+				Title:        "Active session",
+				Branch:       "feat/alpha",
+				BaseBranch:   "main",
+				WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
+				Provider:     ProviderAntigravity,
+				ModelID:      "gemini-4-neon",
+				ModelLabel:   "Gemini 4 Neon",
+				Status:       StatusReady,
+				IsDemo:       true,
+			}, &Thread{
+				ID:           "th-2",
+				RepoID:       "repo-1",
+				Title:        "Second session",
+				Branch:       "main",
+				BaseBranch:   "main",
+				WorktreePath: "/tmp/example-workspace",
+				Workspace:    WorkspaceMainRepo,
+				Provider:     ProviderAntigravity,
+				ModelID:      "gemini-4-neon",
+				ModelLabel:   "Gemini 4 Neon",
+				Status:       StatusReady,
+				IsDemo:       true,
+			})
 			app.Panes = []*ChatPane{{
 				ID:        "pane-1",
 				ActiveTab: 0,
@@ -613,7 +609,7 @@ func TestSidebarSessionRowFullHitArea(t *testing.T) {
 			if err := tester.Click(pinLabel); err != nil {
 				t.Fatalf("click pin button: %v", err)
 			}
-			if !app.Threads[1].Pinned {
+			if !app.threads()[1].Pinned {
 				t.Fatalf("expected th-2 to be pinned after clicking pin button")
 			}
 			if got := app.activeTab().ThreadID; got != "th-1" {
@@ -645,31 +641,28 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 		Path:       "/tmp/example-workspace",
 		BaseBranch: "main",
 	})
-	app.Threads = []*Thread{
-		{
-			ID:           "th-1",
-			RepoID:       "repo-1",
-			Title:        "First session",
-			Branch:       "feat/alpha",
-			BaseBranch:   "main",
-			WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
-			Provider:     ProviderClaude,
-			Status:       StatusReady,
-			IsDemo:       true,
-		},
-		{
-			ID:           "th-2",
-			RepoID:       "repo-1",
-			Title:        "Second session",
-			Branch:       "feat/beta",
-			BaseBranch:   "main",
-			WorktreePath: "/tmp/example-workspace/.worktrees/beta",
-			Provider:     ProviderClaude,
-			Status:       StatusReady,
-			IsDemo:       true,
-			Files:        []*DiffFile{{Path: "a.go", Added: 12, Deleted: 3}},
-		},
-	}
+	setTestThreads(app, &Thread{
+		ID:           "th-1",
+		RepoID:       "repo-1",
+		Title:        "First session",
+		Branch:       "feat/alpha",
+		BaseBranch:   "main",
+		WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
+		Provider:     ProviderClaude,
+		Status:       StatusReady,
+		IsDemo:       true,
+	}, &Thread{
+		ID:           "th-2",
+		RepoID:       "repo-1",
+		Title:        "Second session",
+		Branch:       "feat/beta",
+		BaseBranch:   "main",
+		WorktreePath: "/tmp/example-workspace/.worktrees/beta",
+		Provider:     ProviderClaude,
+		Status:       StatusReady,
+		IsDemo:       true,
+		Files:        []*DiffFile{{Path: "a.go", Added: 12, Deleted: 3}},
+	})
 	app.Panes = []*ChatPane{{
 		ID:        "pane-1",
 		ActiveTab: 0,
@@ -767,7 +760,7 @@ func TestProjectDisplayName(t *testing.T) {
 	app.LocaleOverride = "en"
 	dir := t.TempDir()
 	setTestRepos(t, app, Repo{ID: "example", Path: dir, Name: "Imported", NonGit: true})
-	app.Threads = nil
+	clearTestThreads(app)
 	if r, err := app.AddLocalRepo(dir); err != nil || r.Name != "Imported" {
 		t.Errorf("refresh: %+v %v", r, err)
 	}

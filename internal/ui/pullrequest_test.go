@@ -35,9 +35,8 @@ func setupPRApp(t *testing.T, locale string, theme int) (*App, *ui.Tester) {
 	a.LocaleOverride = locale
 	a.ThemeMode = theme
 	setTestRepos(t, a, Repo{ID: "repo", Name: "mock-project", Path: "/tmp/mock-project", RemoteHost: "github.com", RemoteSlug: "example-owner/mock-project", IsDemo: true})
-	a.Threads = []*Thread{{ID: "widgets", RepoID: "repo", WorktreePath: "/tmp/mock-project/feature", Branch: "fix/widgets", Title: "Validate widgets", IsDemo: true, Provider: ProviderCodex, Status: StatusReady,
-		Messages: []*Message{{ID: "reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}},
-		{ID: "unrelated", RepoID: "repo", WorktreePath: "/tmp/mock-project/other", Branch: "other", Title: "Other work", IsDemo: true, Provider: ProviderClaude}}
+	setTestThreads(a, &Thread{ID: "widgets", RepoID: "repo", WorktreePath: "/tmp/mock-project/feature", Branch: "fix/widgets", Title: "Validate widgets", IsDemo: true, Provider: ProviderCodex, Status: StatusReady,
+		Messages: []*Message{{ID: "reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}}, &Thread{ID: "unrelated", RepoID: "repo", WorktreePath: "/tmp/mock-project/other", Branch: "other", Title: "Other work", IsDemo: true, Provider: ProviderClaude})
 	a.resetChatPanes()
 	a.prs.read = func(context.Context, string) (git.PullRequest, error) { return mockPullRequest(), nil }
 	return a, ui.NewTester(a.View, 1320, 840)
@@ -111,7 +110,7 @@ func TestPullRequestPanel(t *testing.T) {
 
 func TestPullRequestPollingAndRecovery(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
-	a.Threads[1].Messages = []*Message{{ID: "other-reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}
+	a.threads()[1].Messages = []*Message{{ID: "other-reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}
 	var reads atomic.Int32
 	a.prs.read = func(_ context.Context, raw string) (git.PullRequest, error) {
 		if raw != mockPRURL || reads.Add(1) == 1 {
@@ -138,7 +137,7 @@ func TestPullRequestPollingAndRecovery(t *testing.T) {
 	if err := tester.Click(a.t("pr.cleanup")); err != nil {
 		t.Fatal(err)
 	}
-	if !a.ConfirmDelete.Open || a.ConfirmDelete.ThreadID != "widgets" || len(a.Threads) != 2 {
+	if !a.ConfirmDelete.Open || a.ConfirmDelete.ThreadID != "widgets" || len(a.threads()) != 2 {
 		t.Fatal("must use the existing deletion confirmation")
 	}
 }
@@ -149,7 +148,7 @@ func TestPullRequestPollFairness(t *testing.T) {
 	// A few pending runs at the front must not starve other sessions forever.
 	for _, id := range []string{"1", "2", "3"} {
 		raw := "https://github.com/example-owner/mock-project/pull/" + id
-		a.Threads = append([]*Thread{{ID: "t" + id, Messages: []*Message{{CreatedPR: &PRBadge{Number: id, URL: raw}}}}}, a.Threads...)
+		prependTestThreads(a, &Thread{ID: "t" + id, Messages: []*Message{{CreatedPR: &PRBadge{Number: id, URL: raw}}}})
 		a.prs.entries[raw] = &prEntry{pr: git.PullRequest{State: "OPEN", CI: git.CheckPending}, next: time.Now().Add(-time.Minute)}
 	}
 	a.pollPRs()

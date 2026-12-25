@@ -68,7 +68,7 @@ func TestClicksDuringAgentOutput(t *testing.T) {
 		msg := &Message{ID: "mock-response"}
 		th.Messages = []*Message{msg}
 		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
-		app.Threads = append(app.Threads, other)
+		appendTestThreads(app, other)
 		app.launchLocalTurnForTest(th, msg, "Sample prompt")
 		emit := runner.awaitStart(t)
 		session := agent.Event{Kind: agent.EventSession, SessionID: "mock-session"}
@@ -140,7 +140,7 @@ func TestClicksDuringAgentStateChanges(t *testing.T) {
 		msg := &Message{ID: "mock-turn", ThinkingLive: true}
 		th.Messages, th.Status = []*Message{msg}, StatusRunning
 		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
-		app.Threads = append(app.Threads, other)
+		appendTestThreads(app, other)
 		app.Sync()
 		tester.Advance(300 * time.Millisecond)
 		emit := func(ev agent.Event) {
@@ -250,7 +250,7 @@ func TestSidebarClickDuringPRRefresh(t *testing.T) {
 	th := app.activeThread()
 	reply := th.Messages[0]
 	reply.CI = []config.SavedCI{{Branch: th.Branch, Head: mockPullRequest().HeadRefOID, URL: mockPRURL}}
-	other := app.Threads[1]
+	other := app.threads()[1]
 	tester.Advance(300 * time.Millisecond)
 	clickDuringOutput(t, tester, other.Title, func() {
 		app.refreshPR(mockPRURL)
@@ -270,7 +270,7 @@ func TestSidebarClickDuringCheckoutPoll(t *testing.T) {
 	app.pollPRs()
 	frameUntil(t, tester, "shared PR", func() bool { return tester.HasText(app.t("pr.failed")) })
 	tester.Advance(300 * time.Millisecond)
-	other := app.Threads[1]
+	other := app.threads()[1]
 	clickDuringOutput(t, tester, other.Title, func() {
 		app.pollPRs()
 		link := app.prs.worktrees[threadWorktreeKey(other)]
@@ -1139,7 +1139,7 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 	a.DisableLiveTerminal()
 	a.PrefsPath = path
 	setTestRepos(t, a, Repo{ID: "example-repo", Name: "example", Path: dir})
-	a.Threads = []*Thread{{
+	setTestThreads(a, &Thread{
 		ID: "example-thread", RepoID: "example-repo", WorktreePath: dir, Provider: ProviderCodex,
 		Messages: []*Message{{
 			ID: "example-message", Text: "Synthetic reply",
@@ -1154,8 +1154,8 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 				{ID: "ap-2", State: ApprovalPending, Headline: "Pending request"},
 			},
 		}},
-	}}
-	persistTestThread(t, a, a.Threads[0])
+	})
+	persistTestThread(t, a, a.threads()[0])
 	a.savePreferences()
 	prefs, err := config.Load(path)
 	if err != nil {
@@ -1164,10 +1164,10 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 	restored := NewApp()
 	restored.DisableLiveTerminal()
 	restored.ApplyPreferences(path, prefs)
-	if len(restored.Threads) != 1 || len(restored.Threads[0].Messages) != 1 {
+	if len(restored.threads()) != 1 || len(restored.threads()[0].Messages) != 1 {
 		t.Fatal("conversation was not restored")
 	}
-	msg := restored.Threads[0].Messages[0]
+	msg := restored.threads()[0].Messages[0]
 	if len(msg.PlanSteps) != 1 || msg.Usage == nil || msg.Usage.ThinkingTokens != 10 {
 		t.Fatalf("plan or usage missing after reload: %+v", msg)
 	}
@@ -1188,7 +1188,7 @@ func TestHookStopDoesNotFinishActiveStream(t *testing.T) {
 	a.DisableLiveTerminal()
 	th := &Thread{ID: "example-thread", IsDemo: true, Status: StatusRunning}
 	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.handleHookEvent(agent.HookEvent{ThreadID: th.ID, EventName: "Stop"})
 	if th.Status != StatusRunning {
 		t.Fatalf("hook reported completion before the runner finished: %v", th.Status)
@@ -1284,10 +1284,10 @@ func TestPersistedCodexDirectivesCleanedOnRestoreAndRender(t *testing.T) {
 
 	a, tester := newHeadlessApp(false, "en")
 	a.ApplyPreferences(path, prefs)
-	if len(a.Threads) != 1 || len(a.Threads[0].Messages) != 1 {
-		t.Fatalf("expected restored Codex thread and message, got %d threads", len(a.Threads))
+	if len(a.threads()) != 1 || len(a.threads()[0].Messages) != 1 {
+		t.Fatalf("expected restored Codex thread and message, got %d threads", len(a.threads()))
 	}
-	msg := a.Threads[0].Messages[0]
+	msg := a.threads()[0].Messages[0]
 	if msg.Text != "Step one finished.\n\nAll checks passed." {
 		t.Fatalf("expected cleaned restored message text, got %q", msg.Text)
 	}
@@ -1298,7 +1298,7 @@ func TestPersistedCodexDirectivesCleanedOnRestoreAndRender(t *testing.T) {
 		t.Fatalf("unexpected migrated status labels: %+v, %+v", msg.Tools.Items[0], msg.Tools.Items[1])
 	}
 
-	a.selectThread(a.Threads[0].ID)
+	a.selectThread(a.threads()[0].ID)
 	tester.Frame()
 	if tester.HasText("::browser-complete") {
 		t.Fatal("raw ::browser-complete directive leaked into rendered chat")
@@ -1320,7 +1320,7 @@ func TestPersistedCodexDirectivesCleanedOnRestoreAndRender(t *testing.T) {
 	// Verify displayMessageText also strips unmigrated in-memory Codex directives
 	// (protecting both rendering and Copy response).
 	inMem := &Message{Text: "Before.\n\n::browser-complete{title=\"Sample step\"}\n\nAfter."}
-	if got := displayMessageText(a.Threads[0], inMem); got != "Before.\n\nAfter." {
+	if got := displayMessageText(a.threads()[0], inMem); got != "Before.\n\nAfter." {
 		t.Fatalf("displayMessageText = %q, want %q", got, "Before.\n\nAfter.")
 	}
 
@@ -1512,7 +1512,7 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 	restored.DisableLiveTerminal()
 	restored.ApplyPreferences(path, prefs)
 	var restoredCmd *ToolCallItem
-	for _, rth := range restored.Threads {
+	for _, rth := range restored.threads() {
 		if rth.ID == th.ID {
 			for _, rm := range rth.Messages {
 				if rm.ID == msg.ID && rm.Tools != nil {

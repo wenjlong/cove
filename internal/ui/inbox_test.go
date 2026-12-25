@@ -96,7 +96,7 @@ func TestInbox(t *testing.T) {
 				Messages: []*Message{{ID: "request", Approvals: []*ApprovalCard{{ID: "approval", State: ApprovalPending}}}}}
 			reply := &Thread{ID: "reply", Title: "确认导出字段", Provider: ProviderCodex, RepoID: a.repos()[1].ID, Status: StatusWaiting}
 			unread := &Thread{ID: "update", Title: "整理接口文档", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
-			a.Threads = append(a.Threads, wait, reply, unread)
+			appendTestThreads(a, wait, reply, unread)
 			click(a.t("inbox.title"))
 			shot("items")
 			for _, title := range []string{wait.Title, reply.Title, unread.Title} {
@@ -303,7 +303,7 @@ func TestInboxSorting(t *testing.T) {
 			lastActivity: base.Add(150 * time.Second),
 		}
 
-		a.Threads = append(a.Threads, thUnreadOld, thInput, thAsync, thUnreadNew, thAuth)
+		appendTestThreads(a, thUnreadOld, thInput, thAsync, thUnreadNew, thAuth)
 		items := a.inboxItems()
 		got := make([]string, len(items))
 		for i, item := range items {
@@ -346,7 +346,7 @@ func TestInboxSorting(t *testing.T) {
 		tUnreadB := &Thread{ID: "u-b", Title: "Unread zero B", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
 		tUnreadA := &Thread{ID: "u-a", Title: "Unread zero A", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
 
-		a.Threads = append(a.Threads, tUnreadB, tZeroB, tFallback, tZeroA, tLive, tUnreadA)
+		appendTestThreads(a, tUnreadB, tZeroB, tFallback, tZeroA, tLive, tUnreadA)
 
 		first := a.inboxItems()
 		second := a.inboxItems()

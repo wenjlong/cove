@@ -30,7 +30,7 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 	a.NotifyComplete = false
 	m := &Message{ID: "mock-reply", ThinkingLive: true}
 	th := &Thread{ID: "mock:thread", Title: "示例任务", IsDemo: true, Messages: []*Message{m}, runningMessage: m}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	request := &captureQuestionReply{pending: true}
 	ev := agent.Event{Kind: agent.EventQuestions, QuestionRequest: request, Questions: []agent.QuestionItem{
 		{Prompt: "**选择颜色**？", Options: []agent.QuestionOption{{Label: "红"}, {Label: "蓝"}}},
@@ -107,7 +107,7 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	msg := &Message{
 		ID:           "m-1",
 		ThinkingLive: true,
@@ -156,7 +156,7 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 
 	// Untitled thread whose Title duplicates shortBranch should omit duplicate title from Subtitle.
 	msg1 := &Message{ID: "m-1", Text: "已修复列表分页问题。", WorkDuration: "14s"}
@@ -205,7 +205,7 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 
 	// PR created takes priority when present.
 	msgPR := &Message{
@@ -261,7 +261,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 
 	// Failure notifies with the exact error instead of earlier partial text.
 	msgFail := &Message{ID: "m-fail", Text: "Started analyzing files..."}
@@ -311,7 +311,7 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	msg := &Message{ID: "m-1"}
 
 	a.applyDesktopEventForTest(th, msg, agent.Event{
@@ -360,7 +360,7 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 
 func TestHandleNotificationClickSelectsThreadAndClosesOverlays(t *testing.T) {
 	a, _ := newNotificationTestApp("en")
-	target := a.Threads[len(a.Threads)-1]
+	target := a.threads()[len(a.threads())-1]
 	a.ShowSettings = true
 	a.ShowOnboarding = true
 

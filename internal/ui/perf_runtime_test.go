@@ -122,7 +122,7 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 		Workspace: WorkspaceQuick,
 		Provider:  ProviderClaude,
 	}
-	app.Threads = append(app.Threads, th)
+	appendTestThreads(app, th)
 	app.mdPreviewOverride = map[string]bool{th.ID + ":README.md": true, "other:README.md": true}
 
 	app.deleteSessionOnly(th.ID)
@@ -155,7 +155,7 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 		Provider:  ProviderClaude,
 		Messages:  []*Message{{ID: "m1", IsUser: true, Text: "initial"}},
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 
 	app.savePreferences()
 	loaded, err := config.Load(prefsPath)

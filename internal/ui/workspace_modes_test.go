@@ -225,11 +225,11 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 	if len(reloaded.repos()) != 0 {
 		t.Fatalf("expected 0 repos after reload, got %d", len(reloaded.repos()))
 	}
-	if len(reloaded.Threads) != 1 || !reloaded.Threads[0].isQuickChat() {
-		t.Fatalf("expected 1 restored quick chat thread, got %+v", reloaded.Threads)
+	if len(reloaded.threads()) != 1 || !reloaded.threads()[0].isQuickChat() {
+		t.Fatalf("expected 1 restored quick chat thread, got %+v", reloaded.threads())
 	}
-	if len(reloaded.Threads[0].Messages) < 2 || !strings.Contains(reloaded.Threads[0].Messages[1].Text, "Synthetic reply") {
-		t.Fatalf("expected restored quick chat messages, got %+v", reloaded.Threads[0].Messages)
+	if len(reloaded.threads()[0].Messages) < 2 || !strings.Contains(reloaded.threads()[0].Messages[1].Text, "Synthetic reply") {
+		t.Fatalf("expected restored quick chat messages, got %+v", reloaded.threads()[0].Messages)
 	}
 }
 
@@ -500,8 +500,8 @@ func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
 	}
 	reloaded, _ := newHeadlessApp(false, "en")
 	reloaded.ApplyPreferences(prefsPath, loaded)
-	if len(reloaded.Threads) != 1 || !reloaded.Threads[0].Pinned || !reloaded.Threads[0].isQuickChat() {
-		t.Fatalf("expected pinned quick chat restored, got %+v", reloaded.Threads)
+	if len(reloaded.threads()) != 1 || !reloaded.threads()[0].Pinned || !reloaded.threads()[0].isQuickChat() {
+		t.Fatalf("expected pinned quick chat restored, got %+v", reloaded.threads())
 	}
 }
 

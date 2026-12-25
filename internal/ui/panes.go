@@ -71,8 +71,8 @@ func (a *App) setPaneLayout(layout *paneLayout, focus *ChatPane) {
 
 func (a *App) resetChatPanes() {
 	pane := &ChatPane{ID: a.nextID("pane")}
-	if len(a.Threads) > 0 {
-		pane.Tabs = []*ChatTab{{ID: a.nextID("tab"), ThreadID: a.Threads[0].ID}}
+	if len(a.threads()) > 0 {
+		pane.Tabs = []*ChatTab{{ID: a.nextID("tab"), ThreadID: a.threads()[0].ID}}
 	} else {
 		pane.Tabs = []*ChatTab{a.newBlankTab()}
 		a.ActiveThreadID = ""

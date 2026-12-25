@@ -127,7 +127,7 @@ func TestAsyncQuestionRemote(t *testing.T) {
 	a.DisableLiveTerminal()
 	m := &Message{ID: "mock-output", ThinkingLive: true}
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
 	cards := th.pendingQuestionCards(m)
 	if len(cards) != 1 {
@@ -190,7 +190,7 @@ func TestFeedAsyncEcho(t *testing.T) {
 	q := mockAsyncQuestion()
 	m := &Message{ID: "mock-output", ThinkingLive: true, Text: "Mock introduction.\n\n" + q.Text}
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.applyDesktopEventForTest(th, m, q, nil, false)
 	snap := a.remoteThreadForTest(th, nil, true).Messages[0]
 	if len(snap.Questions) != 1 || snap.Questions[0].BeforeText == nil || *snap.Questions[0].BeforeText != "Mock introduction." || m.Text != snap.Text {
@@ -233,7 +233,7 @@ func TestAsyncQuestionAbnormalExit(t *testing.T) {
 			m := &Message{ID: "mock-output", ThinkingLive: true}
 			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m, IsDemo: true}
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
-			a.Threads = []*Thread{th}
+			setTestThreads(a, th)
 			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			if th.pendingAsyncQuestions() != 1 {
 				t.Fatal("missing question")

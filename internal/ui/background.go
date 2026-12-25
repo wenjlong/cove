@@ -91,7 +91,7 @@ func (a *App) ResumeBackgroundRuns() {
 			return
 		}
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.background != nil {
 			continue
 		}

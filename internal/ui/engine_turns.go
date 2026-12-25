@@ -519,8 +519,12 @@ func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
 		return false
 	}
 	if cur := a.threadByID(th.ID); cur != nil {
-		applyEngineThreadView(cur, updated)
-		cur.manualUnread = manual
+		cur.Unread = updated.Unread
+		cur.Status = uiThreadStatusFromCore(updated.Status)
+		if sc := a.sidecarStore().thread(cur.ID); sc != nil {
+			sc.ManualUnread = manual
+		}
+		a.markThreadViewSynced(cur.ID)
 		bumpSig(cur.turnRev)
 	}
 	return true

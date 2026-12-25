@@ -170,7 +170,7 @@ func (a *App) syncPendingTUIThreadsOnStartup() {
 	if a.loadSessionTranscript == nil {
 		return
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th == nil || th.IsDemo || !th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil {
 			continue
 		}

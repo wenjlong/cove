@@ -39,6 +39,10 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
+	// navigationSidecar owns ephemeral thread navigation state (panes, tabs,
+	// active thread, history). It is stored in the Sidecar store, never in App.
+	*navigationSidecar
+
 	hosts            hostPicker
 	activePage       string
 	selectedAgent    *ui.Signal[Provider]
@@ -49,13 +53,6 @@ type App struct {
 	quotaPopoverOpen *ui.Signal[bool]
 	Win              *mygo.Window
 	windowActive     ui.Reader[bool]
-
-	Threads []*Thread
-
-	// Panes is the visual order of the leaves in chatLayout.
-	Panes       []*ChatPane
-	FocusedPane int
-	chatLayout  *paneLayout
 
 	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
 	CommandPalette    CommandPaletteState
@@ -91,8 +88,9 @@ type App struct {
 	ws                      *compositeWorkspace
 	sidecars                *sidecarStore
 	reconciledIndexRevision uint64
+	reconcilingWorkspace    bool
 	knownRepoIDs            map[string]bool
-	renderedThreadRevisions map[string]uint64
+	knownThreadIDs          map[string]bool
 	openURLFunc             func(string)
 	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
 	attachmentDir           string
@@ -112,13 +110,6 @@ type App struct {
 	DefaultEfforts   map[Provider]string
 	DefaultModes     map[Provider]agent.PermissionMode
 	LastBaseBranches map[string]string
-
-	// ActiveThreadID tracks the thread reflected in the right Diff panel and
-	// highlighted in the sidebar.
-	ActiveThreadID    string
-	NavHistory        []string
-	NavIdx            int
-	navigatingHistory bool
 
 	// Layout state for nested ui.Split dividers.
 	SidebarWidth  float32
@@ -301,23 +292,24 @@ type App struct {
 // tabs in the primary chat pane.
 func NewApp() *App {
 	repos, threads := seedData()
-	a := &App{
-		hosts:          newHostPicker(),
-		Threads:        threads,
-		ActiveThreadID: threads[0].ID,
-		NavHistory:     []string{threads[0].ID},
-		NavIdx:         0,
-		Panes: []*ChatPane{
-			{
-				ID: "pane-1",
-				Tabs: []*ChatTab{
-					{ID: "tab-1", ThreadID: threads[0].ID},
-					{ID: "tab-2", ThreadID: threads[1].ID},
-				},
-				ActiveTab: 0,
+	nav := newNavigationSidecar()
+	nav.ActiveThreadID = threads[0].ID
+	nav.NavHistory = []string{threads[0].ID}
+	nav.Panes = []*ChatPane{
+		{
+			ID: "pane-1",
+			Tabs: []*ChatTab{
+				{ID: "tab-1", ThreadID: threads[0].ID},
+				{ID: "tab-2", ThreadID: threads[1].ID},
 			},
+			ActiveTab: 0,
 		},
-		FocusedPane:            0,
+	}
+	nav.FocusedPane = 0
+	nav.chatLayout = &paneLayout{pane: nav.Panes[0]}
+	a := &App{
+		hosts:                  newHostPicker(),
+		navigationSidecar:      nav,
 		SidebarWidth:           defaultSidebarWidth,
 		DiffWidth:              410,
 		ShowDiff:               false,
@@ -383,13 +375,22 @@ func NewApp() *App {
 		BackgroundRuns:    true,
 		MobileSyncEnabled: true,
 	}
-	a.chatLayout = &paneLayout{pane: a.Panes[0]}
 	a.ws = newCompositeWorkspace(demoWorkspaceFromViews(repos, threads))
 	a.sidecars = newSidecarStore()
+	a.sidecars.navigation = nav
+	for _, th := range threads {
+		sc := a.sidecars.thread(th.ID)
+		sc.view = th
+		sc.revision = a.ws.ThreadRevision(th.ID)
+	}
 	a.reconciledIndexRevision = a.ws.IndexRevision()
 	a.knownRepoIDs = make(map[string]bool, len(repos))
 	for _, repo := range repos {
 		a.knownRepoIDs[repo.ID] = true
+	}
+	a.knownThreadIDs = make(map[string]bool, len(threads))
+	for _, th := range threads {
+		a.knownThreadIDs[th.ID] = true
 	}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
@@ -536,8 +537,15 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		if ws := a.workspaceAdapter(); ws != nil && ws.demo != nil {
 			ws.demo.Clear()
 		}
-		a.Threads = nil
+		// Ephemeral Sidecars and navigation state never survive a restart.
+		a.sidecars = newSidecarStore()
+		a.navigationSidecar = a.sidecars.nav()
+
+		// Repair persisted thread IDs and filter invalid paths before canonical
+		// Engine hydration. The UI keeps no restored Thread objects: all rendered
+		// thread views are composed from Engine reads plus fresh Sidecars.
 		seenThreadIDs := map[string]bool{}
+		filteredThreads := make([]config.SavedThread, 0, len(p.Threads))
 		for _, st := range p.Threads {
 			wsMode := WorkspaceMode(st.Workspace)
 			if wsMode == "" {
@@ -559,137 +567,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			if prov == "" {
 				prov = ProviderClaude
 			}
-			lbl := st.ModelLabel
-			if lbl == "" {
-				lbl = modelLabelFor(prov)
-			}
-			var restoredMsgs []*Message
-			seenMsgIDs := map[string]bool{}
-			for _, sm := range st.Messages {
-				msgID := sm.ID
-				if msgID == "" || seenMsgIDs[msgID] {
-					msgID = a.nextID("msg")
-					repairedIDs = true
-				}
-				seenMsgIDs[msgID] = true
-				msg := &Message{
-					ID:               msgID,
-					HandoffFrom:      Provider(sm.HandoffFrom),
-					HandoffTo:        Provider(sm.HandoffTo),
-					autoHandoff:      sm.AutoHandoff,
-					outcome:          agent.TurnOutcome(sm.Outcome),
-					IsUser:           sm.IsUser,
-					Text:             sm.Text,
-					WorkDuration:     sm.WorkDuration,
-					backgroundRun:    sm.BackgroundRun,
-					Usage:            (*MessageUsage)(sm.Usage),
-					CreatedPR:        (*PRBadge)(sm.CreatedPR),
-					CI:               slices.Clone(sm.CI),
-					timelineRecorded: sm.TimelineRecorded,
-				}
-				msg.restoreQuestions(sm.Questions)
-				if len(sm.ChangedFiles) > 0 {
-					paths := make([]string, 0, len(sm.ChangedFiles))
-					files := make([]*DiffFile, 0, len(sm.ChangedFiles))
-					for _, cf := range sm.ChangedFiles {
-						paths = append(paths, cf.Path)
-						files = append(files, &DiffFile{
-							Name:       cf.Name,
-							Path:       cf.Path,
-							ChangeKind: cf.ChangeKind,
-							Added:      cf.Added,
-							Deleted:    cf.Deleted,
-						})
-					}
-					msg.InlineDiff = &InlineDiffBlock{Paths: paths, Files: files}
-				}
-				for _, step := range sm.Plan {
-					msg.PlanSteps = append(msg.PlanSteps, PlanStep(step))
-				}
-				for _, saved := range sm.Approvals {
-					var state ApprovalState
-					switch saved.Decision {
-					case "approved":
-						state = ApprovalApproved
-					case "denied":
-						state = ApprovalDenied
-					case "cancelled":
-						state = ApprovalCancelled
-					default:
-						continue
-					}
-					msg.Approvals = append(msg.Approvals, &ApprovalCard{
-						ID: a.nextID("ap"), ToolID: saved.ToolID, Headline: saved.Headline, State: state,
-					})
-				}
-				if len(sm.ReasoningSteps) > 0 {
-					dur := sm.ReasoningDuration
-					if dur == "" {
-						dur = "1s"
-					}
-					msg.Reasoning = &ReasoningBlock{
-						ID:       a.nextID("rs"),
-						Duration: dur,
-						Steps:    append([]string(nil), sm.ReasoningSteps...),
-					}
-				}
-				if len(sm.Tools) > 0 {
-					items := make([]*ToolCallItem, 0, len(sm.Tools))
-					for _, ti := range sm.Tools {
-						tiID := ti.ID
-						if tiID == "" {
-							tiID = a.nextID("tc")
-							repairedIDs = true
-						}
-						items = append(items, &ToolCallItem{
-							ID:         tiID,
-							ParentID:   ti.ParentID,
-							Kind:       ti.Kind,
-							Action:     agent.ToolAction(ti.Action),
-							Target:     ti.Target,
-							Summary:    ti.Summary,
-							command:    ti.Command,
-							Failed:     ti.Failed,
-							Approval:   ti.Approval,
-							Label:      ti.Label,
-							HookName:   ti.HookName,
-							Meta:       ti.Meta,
-							Detail:     ti.Detail,
-							Images:     ti.Images,
-							ExitCode:   ti.ExitCode,
-							textOffset: ti.TextOffset,
-						})
-					}
-					tg := &ToolCallGroup{
-						ID:    a.nextID("tg"),
-						Open:  false,
-						Items: items,
-					}
-					updateToolGroupLabel(tg)
-					msg.Tools = tg
-				}
-				// Migrate persisted Codex messages that still contain raw ::browser-complete
-				// directives in their saved text into work-log status rows.
-				if !msg.IsUser && prov == ProviderCodex && strings.Contains(msg.Text, "::") {
-					if clean, dirs := agent.ExtractCodexDirectives(msg.Text); len(dirs) > 0 {
-						msg.Text = clean
-						for _, d := range dirs {
-							if d.Title == "" {
-								continue
-							}
-							if msg.Tools == nil {
-								msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: false}
-							}
-							msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
-								ID:    a.nextID("st"),
-								Kind:  "status",
-								Label: d.Title,
-							})
-						}
-						updateToolGroupLabel(msg.Tools)
-					}
-				}
-				restoredMsgs = append(restoredMsgs, msg)
+			if st.ModelLabel == "" {
+				st.ModelLabel = modelLabelFor(prov)
 			}
 			mode := agent.PermissionMode(st.ModeKey)
 			if mode == "" {
@@ -697,96 +576,47 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			} else {
 				mode = agent.NormalizePermissionMode(agent.Provider(prov), mode)
 			}
+			if len(st.AvailableCommands) > 0 {
+				// Keep persisted slash-command metadata in canonical Engine state.
+			}
 			thID := st.ID
 			if thID == "" || seenThreadIDs[thID] {
 				thID = a.nextID("th")
 				repairedIDs = true
 			}
 			seenThreadIDs[thID] = true
-			th := &Thread{
-				ID:           thID,
-				RepoID:       st.RepoID,
-				Title:        st.Title,
-				CustomTitle:  st.CustomTitle,
-				Branch:       st.Branch,
-				BaseBranch:   st.BaseBranch,
-				WorktreePath: st.WorktreePath,
-				Workspace:    wsMode,
-				Provider:     prov,
-				ModelID:      st.ModelID,
-				Effort:       st.Effort,
-				ServiceTier:  st.ServiceTier,
-				ModelLabel:   lbl,
-				ImportedDir:  st.ImportedDir,
-				SessionID:    st.SessionID,
-				goal:         (*agent.Goal)(st.Goal),
-				Unread:       st.Unread,
-				Mode:         mode,
-				Status:       StatusReady,
-				ReviewNotes:  st.ReviewNotes,
-				Pinned:       st.Pinned,
-				IsDemo:       false,
-				Messages:     restoredMsgs,
-				Queue:        restoreQueue(st.Queue),
-
-				HandoffSource:     st.HandoffSource,
-				HandoffGoal:       st.HandoffGoal,
-				ContextWindowID:   st.ContextWindowID,
-				ContextUsed:       st.ContextUsed,
-				ContextWindow:     st.ContextWindow,
-				ExternalSource:    st.ExternalSource,
-				ExternalID:        st.ExternalID,
-				ExternalUpdatedAt: st.ExternalUpdatedAt,
-				ExternalMsgCount:  st.ExternalMsgCount,
-			}
-			if len(st.AvailableCommands) > 0 {
-				th.AvailableCommands = make([]agent.SlashCommand, 0, len(st.AvailableCommands))
-				for _, c := range st.AvailableCommands {
-					th.AvailableCommands = append(th.AvailableCommands, agent.SlashCommand{
-						Name: c.Name, Description: c.Description, InputHint: c.InputHint, Trigger: c.Trigger, Builtin: c.Builtin,
-					})
+			st.ID = thID
+			st.Workspace = string(wsMode)
+			st.Provider = string(prov)
+			st.ModeKey = string(mode)
+			seenMsgIDs := map[string]bool{}
+			for i := range st.Messages {
+				msgID := st.Messages[i].ID
+				if msgID == "" || seenMsgIDs[msgID] {
+					msgID = a.nextID("msg")
+					st.Messages[i].ID = msgID
+					repairedIDs = true
 				}
+				seenMsgIDs[msgID] = true
 			}
-			if th.ContextUsed == 0 || th.ContextWindow == 0 {
-				for i := len(th.Messages) - 1; i >= 0; i-- {
-					u := th.Messages[i].Usage
-					if u == nil {
-						continue
-					}
-					if th.ContextUsed == 0 {
-						th.ContextUsed = u.ContextUsed
-					}
-					if th.ContextWindow == 0 {
-						th.ContextWindow = u.ContextWindow
-					}
-					if th.ContextUsed > 0 && th.ContextWindow > 0 {
-						break
-					}
-				}
-			}
-			if st.TUIStartedAt != "" {
-				if ts, err := time.Parse(time.RFC3339Nano, st.TUIStartedAt); err == nil {
-					th.tuiStartedAt = ts
-					th.tuiUsed = true
-				}
-			}
-			if len(restoredMsgs) > 0 && !config.HasThreadMessagesFile(path, thID) {
+			if len(st.Messages) > 0 && !config.HasThreadMessagesFile(path, thID) {
 				// Legacy monolithic preferences.json still held inline messages;
 				// the Engine's first save migrates them into threads/<id>.json.
 				repairedIDs = true
 			}
-			a.Threads = append(a.Threads, th)
+			filteredThreads = append(filteredThreads, st)
 		}
+		p.Threads = filteredThreads
+		// Hydrate repositories and threads only through the Workspace Engine's
+		// canonical load path; desktop UI keeps no seed copy of persisted state.
+		a.hydratePrefs = &p
+		a.ensureEngine()
 		if p.ChatLayout == nil {
 			a.resetChatPanes()
 		} else {
 			a.ActiveThreadID = ""
 			a.restorePaneLayout(p.ChatLayout)
 		}
-		// Hydrate repositories and threads only through the Workspace Engine's
-		// canonical load path; desktop UI keeps no seed copy of persisted state.
-		a.hydratePrefs = &p
-		a.ensureEngine()
 	}
 	a.reconcileWorkspaceInvalidation(true)
 	if repairedIDs {
@@ -926,8 +756,8 @@ func (a *App) workspacePresentation() config.Presentation {
 		ProjectsCollapsed: a.ProjectsSectionCollapsed,
 		ChatsCollapsed:    a.ChatsSectionCollapsed,
 	}
-	activeIDs := make(map[string]bool, len(a.Threads))
-	for _, th := range a.Threads {
+	activeIDs := make(map[string]bool, len(a.threads()))
+	for _, th := range a.threads() {
 		if th == nil || th.IsDemo {
 			continue
 		}
@@ -1462,7 +1292,7 @@ func (a *App) SetMonoFont(family string) {
 
 func (a *App) syncTerminalFonts() {
 	font := terminal.Font{Family: a.EffectiveMonoFont()}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.Term != nil {
 			th.Term.SetFont(font)
 		}
@@ -1541,7 +1371,7 @@ func (a *App) Close() {
 func (a *App) closeLocked() {
 	var tuiThreads []*Thread
 	var tuiReleases []<-chan struct{}
-	for _, t := range a.Threads {
+	for _, t := range a.threads() {
 		if !t.IsDemo && (t.AgentTerm != nil || t.cancelTUIStart != nil || t.tuiUsed) {
 			tuiThreads = append(tuiThreads, t)
 		}
@@ -1573,7 +1403,7 @@ func (a *App) closeLocked() {
 	if a.PrefsPath != "" || a.Engine != nil {
 		eng = a.ensureEngine()
 	}
-	for _, t := range a.Threads {
+	for _, t := range a.threads() {
 		if t.Term != nil {
 			t.Term.Close()
 			t.Term = nil
@@ -1616,8 +1446,8 @@ func (a *App) activeThread() *Thread {
 	if t := a.threadByID(a.ActiveThreadID); t != nil {
 		return t
 	}
-	if len(a.Threads) > 0 {
-		return a.Threads[0]
+	if len(a.threads()) > 0 {
+		return a.threads()[0]
 	}
 	return nil
 }
@@ -1773,6 +1603,7 @@ func (a *App) View() {
 	a.setLastLocale(c.Locale())
 	a.ensureSignals()
 	a.reconcileWorkspaceInvalidation(false)
+	a.syncThreadViewRevisions()
 	// Push current App fields into signals before binding effects so a View()
 	// remount (e.g. on system locale change) never overwrites App fields with
 	// stale signal values from before the remount.
@@ -2841,7 +2672,7 @@ func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 	}
 	seen := map[string]bool{}
 	var out []existingWorktreeOption
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.RepoID != repoID || !th.isWorktree() || !th.hasWorkspaceDir() {
 			continue
 		}
@@ -2938,8 +2769,8 @@ func (a *App) openEngineNewThread(tab *ChatTab, spec newEngineThreadSpec, msg Qu
 		Elapsed:      "0m 00s",
 		IsDemo:       false,
 	}
-	a.Threads = append([]*Thread{th}, a.Threads...)
 	tab.bindThread(th)
+	a.publishNewThread(th)
 	tab.NewPrompt = ""
 	tab.Attachments = nil
 	tab.clearWorktreeTarget()
@@ -3044,8 +2875,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			})
 			th.Status = StatusReady
 		}
-		a.Threads = append([]*Thread{th}, a.Threads...)
 		tab.bindThread(th)
+		a.publishNewThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -3151,8 +2982,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			}
 			th.Status = StatusReady
 		}
-		a.Threads = append([]*Thread{th}, a.Threads...)
 		tab.bindThread(th)
+		a.publishNewThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -3237,8 +3068,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			})
 			th.Status = StatusReady
 		}
-		a.Threads = append([]*Thread{th}, a.Threads...)
 		tab.bindThread(th)
+		a.publishNewThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -3282,8 +3113,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 				reply,
 			},
 		}
-		a.Threads = append([]*Thread{th}, a.Threads...)
 		tab.bindThread(th)
+		a.publishNewThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.ForceScrollBottom = true
@@ -3348,8 +3179,8 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		},
 	}
 
-	a.Threads = append([]*Thread{th}, a.Threads...)
 	tab.bindThread(th)
+	a.publishNewThread(th)
 	tab.NewPrompt = ""
 	tab.Attachments = nil
 	tab.ForceScrollBottom = true
@@ -3360,7 +3191,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 func (a *App) simulateBackgroundHook() {
 	c := a.uiCtx
 	var target *Thread
-	for _, t := range a.Threads {
+	for _, t := range a.threads() {
 		if t.ID != a.ActiveThreadID {
 			target = t
 			break
@@ -3649,10 +3480,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 			Status:       StatusReady,
 			IsDemo:       repo.IsDemo,
 		}
-		a.Threads = append([]*Thread{th}, a.Threads...)
-		if !th.IsDemo {
-			a.registerEngineThread(th)
-		}
+		a.publishNewThread(th)
 		pane := a.focusedPane()
 		a.openThreadInPane(pane, th.ID)
 		if openInTUI {
@@ -3705,10 +3533,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		Status:       StatusReady,
 		IsDemo:       repo.IsDemo,
 	}
-	a.Threads = append([]*Thread{th}, a.Threads...)
-	if !th.IsDemo {
-		a.registerEngineThread(th)
-	}
+	a.publishNewThread(th)
 	pane := a.focusedPane()
 	a.openThreadInPane(pane, th.ID)
 	if openInTUI {
@@ -3734,11 +3559,14 @@ func (a *App) togglePinThread(id string) {
 		return
 	}
 	next := !t.Pinned
-	if updated, ok := a.updateEngineThreadFields(t, core.UpdateThreadInput{Pinned: &next}); ok {
-		t.Pinned = updated.Pinned
+	if updated, err := a.withEngineThreadEchoMuted(func() (core.Thread, error) {
+		return a.workspaceMutator().SetThreadPinned(context.Background(), id, next)
+	}); err != nil {
+		return
 	} else {
-		t.Pinned = next
+		t.Pinned = updated.Pinned
 	}
+	a.markThreadViewSynced(id)
 	if !t.IsDemo {
 		a.savePreferences()
 	}
@@ -3788,21 +3616,12 @@ func (a *App) deleteSessionOnly(id string) {
 		t.Term = nil
 	}
 	t.closeAgentTUI()
-	title := t.displayTitle()
-	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.ID == id })
 	a.cleanupThreadState(id, t.WorktreePath)
-	a.removeThreadFromTabs(id)
-	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
-		a.ActiveThreadID = a.Threads[0].ID
-	} else if len(a.Threads) == 0 {
-		a.ActiveThreadID = ""
-	}
+	a.deleteThreadsCanonical(id)
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
-		a.deleteEngineThreadRecord(id)
 		a.savePreferences()
 	}
-	_ = title
 }
 
 func (a *App) forgetWorktree(id string) {
@@ -3820,7 +3639,7 @@ func (a *App) forgetWorktree(id string) {
 	isDemo := t.IsDemo
 
 	siblings := slices.Collect(func(yield func(*Thread) bool) {
-		for _, thread := range a.Threads {
+		for _, thread := range a.threads() {
 			if thread.isWorktree() && threadWorktreeKey(thread) == targetKey && !yield(thread) {
 				return
 			}
@@ -3831,7 +3650,7 @@ func (a *App) forgetWorktree(id string) {
 	}
 	// Deleting a worktree removes all sibling sessions sharing that worktree.
 	var removedIDs []string
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if !th.isWorktree() || threadWorktreeKey(th) != targetKey {
 			continue
 		}
@@ -3849,22 +3668,11 @@ func (a *App) forgetWorktree(id string) {
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.deleteWorktreeSidecar(targetKey)
-	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
-		return x.isWorktree() && threadWorktreeKey(x) == targetKey
-	})
-	for _, rid := range removedIDs {
-		a.removeThreadFromTabs(rid)
-	}
-	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
-		a.ActiveThreadID = a.Threads[0].ID
-	} else if len(a.Threads) == 0 {
-		a.ActiveThreadID = ""
+	if len(removedIDs) > 0 {
+		a.deleteThreadsCanonical(removedIDs...)
 	}
 	a.ActiveFileIdx = 0
 	if !isDemo {
-		for _, rid := range removedIDs {
-			a.deleteEngineThreadRecord(rid)
-		}
 		a.savePreferences()
 	}
 }
@@ -3879,7 +3687,7 @@ func (a *App) removeRepo(repoID string) {
 	repoName := repo.Name
 	isDemo := repo.IsDemo
 	var threads []*Thread
-	for _, thread := range a.Threads {
+	for _, thread := range a.threads() {
 		if thread.RepoID == repoID {
 			threads = append(threads, thread)
 		}
@@ -3889,7 +3697,7 @@ func (a *App) removeRepo(repoID string) {
 	}
 
 	var removedIDs []string
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.RepoID != repoID {
 			continue
 		}
@@ -3906,21 +3714,15 @@ func (a *App) removeRepo(repoID string) {
 		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
-	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.RepoID == repoID })
-	for _, tid := range removedIDs {
-		a.removeThreadFromTabs(tid)
+	if len(removedIDs) > 0 {
+		a.deleteThreadsCanonical(removedIDs...)
 	}
 	a.cleanupRepoState(repoID)
-	if !isDemo {
-		for _, tid := range removedIDs {
-			a.deleteEngineThreadRecord(tid)
-		}
-	}
 	_ = a.workspaceMutator().RemoveRepo(context.Background(), repoID)
 	a.reconcileWorkspaceInvalidation(true)
-	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
-		a.ActiveThreadID = a.Threads[0].ID
-	} else if len(a.Threads) == 0 {
+	if len(a.threads()) > 0 && a.threadByID(a.ActiveThreadID) == nil {
+		a.ActiveThreadID = a.threads()[0].ID
+	} else if len(a.threads()) == 0 {
 		a.ActiveThreadID = ""
 	}
 	a.ActiveFileIdx = 0
@@ -3938,7 +3740,7 @@ var coveCodenames = []string{
 
 func (a *App) nextCodenameSlug() string {
 	used := map[string]bool{}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		used[th.shortBranch()] = true
 		used[th.Branch] = true
 	}

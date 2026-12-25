@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/core"
@@ -92,6 +93,12 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	if !src.UpdatedAt.IsZero() {
 		dst.updatedAt = src.UpdatedAt
 	}
+	if src.TUIStartedAt != "" {
+		if ts, err := time.Parse(time.RFC3339Nano, src.TUIStartedAt); err == nil {
+			dst.tuiStartedAt = ts
+			dst.tuiUsed = true
+		}
+	}
 
 	if src.Messages != nil {
 		prevByID := make(map[string]*Message, len(dst.Messages))
@@ -105,6 +112,11 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 			msgs = append(msgs, applyEngineMessageView(prevByID[sm.ID], sm))
 		}
 		dst.Messages = msgs
+		if dst.Provider == ProviderCodex {
+			for _, m := range dst.Messages {
+				migrateCodexDirectives(m)
+			}
+		}
 	}
 	if dst.background == nil {
 		var running *Message
@@ -133,6 +145,9 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 				if prev.PermissionMode == "" && q.PermissionMode != "" {
 					prev.PermissionMode = q.PermissionMode
 				}
+				if len(prev.QuotedRefs) == 0 && len(q.QuotedFiles) > 0 {
+					prev.QuotedRefs = slices.Clone(q.QuotedFiles)
+				}
 				if len(prev.Attachments) == 0 && (len(q.AttachmentFiles) > 0 || len(q.ImageFiles) > 0) {
 					for _, p := range q.ImageFiles {
 						prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
@@ -147,6 +162,7 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 			qm := QueuedMessage{
 				ID:             q.ID,
 				Text:           q.Text,
+				QuotedRefs:     slices.Clone(q.QuotedFiles),
 				PermissionMode: q.PermissionMode,
 			}
 			for _, p := range q.ImageFiles {
@@ -198,9 +214,6 @@ func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
 		Params:         params,
 		State:          ApprovalPending,
 	})
-	th.Status = StatusWaiting
-	setIfDiff(th.statusSig, th.Status)
-	th.refreshRequestStatus()
 }
 
 // renderReposFromWorkspace touches repository Sidecars for the current
@@ -215,22 +228,27 @@ func (a *App) renderReposFromWorkspace() {
 	}
 }
 
-// removeRenderedThreads removes deleted real thread IDs from App.Threads and
-// closes any open tabs referencing them.
+// removeRenderedThreads drops Sidecar-owned views and closes any open tabs
+// referencing deleted thread IDs.
 func (a *App) removeRenderedThreads(ids []string) {
 	if a == nil || len(ids) == 0 {
 		return
 	}
-	drop := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		if id != "" {
-			drop[id] = true
+		if id == "" {
+			continue
 		}
-	}
-	a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool {
-		return th != nil && !th.IsDemo && drop[th.ID]
-	})
-	for _, id := range ids {
+		if sc := a.sidecarStore().threads[id]; sc != nil && sc.view != nil {
+			th := sc.view
+			if th.Term != nil {
+				th.Term.Close()
+				th.Term = nil
+			}
+			th.closeAgentTUI()
+			a.cleanupThreadState(th.ID, th.WorktreePath)
+		}
+		a.removeThreadView(id)
+		a.removeThreadFromTabs(id)
 		if a.ActiveThreadID == id {
 			a.ActiveThreadID = ""
 		}
@@ -271,9 +289,6 @@ func renderEngineApprovalResolved(th *Thread, ap core.Approval) bool {
 			}
 		}
 	}
-	if updated {
-		th.refreshRequestStatus()
-	}
 	return updated
 }
 
@@ -293,6 +308,29 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	dst.outcome = agent.TurnOutcome(src.Outcome)
 	dst.WorkDuration = src.WorkDuration
 	dst.timelineRecorded = src.TimelineRecorded()
+	if src.Outcome == string(agent.TurnFailed) && dst.lastError == "" {
+		if i := strings.LastIndex(src.Text, "\n\nError: "); i >= 0 {
+			dst.lastError = src.Text[i+len("\n\nError: "):]
+		} else if trimmed, ok := strings.CutPrefix(src.Text, "Error: "); ok {
+			dst.lastError = trimmed
+		}
+	}
+	if len(src.ChangedFiles) > 0 {
+		paths := make([]string, 0, len(src.ChangedFiles))
+		files := make([]*DiffFile, 0, len(src.ChangedFiles))
+		for _, cf := range src.ChangedFiles {
+			paths = append(paths, cf.Path)
+			files = append(files, &DiffFile{
+				Name:       cf.Name,
+				Path:       cf.Path,
+				ChangeKind: cf.ChangeKind,
+				Added:      cf.Added,
+				Deleted:    cf.Deleted,
+			})
+		}
+		collapsed := dst.InlineDiff != nil && dst.InlineDiff.Collapsed
+		dst.InlineDiff = &InlineDiffBlock{Paths: paths, Files: files, Collapsed: collapsed}
+	}
 	if src.BackgroundRun != nil {
 		run := *src.BackgroundRun
 		dst.backgroundRun = &run
@@ -433,10 +471,44 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 		}
 	}
 
+	if len(src.SavedQuestions) > 0 && len(dst.LiveQuestions) == 0 && dst.Questions == nil {
+		dst.restoreQuestions(src.SavedQuestions)
+	}
 	renderEngineQuestions(dst, src)
 
 	dst.syncSignals()
 	return dst
+}
+
+// migrateCodexDirectives cleans legacy persisted Codex ::browser-complete
+// directives into work-log status rows.
+func migrateCodexDirectives(m *Message) {
+	if m == nil || m.IsUser || !strings.Contains(m.Text, "::") {
+		return
+	}
+	clean, dirs := agent.ExtractCodexDirectives(m.Text)
+	if len(dirs) == 0 {
+		return
+	}
+	m.Text = clean
+	for _, d := range dirs {
+		if d.Title == "" {
+			continue
+		}
+		if m.Tools == nil {
+			m.Tools = &ToolCallGroup{}
+		}
+		if !slices.ContainsFunc(m.Tools.Items, func(it *ToolCallItem) bool {
+			return it != nil && it.Kind == "status" && it.Label == d.Title
+		}) {
+			m.Tools.Items = append(m.Tools.Items, &ToolCallItem{
+				ID:    "status-" + d.Title,
+				Kind:  "status",
+				Label: d.Title,
+			})
+		}
+	}
+	updateToolGroupLabel(m.Tools)
 }
 
 // renderEngineQuestions projects Engine-owned questionnaires onto UI question
@@ -551,94 +623,20 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 	}
 }
 
-// renderThreadFromEngine renders a single real thread (including full message
-// transcript) from App.Engine into App.Threads while preserving UI sidecars.
-// Demo fixture threads are never modified or removed.
+// renderThreadFromEngine refreshes one canonical thread's transient UI view
+// from the workspace read seam while preserving Sidecar ephemeral state.
 func (a *App) renderThreadFromEngine(threadID string) bool {
 	if a == nil || threadID == "" {
 		return false
 	}
-	if a.workspaceAdapter().ownsDemoThread(threadID) {
-		return false
-	}
-	reader := a.workspaceReader()
-	src, err := reader.ThreadByID(threadID)
-	if err != nil {
-		return false
-	}
-	a.sidecarStore().thread(threadID)
-	a.sidecarStore().pruneThreadMessages(threadID, src.Messages)
-	if a.renderedThreadRevisions == nil {
-		a.renderedThreadRevisions = make(map[string]uint64)
-	}
-	a.renderedThreadRevisions[threadID] = reader.ThreadRevision(threadID)
-	for i, th := range a.Threads {
-		if th != nil && th.ID == threadID {
-			if th.IsDemo {
-				return false
-			}
-			a.Threads[i] = applyEngineThreadView(th, src)
-			return true
-		}
-	}
-	a.Threads = append([]*Thread{applyEngineThreadView(nil, src)}, a.Threads...)
-	return true
+	return a.syncThreadView(threadID, true) != nil
 }
 
-// renderThreadsFromEngine renders real threads from the workspace read seam
-// while preserving UI sidecars and Demo Fixture views. It pulls per-ID values
-// instead of cloning the whole workspace transcript snapshot.
+// renderThreadsFromEngine refreshes transient thread views from per-ID
+// workspace reads, skipping unchanged thread revisions.
 func (a *App) renderThreadsFromEngine() {
 	if a == nil {
 		return
 	}
-	reader := a.workspaceReader()
-	ws := a.workspaceAdapter()
-	prevByID := make(map[string]*Thread, len(a.Threads))
-	var demos []*Thread
-	for _, th := range a.Threads {
-		if th == nil {
-			continue
-		}
-		if th.IsDemo || ws.ownsDemoThread(th.ID) {
-			demos = append(demos, th)
-			continue
-		}
-		prevByID[th.ID] = th
-	}
-	ids := reader.ThreadIDs()
-	next := make([]*Thread, 0, len(ids))
-	revisions := make(map[string]uint64, len(ids))
-	for _, id := range ids {
-		rev := reader.ThreadRevision(id)
-		if prev := prevByID[id]; prev != nil {
-			if cached, ok := a.renderedThreadRevisions[id]; ok && cached == rev {
-				a.sidecarStore().thread(id)
-				revisions[id] = rev
-				next = append(next, prev)
-				continue
-			}
-		}
-		st, err := reader.ThreadByID(id)
-		if err != nil {
-			continue
-		}
-		a.sidecarStore().thread(id)
-		a.sidecarStore().pruneThreadMessages(id, st.Messages)
-		revisions[id] = rev
-		demoThread := ws.ownsDemoThread(id)
-		th := applyEngineThreadView(prevByID[id], st)
-		if demoThread {
-			th.IsDemo = true
-		}
-		next = append(next, th)
-	}
-	a.renderedThreadRevisions = revisions
-	// Preserve demo fixtures loaded before the composite adapter knew them.
-	for _, demo := range demos {
-		if !ws.ownsDemoThread(demo.ID) {
-			next = append(next, demo)
-		}
-	}
-	a.Threads = next
+	a.syncThreadViewRevisions()
 }

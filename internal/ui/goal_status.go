@@ -120,7 +120,7 @@ func (a *App) resumeLimitedGoals(reading agent.Quota) {
 			return
 		}
 	}
-	for _, t := range a.Threads {
+	for _, t := range a.threads() {
 		if !t.resumeOnQuota || t.Provider != ProviderCodex || t.goal == nil || t.goal.Status != "usageLimited" {
 			continue
 		}

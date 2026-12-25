@@ -1051,10 +1051,7 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		IsDemo:       src.IsDemo,
 		Files:        cloneHandoffFiles(src),
 	}
-	a.Threads = append([]*Thread{th}, a.Threads...)
-	if !th.IsDemo {
-		a.registerEngineThread(th)
-	}
+	a.publishNewThread(th)
 	if pane == nil {
 		pane = a.focusedPane()
 	}
@@ -1145,10 +1142,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		Files:             src.Files,
 		Messages:          clonedMsgs,
 	}
-	a.Threads = append([]*Thread{th}, a.Threads...)
-	if !th.IsDemo {
-		a.registerEngineThread(th)
-	}
+	a.publishNewThread(th)
 	if pane == nil {
 		pane = a.focusedPane()
 	}

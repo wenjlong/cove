@@ -34,7 +34,7 @@ func TestResidentQueuedPromptRoundTrip(t *testing.T) {
 	p.Onboarded = true
 	p.Threads = []config.SavedThread{{ID: "thread", Workspace: "quick", Provider: "codex"}}
 	app.ApplyPreferences(path, p)
-	app.enqueueMessage(app.Threads[0], QueuedMessage{ID: "msg-24", Text: "synthetic", QuotedRefs: []string{"sample.txt"}, Attachments: []Attachment{{ID: "attachment", Path: "synthetic.png", IsImage: true}}})
+	app.enqueueMessage(app.threads()[0], QueuedMessage{ID: "msg-24", Text: "synthetic", QuotedRefs: []string{"sample.txt"}, Attachments: []Attachment{{ID: "attachment", Path: "synthetic.png", IsImage: true}}})
 	app.Close()
 	next := NewApp()
 	next.DisableLiveTerminal()
@@ -44,7 +44,7 @@ func TestResidentQueuedPromptRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.ApplyPreferences(path, saved)
-	q := next.Threads[0].Queue
+	q := next.threads()[0].Queue
 	if len(q) != 1 || q[0].ID != "msg-24" || len(q[0].Attachments) != 1 || !q[0].Attachments[0].IsImage || len(q[0].QuotedRefs) != 1 {
 		t.Fatalf("queue not restored: %+v", q)
 	}

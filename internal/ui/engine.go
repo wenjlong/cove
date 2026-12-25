@@ -26,6 +26,9 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.engineMu.Lock()
 	if a.Engine != nil {
 		eng := a.Engine
+		if a.Runner != nil {
+			eng.SetRunner(a.Runner)
+		}
 		a.engineMu.Unlock()
 		if enableHookServer && eng.HookServer() == nil {
 			_ = eng.EnsureHookServer(a.HookPort)

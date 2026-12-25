@@ -470,7 +470,6 @@ type Thread struct {
 	HandoffGoal       string
 	cacheGeneration   string
 	Unread            bool
-	manualUnread      bool // Runtime-only: true when explicitly marked unread by the user.
 	ID                string
 	RepoID            string
 	Title             string

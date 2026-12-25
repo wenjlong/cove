@@ -168,7 +168,7 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		return
 	}
 	changed := false
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if current != nil && !a.prMatchesWorkspace(th, raw, *current) {
 			continue
 		}
@@ -245,7 +245,7 @@ func (a *App) pollPriorCI(active map[string]bool) {
 	var due []commit
 	seen := make(map[commit]bool)
 	cutoff := time.Now().Add(-24 * time.Hour).Unix()
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		for _, msg := range th.Messages {
 			for _, w := range msg.CI {
 				k := commit{w.URL, w.Head}

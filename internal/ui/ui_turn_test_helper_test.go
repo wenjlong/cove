@@ -70,8 +70,8 @@ func (a *App) seedEngineForTest(eng *core.Engine) {
 			eng.UpsertRepo(engineRepoRecord(r))
 		}
 	}
-	for i := len(a.Threads) - 1; i >= 0; i-- {
-		th := a.Threads[i]
+	for i := len(a.threads()) - 1; i >= 0; i-- {
+		th := a.threads()[i]
 		if th == nil || th.IsDemo {
 			continue
 		}

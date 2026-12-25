@@ -18,6 +18,7 @@ type workspaceReader interface {
 	RepoRevision(repoID string) uint64
 	ThreadIDs() []string
 	ThreadByID(threadID string) (core.Thread, error)
+	HasThread(threadID string) bool
 	IndexRevision() uint64
 	ThreadRevision(threadID string) uint64
 }
@@ -170,6 +171,10 @@ func (w *engineWorkspaceAdapter) hasRepo(repoID string) bool {
 		return false
 	}
 	return eng.HasRepo(repoID)
+}
+
+func (w *engineWorkspaceAdapter) HasThread(threadID string) bool {
+	return w.hasThread(threadID)
 }
 
 func (w *engineWorkspaceAdapter) hasThread(threadID string) bool {

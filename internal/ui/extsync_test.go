@@ -81,10 +81,10 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 	if len(app.repos()) != 1 || app.repos()[0].Path != repoDir || app.repos()[0].ExternalSource != "t3code" {
 		t.Fatalf("unexpected repos after first sync: %+v", app.repos())
 	}
-	if len(app.Threads) != 1 {
-		t.Fatalf("expected 1 thread, got %d", len(app.Threads))
+	if len(app.threads()) != 1 {
+		t.Fatalf("expected 1 thread, got %d", len(app.threads()))
 	}
-	th := app.Threads[0]
+	th := app.threads()[0]
 	if th.SessionID != "codex-native-1" || th.Provider != ProviderCodex || th.ModelID != "gpt-5.4" || !th.Pinned {
 		t.Fatalf("unexpected imported thread metadata: %+v", th)
 	}
@@ -107,13 +107,13 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 		extsync.MessageSnapshot{ID: "m4", IsUser: false, Text: "Added Settings card."},
 	)
 	sum3 := app.applyExternalSnapshot(snap2)
-	if sum3.ThreadsUpdated != 1 || len(app.Threads[0].Messages) != 4 {
-		t.Fatalf("expected incremental update to 4 messages, summary=%+v len=%d", sum3, len(app.Threads[0].Messages))
+	if sum3.ThreadsUpdated != 1 || len(app.threads()[0].Messages) != 4 {
+		t.Fatalf("expected incremental update to 4 messages, summary=%+v len=%d", sum3, len(app.threads()[0].Messages))
 	}
 
 	// Local Cove edits (custom title + new local message) must never be clobbered by future pulls.
-	app.Threads[0].CustomTitle = "My Custom Title"
-	app.Threads[0].Messages = append(app.Threads[0].Messages, &Message{ID: app.nextID("msg"), IsUser: true, Text: "Local Cove reply"})
+	app.threads()[0].CustomTitle = "My Custom Title"
+	app.threads()[0].Messages = append(app.threads()[0].Messages, &Message{ID: app.nextID("msg"), IsUser: true, Text: "Local Cove reply"})
 	snap3 := snap2
 	snap3.Threads = append([]extsync.ThreadSnapshot(nil), snap2.Threads...)
 	snap3.Threads[0].Title = "External Renamed Title"
@@ -123,11 +123,11 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 		extsync.MessageSnapshot{ID: "m6", IsUser: false, Text: "External reply"},
 	)
 	_ = app.applyExternalSnapshot(snap3)
-	if app.Threads[0].CustomTitle != "My Custom Title" || app.Threads[0].Title != "Implement sync" {
-		t.Fatalf("expected custom title preserved, got title=%q custom=%q", app.Threads[0].Title, app.Threads[0].CustomTitle)
+	if app.threads()[0].CustomTitle != "My Custom Title" || app.threads()[0].Title != "Implement sync" {
+		t.Fatalf("expected custom title preserved, got title=%q custom=%q", app.threads()[0].Title, app.threads()[0].CustomTitle)
 	}
-	if len(app.Threads[0].Messages) != 5 || app.Threads[0].Messages[4].Text != "Local Cove reply" {
-		t.Fatalf("expected local Cove message preserved, got len=%d", len(app.Threads[0].Messages))
+	if len(app.threads()[0].Messages) != 5 || app.threads()[0].Messages[4].Text != "Local Cove reply" {
+		t.Fatalf("expected local Cove message preserved, got len=%d", len(app.threads()[0].Messages))
 	}
 
 	// Verify preferences persistence round-trip preserves external sync fields.
@@ -154,8 +154,8 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 	if len(reloaded.repos()) != 1 || reloaded.repos()[0].ExternalSource != "t3code" || reloaded.repos()[0].ExternalID != "p-1" {
 		t.Fatalf("reloaded repo missing external metadata: %+v", reloaded.repos())
 	}
-	if len(reloaded.Threads) != 1 || reloaded.Threads[0].ExternalID != "th-1" || reloaded.Threads[0].SessionID != "codex-native-1" {
-		t.Fatalf("reloaded thread missing external metadata: %+v", reloaded.Threads)
+	if len(reloaded.threads()) != 1 || reloaded.threads()[0].ExternalID != "th-1" || reloaded.threads()[0].SessionID != "codex-native-1" {
+		t.Fatalf("reloaded thread missing external metadata: %+v", reloaded.threads())
 	}
 }
 
@@ -225,8 +225,8 @@ func TestExternalSyncSettingsAndCommandPaletteFlow(t *testing.T) {
 	frameUntil(t, tester, "external sync finished", func() bool {
 		return !app.ExternalSync.Syncing && app.ExternalSync.LastSummary != nil
 	})
-	if len(app.repos()) != 1 || len(app.Threads) != 1 || app.Threads[0].SessionID != "claude-native-55" {
-		t.Fatalf("expected Orca repo & thread imported, repos=%d threads=%d", len(app.repos()), len(app.Threads))
+	if len(app.repos()) != 1 || len(app.threads()) != 1 || app.threads()[0].SessionID != "claude-native-55" {
+		t.Fatalf("expected Orca repo & thread imported, repos=%d threads=%d", len(app.repos()), len(app.threads()))
 	}
 	if !tester.HasText("已同步 1 个新项目、1 个新会话、更新 0 个会话。") {
 		t.Fatalf("expected sync summary rendered in Settings")

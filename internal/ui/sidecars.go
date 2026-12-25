@@ -20,7 +20,34 @@ type RepoSidecar struct {
 // thread ID. Canonical fields (title, status, queue, goal, metadata) live only
 // in the Workspace Engine read value, never here.
 type ThreadSidecar struct {
+	// ManualUnread records that the user explicitly marked this thread unread so
+	// foreground auto-clear leaves it alone. The visible unread badge itself
+	// still derives exclusively from the canonical workspace read.
 	ManualUnread bool
+
+	// view is the ephemeral UI runtime projection (messages rendering caches,
+	// terminals, diff editors, signals) for this thread ID. Canonical fields on
+	// it are refreshed from per-ID workspace reads whenever revision changes.
+	view     *Thread
+	revision uint64
+}
+
+// navigationSidecar owns ephemeral desktop navigation state: the open panes,
+// tabs, focus, active thread selection, and navigation history. It is never
+// persisted by the Sidecar store (Engine presentation keeps its own saved layout
+// conversion) and is pruned whenever its referenced thread IDs vanish.
+type navigationSidecar struct {
+	ActiveThreadID    string
+	NavHistory        []string
+	NavIdx            int
+	navigatingHistory bool
+	Panes             []*ChatPane
+	FocusedPane       int
+	chatLayout        *paneLayout
+}
+
+func newNavigationSidecar() *navigationSidecar {
+	return &navigationSidecar{}
 }
 
 // MessageSidecar stores ephemeral desktop state attached to one message ID.
@@ -37,17 +64,30 @@ type sidecarPruneResult struct {
 // It lazily creates entries keyed by repository, thread, and message IDs and
 // prunes orphans whenever the workspace index invalidates.
 type sidecarStore struct {
-	repos    map[string]*RepoSidecar
-	threads  map[string]*ThreadSidecar
-	messages map[string]map[string]*MessageSidecar
+	repos      map[string]*RepoSidecar
+	threads    map[string]*ThreadSidecar
+	messages   map[string]map[string]*MessageSidecar
+	navigation *navigationSidecar
 }
 
 func newSidecarStore() *sidecarStore {
 	return &sidecarStore{
-		repos:    make(map[string]*RepoSidecar),
-		threads:  make(map[string]*ThreadSidecar),
-		messages: make(map[string]map[string]*MessageSidecar),
+		repos:      make(map[string]*RepoSidecar),
+		threads:    make(map[string]*ThreadSidecar),
+		messages:   make(map[string]map[string]*MessageSidecar),
+		navigation: newNavigationSidecar(),
 	}
+}
+
+// nav returns the single ephemeral navigation Sidecar for the desktop session.
+func (s *sidecarStore) nav() *navigationSidecar {
+	if s == nil {
+		return newNavigationSidecar()
+	}
+	if s.navigation == nil {
+		s.navigation = newNavigationSidecar()
+	}
+	return s.navigation
 }
 
 func (s *sidecarStore) repo(id string) *RepoSidecar {

@@ -284,9 +284,9 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 	}
 
 	// Build lookup maps for existing threads.
-	threadByExt := make(map[string]*Thread, len(a.Threads))
-	threadBySession := make(map[string]*Thread, len(a.Threads))
-	for _, th := range a.Threads {
+	threadByExt := make(map[string]*Thread, len(a.threads()))
+	threadBySession := make(map[string]*Thread, len(a.threads()))
+	for _, th := range a.threads() {
 		if th.IsDemo {
 			continue
 		}
@@ -478,8 +478,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 			ExternalUpdatedAt: extUpdated,
 			ExternalMsgCount:  len(msgs),
 		}
-		a.Threads = append(a.Threads, th)
-		a.registerEngineThread(th)
+		a.publishNewThread(th)
 		threadByExt[extKey] = th
 		if th.SessionID != "" {
 			threadBySession[th.SessionID+"\x00"+wtPath] = th

@@ -20,7 +20,7 @@ func TestGoalComposer(t *testing.T) {
 	a.LocaleOverride = "en"
 	a.ThemeMode = 1
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Title: "Mock task", Provider: ProviderCodex, SessionID: "mock-session", Status: StatusReady}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}, agent.ProviderClaude: {Installed: true}}
@@ -158,7 +158,7 @@ func TestAdvertisedGoalCommand(t *testing.T) {
 	a.ShowOnboarding = false
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderClaude, SessionID: "mock-session", Status: StatusReady}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}}
@@ -222,7 +222,7 @@ func TestNativeGoalShortcuts(t *testing.T) {
 			a.ShowOnboarding = false
 			a.LocaleOverride = "en"
 			th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: tc.provider, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: tc.name}}}
-			a.Threads = []*Thread{th}
+			setTestThreads(a, th)
 			a.ActiveThreadID = th.ID
 			a.resetChatPanes()
 			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.Provider(tc.provider): {Installed: true}}
@@ -297,7 +297,7 @@ func TestGoalTerminalFallback(t *testing.T) {
 	a.LocaleOverride = "en"
 	a.ThemeMode = 2
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderHermes, SessionID: "mock-session", Status: StatusReady}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	tester := ui.NewTester(a.View, 1100, 740)
@@ -361,7 +361,7 @@ func TestDroidMissionDraft(t *testing.T) {
 	a.ShowOnboarding = false
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderDroid, SessionID: "mock-session", Status: StatusReady}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	tester := ui.NewTester(a.View, 1100, 740)
@@ -396,7 +396,7 @@ func TestBusyAgentGoalQueuesWithoutSteering(t *testing.T) {
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderKimi, SessionID: "mock-session", Status: StatusRunning, AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderKimi: {Installed: true}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	h := agent.NewRunHandle(func() {}, make(chan struct{}))
@@ -423,7 +423,7 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderClaude, SessionID: "mock-session", Status: StatusReady}
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	runner := &featureCaptureRunner{}
@@ -460,7 +460,7 @@ func TestRemoveDraftGoalPrefix(t *testing.T) {
 	a.LocaleOverride = "en"
 	saved := &agent.Goal{Status: "paused", Objective: "Original mock objective"}
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderCodex, Status: StatusReady, goal: saved}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	runner := &featureCaptureRunner{}
@@ -505,7 +505,7 @@ func TestCompactGoalComposer(t *testing.T) {
 	a.SidebarHidden = false
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderOpenCode, Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
 	th.Messages = []*Message{{ID: "mock-message", IsUser: true, Text: "Example"}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	tester := ui.NewTester(a.View, 880, 610)
@@ -553,7 +553,7 @@ func TestGoalEditorOnlyShowsObjective(t *testing.T) {
 			a.ShowOnboarding = false
 			a.LocaleOverride = "en"
 			th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: tc.provider, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: tc.command}}}
-			a.Threads = []*Thread{th}
+			setTestThreads(a, th)
 			a.ActiveThreadID = th.ID
 			a.resetChatPanes()
 			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.Provider(tc.provider): {Installed: true}}
@@ -642,7 +642,7 @@ func TestReportedGoalBanner(t *testing.T) {
 			a.ShowOnboarding = false
 			a.LocaleOverride = "en"
 			th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: p, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
-			a.Threads = []*Thread{th}
+			setTestThreads(a, th)
 			a.ActiveThreadID = th.ID
 			a.resetChatPanes()
 			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.Provider(p): {Installed: true}}
@@ -749,7 +749,7 @@ func TestGoalQuotaResume(t *testing.T) {
 	a.ShowOnboarding = false
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderCodex, SessionID: "mock-session", Status: StatusReady, goal: &agent.Goal{Objective: "mock task", Status: "usageLimited"}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
@@ -788,7 +788,7 @@ func TestGoalElapsedAndQuotaGuards(t *testing.T) {
 		t.Fatal(n)
 	}
 	th.goal.Status = "usageLimited"
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
 	a.quota.tracked = map[Provider]bool{ProviderCodex: true}
 	runner := &featureCaptureRunner{}
@@ -831,7 +831,7 @@ func TestGoalQueueIsolation(t *testing.T) {
 			a.DisableLiveTerminal()
 			defer a.Close()
 			th := &Thread{ID: "mock", Provider: ProviderOpenCode, SessionID: "mock-session", AvailableCommands: []agent.SlashCommand{{Name: "goal"}}, goal: &agent.Goal{ID: "a", Objective: "Example", Status: "active"}, Status: StatusRunning}
-			a.Threads = []*Thread{th}
+			setTestThreads(a, th)
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
 			msg := &Message{ID: "mock-msg"}
 			report := func(goal *agent.Goal) {
@@ -875,7 +875,7 @@ func TestGoalLiveControlSingleFlight(t *testing.T) {
 	a.ShowOnboarding = false
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Provider: ProviderCodex, Workspace: WorkspaceQuick, SessionID: "mock-session", Status: StatusRunning, goal: &agent.Goal{Objective: "Example", Status: "active"}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
@@ -911,7 +911,7 @@ func TestGoalBannerLifecycle(t *testing.T) {
 	a.ShowOnboarding = false
 	a.LocaleOverride = "en"
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderOpenCode, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.resetChatPanes()
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderOpenCode: {Installed: true}}

@@ -60,7 +60,7 @@ func (a *App) EnableLiveRuntime() {
 			a.syncRealRepoAsync(r)
 		}
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if !th.IsDemo && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
@@ -82,13 +82,12 @@ func (a *App) clearDemoData() {
 			break
 		}
 	}
-	var realThreads []*Thread
-	for _, th := range a.Threads {
-		if th != nil && !th.IsDemo {
-			realThreads = append(realThreads, th)
+	hadDemoThread := false
+	for _, th := range a.threads() {
+		if th != nil && th.IsDemo {
+			hadDemoThread = true
 		}
 	}
-	hadDemoThread := len(realThreads) != len(a.Threads)
 	clearedDemo := false
 	if ws := a.workspaceAdapter(); ws != nil && ws.demo != nil {
 		clearedDemo = ws.demo.Clear()
@@ -97,7 +96,6 @@ func (a *App) clearDemoData() {
 		return
 	}
 	if hadDemoThread || hadDemoRepo {
-		a.Threads = realThreads
 		a.resetChatPanes()
 	}
 	a.reconcileWorkspaceInvalidation(true)
@@ -119,7 +117,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	sc.ScanSeq++
 	seq := sc.ScanSeq
 	paths := make(map[string]string)
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
 			path := expandHome(th.WorktreePath)
 			paths[path] = path
@@ -207,8 +205,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					Status:       StatusReady,
 					IsDemo:       false,
 				}
-				a.Threads = append(a.Threads, th)
-				a.registerEngineThread(th)
+				a.publishNewThread(th)
 				a.refreshThreadDiffsAsync(th, nil, false)
 				changed = true
 			}
@@ -231,7 +228,7 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 		return
 	}
 	a.syncRealRepoAsync(repo)
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.RepoID == repo.ID && !th.IsDemo && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
@@ -240,7 +237,7 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 
 func (a *App) hasWorktreePath(p string) bool {
 	target := filepath.Clean(expandHome(p))
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if filepath.Clean(expandHome(th.WorktreePath)) == target {
 			return true
 		}
@@ -326,7 +323,7 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 	permissions := core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
 	sentExtra := extraThreadID == ""
 	ws := a.workspaceMutator()
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th == nil || th.Provider != prov {
 			continue
 		}
@@ -814,9 +811,9 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		}
 	}
 	if allDemo {
-		a.Threads = nil
 		a.ActiveThreadID = ""
 		a.workspaceAdapter().demo.Clear()
+		a.reconcileWorkspaceInvalidation(true)
 	}
 
 	subRels := repoSubRepoRels(info)
@@ -998,6 +995,11 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			th.runningMessage = nil
 			th.RunHandle = nil
 			th.Status = StatusReady
+			// The thread may already be registered with placeholder UI messages
+			// while the worktree was being created; clear canonical transcript
+			// and queue now that the Engine turn owns them.
+			a.persistEngineThreadTranscript(th)
+			a.persistEngineThreadQueue(th)
 			if !a.startEngineNewThreadTurn(nil, th, queued) {
 				errText := i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable")
 				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": errText})

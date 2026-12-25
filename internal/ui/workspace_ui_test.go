@@ -143,7 +143,7 @@ func TestWorkspaceUIDemoFixturesClearCleanlyOnLiveTransition(t *testing.T) {
 	if len(app.workspaceReader().Repos()) == 0 || len(app.workspaceReader().ThreadIDs()) == 0 {
 		t.Fatal("new app did not expose demo fixtures through the workspace seam")
 	}
-	app.sidecarStore().thread(app.Threads[0].ID)
+	app.sidecarStore().thread(app.threads()[0].ID)
 	app.clearDemoData()
 	tester.Frame()
 	if got := app.workspaceReader().Repos(); len(got) != 0 {

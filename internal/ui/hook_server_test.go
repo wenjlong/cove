@@ -59,7 +59,7 @@ func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
 		Status:       StatusReady,
 		WorktreePath: t.TempDir(),
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
 	wantURL := hs.ThreadURL(th.ID)
 	if got := app.hookThreadURL(th.ID); got != wantURL {

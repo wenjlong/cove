@@ -35,7 +35,7 @@ func (a *App) canStartHandoff(t *Thread, h *handoffInput) bool {
 	if h == nil || !h.matches(t) || a.threadByID(t.ID) != t || h.target == t.Provider || !a.canSelectAgent(h.target) || a.isRemovingWorktree(t) {
 		return false
 	}
-	for _, other := range a.Threads {
+	for _, other := range a.threads() {
 		if other != t && (!t.hasWorkspaceDir() || other.WorktreePath != t.WorktreePath) {
 			continue
 		}

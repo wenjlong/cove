@@ -67,7 +67,7 @@ func (a *App) inboxDotTone() string {
 		return "warning"
 	}
 	tone := ""
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		state := th.inboxState()
 		if state == "" {
 			continue
@@ -176,7 +176,7 @@ func (a *App) inboxItems() []inboxItem {
 			})
 		}
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		state := th.inboxState()
 		if state == "" {
 			continue

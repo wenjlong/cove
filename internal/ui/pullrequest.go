@@ -79,7 +79,7 @@ func (a *App) pollPRs() {
 		at  time.Time
 	}
 	var due []request
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		badge := a.currentPR(th)
 		if badge == nil || seen[badge.URL] {
 			continue

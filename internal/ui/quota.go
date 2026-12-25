@@ -59,7 +59,7 @@ func (a *App) clearAgentQuota(provider Provider) {
 	}
 	delete(a.quota.entries, provider)
 	if provider == ProviderCodex {
-		for _, th := range a.Threads {
+		for _, th := range a.threads() {
 			th.resumeOnQuota = false
 		}
 	}

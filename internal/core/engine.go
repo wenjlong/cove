@@ -2719,7 +2719,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 
 		var queue []queuedMessage
 		for _, q := range st.Queue {
-			msg := Message{ID: q.ID, Text: q.Text, Role: "user", AttachedSummary: q.AttachedSummary}
+			msg := Message{ID: q.ID, Text: q.Text, Role: "user", AttachedSummary: q.AttachedSummary, QuotedFiles: slices.Clone(q.QuotedFiles)}
 			for _, file := range q.Attachments {
 				if file.IsImage {
 					msg.ImageFiles = append(msg.ImageFiles, file.Path)
@@ -3080,7 +3080,14 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 	// An empty array lets clients clear cached queues and distinguish older hosts.
 	cp.QueuedMessages = make([]Message, 0, len(t.queue))
 	for _, queued := range t.queue {
-		cp.QueuedMessages = append(cp.QueuedMessages, queued.message)
+		qm := queued.message
+		if len(queued.input.QuotedFiles) > 0 {
+			qm.QuotedFiles = slices.Clone(queued.input.QuotedFiles)
+		}
+		if qm.PermissionMode == "" && strings.TrimSpace(queued.input.PermissionMode) != "" {
+			qm.PermissionMode = ParsePermissionMode(queued.input.PermissionMode)
+		}
+		cp.QueuedMessages = append(cp.QueuedMessages, qm)
 	}
 	if includeFull {
 		cp.Messages = slices.Clone(t.Messages)

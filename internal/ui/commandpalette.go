@@ -74,7 +74,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		repoByID[repos[i].ID] = &repos[i]
 	}
 	grpSessions := a.t("cmdPalette.groupSessions")
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		thread := th
 		repo := repoByID[thread.RepoID]
 		repoName := ""

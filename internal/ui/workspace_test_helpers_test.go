@@ -96,7 +96,25 @@ func promoteTestRepo(t *testing.T, app *App, repo Repo, update func(*core.Repo))
 	if app.ensureEngine() == nil {
 		t.Fatal("workspace engine unavailable")
 	}
-	if _, err := app.workspaceAdapter().adoptRealRepo(context.Background(), record); err != nil {
+	// Demo-Fixture threads belonging to a promoted repository must move to the
+	// Engine adapter before the demo repository removal prunes them.
+	ws := app.workspaceAdapter()
+	ctx := context.Background()
+	var migrate []*Thread
+	for _, th := range app.threads() {
+		if th != nil && th.RepoID == repo.ID && th.IsDemo {
+			migrate = append(migrate, th)
+		}
+	}
+	for _, th := range migrate {
+		rec := engineThreadRecord(app, th)
+		th.IsDemo = false
+		if _, err := ws.adoptRealThread(ctx, rec); err != nil {
+			t.Fatalf("adoptRealThread(%s): %v", th.ID, err)
+		}
+		app.installThreadView(th)
+	}
+	if _, err := ws.adoptRealRepo(ctx, record); err != nil {
 		t.Fatalf("adoptRealRepo(%s): %v", repo.ID, err)
 	}
 	app.reconcileWorkspaceInvalidation(true)
@@ -134,5 +152,86 @@ func persistTestThread(t *testing.T, app *App, th *Thread) {
 	t.Helper()
 	if !app.persistEngineThreadTranscript(th) {
 		t.Fatalf("persistEngineThreadTranscript(%s) failed", th.ID)
+	}
+}
+
+// setTestThreads replaces the synthetic workspace threads through the workspace
+// seam (Engine adapter for real IDs, Demo Fixture adapter for demos) and
+// installs their ephemeral Sidecar views. Tests should never poke private
+// projection fields directly.
+func setTestThreads(app *App, threads ...*Thread) {
+	if app == nil {
+		return
+	}
+	ws := app.workspaceAdapter()
+	ctx := context.Background()
+	app.muteEngineEcho(func() {
+		for _, id := range ws.ThreadIDs() {
+			if ws.HasThread(id) {
+				_ = ws.DeleteThread(ctx, id, false, false)
+			}
+		}
+	})
+	store := app.sidecarStore()
+	for id := range store.threads {
+		delete(store.threads, id)
+		delete(store.messages, id)
+	}
+	seedTestThreadsOrdered(app, threads...)
+	app.reconciledIndexRevision = ws.IndexRevision()
+}
+
+func appendTestThreads(app *App, threads ...*Thread) {
+	if app == nil || len(threads) == 0 {
+		return
+	}
+	seedTestThreadsOrdered(app, threads...)
+	app.reconciledIndexRevision = app.workspaceAdapter().IndexRevision()
+}
+
+func prependTestThreads(app *App, threads ...*Thread) {
+	if app == nil || len(threads) == 0 {
+		return
+	}
+	// New threads are prepended by the workspace adapters in registration order,
+	// so register in reverse to preserve the caller's visual order.
+	reversed := make([]*Thread, len(threads))
+	for i, th := range threads {
+		reversed[len(threads)-1-i] = th
+	}
+	seedTestThreadsOrdered(app, reversed...)
+	app.reconciledIndexRevision = app.workspaceAdapter().IndexRevision()
+}
+
+func clearTestThreads(app *App) {
+	setTestThreads(app)
+}
+
+func seedTestThreadsOrdered(app *App, threads ...*Thread) {
+	if app == nil {
+		return
+	}
+	ws := app.workspaceAdapter()
+	ctx := context.Background()
+	for i := len(threads) - 1; i >= 0; i-- {
+		th := threads[i]
+		if th == nil {
+			continue
+		}
+		if th.ID == "" {
+			th.ID = app.nextID("th")
+		}
+		if !th.IsDemo {
+			app.ensureEngine()
+		}
+		if !ws.HasThread(th.ID) {
+			record := engineThreadRecord(app, th)
+			if th.IsDemo {
+				_, _ = ws.demo.RegisterThread(ctx, record)
+			} else {
+				_, _ = ws.adoptRealThread(ctx, record)
+			}
+		}
+		app.installThreadView(th)
 	}
 }

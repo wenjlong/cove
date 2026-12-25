@@ -46,7 +46,7 @@ func (a *App) finishHistoryImport() {
 
 func (a *App) existingSessions(p Provider) map[string]bool {
 	seen := map[string]bool{}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th.Provider == p && th.SessionID != "" {
 			seen[th.SessionID] = true
 			if p == ProviderPi && filepath.IsAbs(th.SessionID) {
@@ -162,9 +162,8 @@ func (a *App) importSessions() {
 				}
 			}
 			if len(added) > 0 {
-				a.Threads = append(added, a.Threads...)
-				for _, th := range added {
-					a.registerEngineThread(th)
+				for i := len(added) - 1; i >= 0; i-- {
+					a.publishNewThread(added[i])
 				}
 				a.savePreferences()
 			}

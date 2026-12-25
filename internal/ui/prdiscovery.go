@@ -45,7 +45,7 @@ func (link *prWorktree) validate(pr git.PullRequest) {
 }
 
 func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if threadWorktreeKey(th) != key {
 			continue
 		}
@@ -68,7 +68,7 @@ func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
 // persistEngineWorktreePR mirrors the resolved shared-checkout PR badge onto
 // every Engine-owned thread in that worktree so remote views match desktop.
 func (a *App) persistEngineWorktreePR(key string) {
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if th == nil || th.IsDemo || threadWorktreeKey(th) != key {
 			continue
 		}
@@ -85,7 +85,7 @@ func (a *App) discoverPRs(refreshRepoID string) {
 		return
 	}
 	seen := make(map[string]bool)
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if !th.hasWorkspaceDir() || th.WorktreeCreating || (th.IsDemo && a.prs.find == nil) {
 			continue
 		}

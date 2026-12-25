@@ -367,7 +367,9 @@ func (e *Engine) StopTask(threadID, taskID string) bool {
 	return handle.StopTask(taskID)
 }
 
-// RemoveRepo unregisters a repository from the workspace without deleting files on disk.
+// RemoveRepo unregisters a repository from the workspace without deleting files
+// on disk. Threads that belong to the removed repository are removed from the
+// canonical index as well so desktop and remote views never show orphans.
 func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	e.mu.Lock()
 	idx := -1
@@ -381,11 +383,45 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		e.mu.Unlock()
 		return ErrRepoNotFound
 	}
+	removedRepo := e.repos[idx]
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
+	var removedThreadIDs []string
+	var stoppedRuns []*activeRun
+	removeThread := func(id string) {
+		if id == "" {
+			return
+		}
+		removedThreadIDs = append(removedThreadIDs, id)
+		if run := e.activeRuns[id]; run != nil {
+			stoppedRuns = append(stoppedRuns, run)
+		}
+		delete(e.activeRuns, id)
+		delete(e.dirtyThreads, id)
+		e.bumpThreadRevision(id)
+	}
+	e.threads = slices.DeleteFunc(e.threads, func(t *Thread) bool {
+		matches := t.RepoID == removedRepo.ID || t.RepoID == repoID ||
+			(removedRepo.Name != "" && (t.RepoName == removedRepo.Name || t.RepoID == removedRepo.Name))
+		if matches {
+			removeThread(t.ID)
+		}
+		return matches
+	})
+	e.prunePending = true
 	e.persistLocked()
-	e.bumpRepoRevision(repoID)
+	e.bumpRepoRevision(removedRepo.ID)
+	e.bumpIndexRevision()
 	e.mu.Unlock()
-	e.publishEvent("repo.removed", map[string]string{"repo_id": repoID})
+	for _, run := range stoppedRuns {
+		run.stop()
+	}
+	e.publishEvent("repo.removed", map[string]string{"repo_id": removedRepo.ID})
+	if len(removedThreadIDs) > 0 {
+		slices.Sort(removedThreadIDs)
+		e.publishEvent("workspace.updated", map[string]any{
+			"deleted_thread_ids": removedThreadIDs,
+		})
+	}
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,7 @@ func TestSidebarReusesSessionTabsAcrossPanes(t *testing.T) {
 			left := app.focusedPane()
 			leftTab := left.Tabs[1]
 			leftThread := app.threadByID(leftTab.ThreadID)
-			rightThread := app.Threads[2]
+			rightThread := app.threads()[2]
 			click(app.t("tab.splitChatLabel"))
 			right := app.focusedPane()
 			rightTab := right.currentTab()
@@ -87,8 +88,13 @@ func TestNestedChatPanes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 			original := app.Panes[0]
-			original.Tabs[0].CustomTitle = "Alpha"
-			original.Tabs[1].CustomTitle = "Beta"
+			for i, title := range []string{"Alpha", "Beta"} {
+				id := original.Tabs[i].ThreadID
+				if _, err := app.workspaceMutator().RenameThread(context.Background(), id, title); err != nil {
+					t.Fatalf("rename thread %d: %v", i, err)
+				}
+				app.syncThreadView(id, false)
+			}
 			app.Sync()
 			tester.Frame()
 

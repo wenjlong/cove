@@ -157,8 +157,8 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	// Clean up runtime/terminal state on thread views before Sidecar pruning
 	// drops their views.
 	store := a.sidecarStore()
-	for id, sc := range store.threads {
-		if sc == nil || sc.view == nil || aliveThreads[id] {
+	for _, sc := range store.threadViews() {
+		if sc == nil || sc.view == nil || aliveThreads[sc.view.ID] {
 			continue
 		}
 		th := sc.view

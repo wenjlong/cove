@@ -627,13 +627,21 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	for _, p := range a.Panes {
 		setIfDiff(p.activeTabKey, a.tabKey(p))
 		for _, tab := range p.Tabs {
+			a.reconcileTabComposer(tab)
 			tab.syncSignals()
 		}
 	}
 	for _, th := range a.threads() {
 		setIfDiff(th.statusSig, th.Status)
-		if syncAllMessages {
-			for _, msg := range th.Messages {
+		for _, msg := range th.Messages {
+			if msg == nil {
+				continue
+			}
+			if msg.sidecar == nil && msg.ID != "" {
+				msg.sidecar = a.sidecarStore().message(th.ID, msg.ID)
+			}
+			if syncAllMessages {
+				msg.syncEphemeralSidecar()
 				msg.syncSignals()
 			}
 		}
@@ -739,6 +747,13 @@ func (a *App) markChat() {
 		}
 		if th := a.threadByID(tab.ThreadID); th != nil {
 			for _, msg := range th.Messages {
+				if msg == nil {
+					continue
+				}
+				if msg.sidecar == nil && msg.ID != "" {
+					msg.sidecar = a.sidecarStore().message(th.ID, msg.ID)
+				}
+				msg.syncEphemeralSidecar()
 				msg.syncSignals()
 			}
 		}

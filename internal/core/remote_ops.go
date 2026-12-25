@@ -126,6 +126,7 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 		th.Messages = append(th.Messages, item.message, Message{
 			ID: assistantID, Role: "assistant", IsStreaming: true,
 		})
+		e.bumpTailMessageRevisionsLocked(threadID, th, 3)
 		th.Status = "running"
 		th.Snippet = "工作中…"
 		th.UpdatedAt = now
@@ -215,6 +216,7 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 					th.Messages = append(th.Messages, item.message, Message{
 						ID: assistantID, Role: "assistant", IsStreaming: true,
 					})
+					e.bumpTailMessageRevisionsLocked(threadID, th, 3)
 					th.Status = "running"
 					th.Snippet = "工作中…"
 					th.UpdatedAt = now
@@ -250,12 +252,14 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 				last.IsStreaming = false
 				cancelPendingQuestions(last.Questions)
 				last.Questions = nil
+				e.bumpMessageRevision(threadID, last.ID)
 			}
 		} else if len(th.Messages) > 0 {
 			if last := &th.Messages[len(th.Messages)-1]; last.IsStreaming {
 				last.IsStreaming = false
 				cancelPendingQuestions(last.Questions)
 				last.Questions = nil
+				e.bumpMessageRevision(threadID, last.ID)
 			}
 		}
 		startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments, false)

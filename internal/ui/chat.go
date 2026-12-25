@@ -134,7 +134,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						return len(t.Messages) > 0
 					})
 					scrollWrap.Children(func() {
-						st := tab.chatScroll()
+						st := a.chatScrollForTab(tab, t)
 						ui.DynamicOn(hasMessages.Get, func(nonEmpty bool) {
 							if !nonEmpty {
 								ui.Dynamic(func() {
@@ -149,7 +149,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							// an existing message do not mark ui.List stale and clear measured heights.
 							msgItems := ui.NewMemoFunc(func() []*Message {
 								a.trackChat(&t.outputRev)
-								return slices.Clone(t.Messages)
+								return t.Messages
 							}, slices.Equal)
 							list := ui.List(msgItems, func(m *Message) string {
 								return m.ID
@@ -1961,6 +1961,9 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
+	if m != nil {
+		a.bindMessageSidecar(t, m)
+	}
 	if m.HandoffFrom != "" && m.HandoffTo != "" {
 		ui.Row().Key("switch-divider-"+pane.ID+"-"+tab.ID+"-"+m.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(8, 0, 14, 0)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(pal.Border))
@@ -4037,7 +4040,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 				tab.LastTrayLines = len(t.TerminalLogs)
 			})
 
-			ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(tab.trayScroll()).Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
+			ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(a.trayScrollForTab(tab, t)).Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
 				ui.Dynamic(func() {
 					a.trackChat(&t.terminalRev)
 					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
@@ -4240,6 +4243,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
+	a.reconcileTabComposer(tab)
 	composerSig := tab.ensureComposerSig()
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v

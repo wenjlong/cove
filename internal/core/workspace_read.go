@@ -1,6 +1,8 @@
 package core
 
 import (
+	"reflect"
+	"strings"
 	"sync/atomic"
 )
 
@@ -36,6 +38,143 @@ func (e *Engine) HasRepo(repoID string) bool {
 		}
 	}
 	return false
+}
+
+// WorkspaceThreadHeaderByID pulls the canonical thread metadata without cloning
+// its transcript. Rendering composes messages separately through per-ID pulls.
+func (e *Engine) WorkspaceThreadHeaderByID(id string) (Thread, error) {
+	if e == nil {
+		return Thread{}, ErrThreadNotFound
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, t := range e.threads {
+		if t.ID != id {
+			continue
+		}
+		snapshot := cloneThread(t, false)
+		snapshot.Title = t.Title
+		snapshot.CustomTitle = t.customTitle
+		return snapshot, nil
+	}
+	return Thread{}, ErrThreadNotFound
+}
+
+// WorkspaceThreadMessageIDs returns the ordered canonical message identity
+// index for one thread without cloning message payloads.
+func (e *Engine) WorkspaceThreadMessageIDs(threadID string) []string {
+	if e == nil || threadID == "" {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, t := range e.threads {
+		if t.ID != threadID {
+			continue
+		}
+		ids := make([]string, 0, len(t.Messages))
+		for i := range t.Messages {
+			ids = append(ids, t.Messages[i].ID)
+		}
+		return ids
+	}
+	return nil
+}
+
+// WorkspaceThreadMessageByID pulls one immutable canonical message by ID.
+// Unchanged messages are never cloned by callers that use MessageRevision to
+// skip their reads.
+func (e *Engine) WorkspaceThreadMessageByID(threadID, messageID string) (Message, error) {
+	if e == nil || threadID == "" || messageID == "" {
+		return Message{}, ErrThreadNotFound
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, t := range e.threads {
+		if t.ID != threadID {
+			continue
+		}
+		for i := range t.Messages {
+			if t.Messages[i].ID != messageID {
+				continue
+			}
+			if i == len(t.Messages)-1 && e.activeRuns[threadID] == nil {
+				if message, ok := textQuestionMessage(t); ok {
+					presentMessage(&message)
+					return cloneNotificationMessage(message), nil
+				}
+			}
+			message := cloneNotificationMessage(t.Messages[i])
+			message.timelineRecorded = t.Messages[i].TimelineRecorded()
+			presentMessage(&message)
+			return message, nil
+		}
+		return Message{}, ErrMessageNotFound
+	}
+	return Message{}, ErrThreadNotFound
+}
+
+// MessageRevision returns the immutable per-message write revision. A UI can
+// skip re-pulling a message while this value is unchanged.
+func (e *Engine) MessageRevision(threadID, messageID string) uint64 {
+	if e == nil || threadID == "" || messageID == "" {
+		return 0
+	}
+	if v, ok := e.messageRevisions.Load(messageRevisionKey(threadID, messageID)); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
+}
+
+func messageRevisionKey(threadID, messageID string) string {
+	return threadID + "\x00" + messageID
+}
+
+func (e *Engine) bumpMessageRevision(threadID, messageID string) {
+	if e == nil || threadID == "" || messageID == "" {
+		return
+	}
+	v, _ := e.messageRevisions.LoadOrStore(messageRevisionKey(threadID, messageID), &atomic.Uint64{})
+	v.(*atomic.Uint64).Add(1)
+}
+
+func (e *Engine) bumpMessageRevisions(threadID string, msgs []Message) {
+	for i := range msgs {
+		e.bumpMessageRevision(threadID, msgs[i].ID)
+	}
+}
+
+func (e *Engine) bumpTailMessageRevisionsLocked(threadID string, th *Thread, n int) {
+	if e == nil || th == nil || n <= 0 {
+		return
+	}
+	start := len(th.Messages) - n
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(th.Messages); i++ {
+		e.bumpMessageRevision(threadID, th.Messages[i].ID)
+	}
+}
+
+// IsMessageNotFound reports whether err means the canonical message no longer
+// exists in its thread transcript.
+func IsMessageNotFound(err error) bool {
+	return err == ErrMessageNotFound || (err != nil && strings.Contains(err.Error(), "message not found"))
+}
+
+// MessagesEqual compares two canonical transcript messages for revision
+// bookkeeping, ignoring host-only cache pointers that carry no semantic value.
+func MessagesEqual(a, b Message) bool {
+	ca := cloneNotificationMessage(a)
+	cb := cloneNotificationMessage(b)
+	ca.timelineRecorded = a.TimelineRecorded()
+	cb.timelineRecorded = b.TimelineRecorded()
+	ca.activities = nil
+	cb.activities = nil
+	ca.saved = nil
+	cb.saved = nil
+	return reflect.DeepEqual(ca, cb)
 }
 
 // WorkspaceThreadByID pulls the canonical immutable read value for one thread.

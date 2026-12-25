@@ -179,6 +179,7 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 	snapshot := cloneThread(th, true)
 	e.bumpIndexRevision()
 	e.bumpThreadRevision(th.ID)
+	e.bumpMessageRevisions(th.ID, th.Messages)
 	e.mu.Unlock()
 	return snapshot, nil
 }
@@ -348,7 +349,19 @@ func (e *Engine) ReplaceThreadTranscript(threadID string, msgs []Message) error 
 		e.mu.Unlock()
 		return errors.New("thread has an active run")
 	}
+	oldByID := make(map[string]Message, len(th.Messages))
+	for _, m := range th.Messages {
+		if m.ID != "" {
+			oldByID[m.ID] = m
+		}
+	}
 	th.Messages = cloneMessages(msgs)
+	for _, m := range th.Messages {
+		if old, ok := oldByID[m.ID]; ok && MessagesEqual(old, m) {
+			continue
+		}
+		e.bumpMessageRevision(threadID, m.ID)
+	}
 	if len(th.Messages) > 0 {
 		th.Snippet = cleanSnippet(th.Messages)
 	}
@@ -447,6 +460,7 @@ func (e *Engine) PatchMessagePresentation(threadID, messageID string, in Message
 	e.markThreadDirtyLocked(threadID)
 	_ = e.persistThreadMessagesLocked(th)
 	e.bumpThreadRevision(threadID)
+	e.bumpMessageRevision(threadID, messageID)
 	e.mu.Unlock()
 	return nil
 }

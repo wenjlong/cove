@@ -8,7 +8,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
-	"cove/internal/i18n"
 )
 
 // usingBackgroundClient reports whether turns for t are executed by the
@@ -109,8 +108,7 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 	input := coreSendInputFromUI(t, msg)
 	userMsg, err := ws.SendMessage(context.Background(), t.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
-		a.markChat()
+		a.reportMutationFailure(t, err)
 		return true, false
 	}
 	_ = eng
@@ -200,8 +198,7 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 	input := coreSendInputFromUI(th, msg)
 	userMsg, err := ws.SendMessage(context.Background(), th.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
-		a.markChat()
+		a.reportMutationFailure(th, err)
 		return true
 	}
 	a.renderThreadFromEngine(th.ID)
@@ -239,8 +236,7 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 	input := coreSendInputFromUI(t, msg)
 	userMsg, err := ws.SendMessage(context.Background(), t.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
-		a.markChat()
+		a.reportMutationFailure(t, err)
 		return true
 	}
 	_, _ = ws.UpdateQueue(context.Background(), t.ID, userMsg.ID, engineQueueSteer)
@@ -294,7 +290,7 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 	input := coreSendInputFromUI(t, prompt)
 	userMsg, err := ws.SendMessage(context.Background(), t.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+		a.reportMutationFailure(t, err)
 		return false
 	}
 	ok, err := ws.UpdateQueue(context.Background(), t.ID, userMsg.ID, engineQueueSend)

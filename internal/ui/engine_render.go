@@ -32,10 +32,10 @@ func uiWorkspaceModeFromCore(mode string) WorkspaceMode {
 	}
 }
 
-// applyEngineThreadView updates dst (or allocates a new UI Thread) from src while
-// preserving ephemeral desktop UI sidecars (signals, terminals, diff editor
-// buffers, markdown caches, and collapsible expand/collapse flags).
-func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
+// applyEngineThreadHeader updates thread metadata from a canonical header read
+// while preserving ephemeral desktop UI sidecars (terminals, signals, diffs,
+// and transcript composition state).
+func applyEngineThreadHeader(dst *Thread, src core.Thread) *Thread {
 	if dst == nil {
 		dst = &Thread{ID: src.ID}
 	}
@@ -100,36 +100,7 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 		}
 	}
 
-	if src.Messages != nil {
-		prevByID := make(map[string]*Message, len(dst.Messages))
-		for _, m := range dst.Messages {
-			if m != nil && m.ID != "" {
-				prevByID[m.ID] = m
-			}
-		}
-		msgs := make([]*Message, 0, len(src.Messages))
-		for _, sm := range src.Messages {
-			msgs = append(msgs, applyEngineMessageView(prevByID[sm.ID], sm))
-		}
-		dst.Messages = msgs
-		if dst.Provider == ProviderCodex {
-			for _, m := range dst.Messages {
-				migrateCodexDirectives(m)
-			}
-		}
-	}
-	if dst.background == nil {
-		var running *Message
-		for i := len(dst.Messages) - 1; i >= 0; i-- {
-			if m := dst.Messages[i]; m != nil && m.ThinkingLive {
-				running = m
-				break
-			}
-		}
-		dst.runningMessage = running
-	}
-
-	if src.QueuedMessages != nil {
+	{
 		prevQueue := make(map[string]QueuedMessage, len(dst.Queue))
 		for _, q := range dst.Queue {
 			if q.ID != "" {
@@ -177,6 +148,41 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	}
 
 	setIfDiff(dst.statusSig, dst.Status)
+	return dst
+}
+
+// applyEngineThreadView updates dst (or allocates a new UI Thread) from a full
+// canonical thread read while preserving ephemeral desktop UI sidecars.
+func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
+	dst = applyEngineThreadHeader(dst, src)
+	if src.Messages != nil {
+		prevByID := make(map[string]*Message, len(dst.Messages))
+		for _, m := range dst.Messages {
+			if m != nil && m.ID != "" {
+				prevByID[m.ID] = m
+			}
+		}
+		msgs := make([]*Message, 0, len(src.Messages))
+		for _, sm := range src.Messages {
+			msgs = append(msgs, applyEngineMessageView(prevByID[sm.ID], sm))
+		}
+		dst.Messages = msgs
+		if dst.Provider == ProviderCodex {
+			for _, m := range dst.Messages {
+				migrateCodexDirectives(m)
+			}
+		}
+	}
+	if dst.background == nil {
+		var running *Message
+		for i := len(dst.Messages) - 1; i >= 0; i-- {
+			if m := dst.Messages[i]; m != nil && m.ThinkingLive {
+				running = m
+				break
+			}
+		}
+		dst.runningMessage = running
+	}
 	return dst
 }
 
@@ -238,7 +244,7 @@ func (a *App) removeRenderedThreads(ids []string) {
 		if id == "" {
 			continue
 		}
-		if sc := a.sidecarStore().threads[id]; sc != nil && sc.view != nil {
+		if sc := a.sidecarStore().lookupThread(id); sc != nil && sc.view != nil {
 			th := sc.view
 			if th.Term != nil {
 				th.Term.Close()
@@ -298,6 +304,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	if dst == nil {
 		dst = &Message{ID: src.ID}
 	}
+	dst.syncEphemeralSidecar()
 	dst.ID = src.ID
 	dst.IsUser = src.Role == "user"
 	dst.Text = src.Text
@@ -476,6 +483,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	}
 	renderEngineQuestions(dst, src)
 
+	dst.applyEphemeralSidecar()
 	dst.syncSignals()
 	return dst
 }
@@ -624,8 +632,18 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 }
 
 // renderThreadFromEngine refreshes one canonical thread's transient UI view
-// from the workspace read seam while preserving Sidecar ephemeral state.
+// from the workspace read seam using revision-driven per-ID pulls.
 func (a *App) renderThreadFromEngine(threadID string) bool {
+	if a == nil || threadID == "" {
+		return false
+	}
+	return a.syncThreadView(threadID, false) != nil
+}
+
+// reloadThreadFromEngine force-reloads one thread's canonical fields and
+// transcript from the workspace read seam (used to restore the last committed
+// canonical value after a failed mutation).
+func (a *App) reloadThreadFromEngine(threadID string) bool {
 	if a == nil || threadID == "" {
 		return false
 	}

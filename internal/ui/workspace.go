@@ -18,9 +18,13 @@ type workspaceReader interface {
 	RepoRevision(repoID string) uint64
 	ThreadIDs() []string
 	ThreadByID(threadID string) (core.Thread, error)
+	ThreadHeaderByID(threadID string) (core.Thread, error)
+	ThreadMessageIDs(threadID string) []string
+	ThreadMessageByID(threadID, messageID string) (core.Message, error)
 	HasThread(threadID string) bool
 	IndexRevision() uint64
 	ThreadRevision(threadID string) uint64
+	MessageRevision(threadID, messageID string) uint64
 }
 
 // workspaceMutator is the UI-owned typed semantic mutation seam. Mutations
@@ -163,6 +167,38 @@ func (w *engineWorkspaceAdapter) ThreadByID(threadID string) (core.Thread, error
 		return core.Thread{}, err
 	}
 	return eng.WorkspaceThreadByID(threadID)
+}
+
+func (w *engineWorkspaceAdapter) ThreadHeaderByID(threadID string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	return eng.WorkspaceThreadHeaderByID(threadID)
+}
+
+func (w *engineWorkspaceAdapter) ThreadMessageIDs(threadID string) []string {
+	eng, err := w.active()
+	if err != nil {
+		return nil
+	}
+	return eng.WorkspaceThreadMessageIDs(threadID)
+}
+
+func (w *engineWorkspaceAdapter) ThreadMessageByID(threadID, messageID string) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	return eng.WorkspaceThreadMessageByID(threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) MessageRevision(threadID, messageID string) uint64 {
+	eng, err := w.active()
+	if err != nil {
+		return 0
+	}
+	return eng.MessageRevision(threadID, messageID)
 }
 
 func (w *engineWorkspaceAdapter) hasRepo(repoID string) bool {

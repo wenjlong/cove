@@ -55,6 +55,7 @@ func (e *Engine) ApplyCIResult(threadID string, in CIResult) (bool, error) {
 			}
 		}
 		if msgChanged {
+			e.bumpMessageRevision(threadID, msg.ID)
 			e.markThreadDirtyLocked(threadID)
 			_ = e.persistThreadMessagesLocked(th)
 		}

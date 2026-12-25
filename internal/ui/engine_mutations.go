@@ -547,6 +547,20 @@ func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool
 	return eng
 }
 
+// reportMutationFailure shows feedback for a rejected semantic mutation and
+// restores the transient thread view from the last committed canonical value.
+func (a *App) reportMutationFailure(th *Thread, err error) {
+	if a == nil || err == nil {
+		return
+	}
+	if th != nil && th.ID != "" {
+		a.reloadThreadFromEngine(th.ID)
+	}
+	a.toast(i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()}))
+	a.markChat()
+	a.markSidebar()
+}
+
 // persistEngineThreadTranscript writes a host-mutated transcript (TUI capture,
 // message edit, background-run client mode) through the Engine single writer.
 func (a *App) persistEngineThreadTranscript(t *Thread) bool {
@@ -554,11 +568,16 @@ func (a *App) persistEngineThreadTranscript(t *Thread) bool {
 		return false
 	}
 	if _, err := a.ensureEngineThread(t); err != nil {
+		a.reportMutationFailure(t, err)
 		return false
 	}
 	var err error
 	a.muteEngineEcho(func() { err = a.workspaceMutator().ReplaceThreadTranscript(t.ID, engineMessagesFromView(t)) })
-	return err == nil
+	if err != nil {
+		a.reportMutationFailure(t, err)
+		return false
+	}
+	return true
 }
 
 func (a *App) persistEngineThreadQueue(t *Thread) bool {
@@ -566,13 +585,18 @@ func (a *App) persistEngineThreadQueue(t *Thread) bool {
 		return false
 	}
 	if _, err := a.ensureEngineThread(t); err != nil {
+		a.reportMutationFailure(t, err)
 		return false
 	}
 	var err error
 	a.muteEngineEcho(func() {
 		err = a.workspaceMutator().ReplaceThreadQueue(t.ID, engineQueueMessagesFromView(t))
 	})
-	return err == nil
+	if err != nil {
+		a.reportMutationFailure(t, err)
+		return false
+	}
+	return true
 }
 
 func (a *App) registerEngineThread(t *Thread) *core.Engine {

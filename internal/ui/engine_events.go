@@ -38,18 +38,9 @@ func (a *App) onEngineEvent(ev core.Event) {
 			a.markSidebar()
 		})
 	case "workspace.updated":
-		var deletedIDs []string
-		if p, ok := ev.Payload.(map[string]any); ok {
-			if ids, ok := p["deleted_thread_ids"].([]string); ok {
-				deletedIDs = slices.Clone(ids)
-			} else if id, ok := p["deleted_thread_id"].(string); ok && id != "" {
-				deletedIDs = []string{id}
-			}
-		}
+		// Workspace index/revision reconciliation owns deletion effects rather
+		// than payload-specific event handlers.
 		a.postOnUI(func() {
-			if len(deletedIDs) > 0 {
-				a.removeRenderedThreads(deletedIDs)
-			}
 			a.reconcileWorkspaceInvalidation(true)
 			a.markSidebar()
 			a.markTabs()

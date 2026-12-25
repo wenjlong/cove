@@ -1741,6 +1741,7 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 			if statusErr == nil {
 				if a.setThreadDiffsCanonical(th, files) {
 					th.Files = files
+					th.syncEphemeralSidecar()
 				}
 			}
 			if a.ActiveThreadID != th.ID || reqSeq != a.previewRequestSeq {
@@ -1840,14 +1841,15 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 		a.postOnUI(func() {
 			if a.setThreadDiffsCanonical(th, files) {
 				th.Files = files
+				th.syncEphemeralSidecar()
 			}
 			a.overlaps.nextIdle = time.Time{}
 			if snapshot != nil && attachToMsg.InlineDiff == nil {
 				changedFiles := coreDiffFilesFromInlineBlock(snapshot)
 				if a.setMessageChangedFilesCanonical(th, attachToMsg, changedFiles) {
-					attachToMsg.InlineDiff = snapshot
+					attachToMsg.setInlineDiff(snapshot)
 					if cur := threadMessageByID(a.threadByID(th.ID), attachToMsg.ID); cur != nil && cur != attachToMsg {
-						cur.InlineDiff = snapshot
+						cur.setInlineDiff(snapshot)
 					}
 					a.savePreferences()
 				}
@@ -2248,11 +2250,13 @@ func (th *Thread) closeAgentTUI() <-chan struct{} {
 		th.cacheGeneration = rand.Text()
 	}
 	if th.AgentTerm == nil {
+		th.syncEphemeralSidecar()
 		return nil
 	}
 	th.sessionRelease = th.AgentTerm.Done()
 	th.AgentTerm.Close()
 	th.AgentTerm = nil
+	th.syncEphemeralSidecar()
 	return th.sessionRelease
 }
 
@@ -2287,6 +2291,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			a.savePreferences()
 		}
 	}
+	th.syncEphemeralSidecar()
 	// Release any warm pooled ACP worker before the interactive TUI mutates
 	// the session on disk, and force subsequent Chat turns to reload fresh.
 	a.closeThreadAgentWorker(th.ID)
@@ -2314,6 +2319,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	// installation-dependent arguments.
 	previewSpec, _ := agent.BuildInteractiveCommand(req, false)
 	th.AgentTermCmd = previewSpec.Display
+	th.syncEphemeralSidecar()
 
 	open := a.openAgentTerminal
 	if open == nil || th.WorktreeCreating {
@@ -2340,6 +2346,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	th.cancelTUIStart = cancel
 	th.AgentTermErr = ""
+	th.syncEphemeralSidecar()
 	released := th.sessionRelease
 
 	// CLI lookup and Ghostty library loading can block the window's event loop.
@@ -2376,6 +2383,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			if err != nil {
 				cancel()
 				th.AgentTermErr = err.Error()
+				th.syncEphemeralSidecar()
 				a.toast(i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()}))
 				return
 			}
@@ -2388,6 +2396,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			th.AgentTerm = term
 			th.agentTermToken = sessionToken
 			th.TerminalLogs = append(th.TerminalLogs, "$ "+spec.Display)
+			th.syncEphemeralSidecar()
 			if term != nil {
 				doneCh := term.Done()
 				go func() {
@@ -2404,6 +2413,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 							th.AgentTerm = nil
 							th.agentTermToken = ""
 							th.cacheGeneration = rand.Text()
+							th.syncEphemeralSidecar()
 							a.markChat()
 						}
 						a.syncThreadFromTUIAsync(th, false)

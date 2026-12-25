@@ -40,7 +40,7 @@ cove/
 
 - `internal/ui/app.go`: root App state, shortcuts, layout, and actions.
 - `internal/ui/workspace.go`: UI-owned `workspaceReader` / `workspaceMutator` seam, Engine adapter, Demo Fixture adapter, and composite ID routing.
-- `internal/ui/sidecars.go`: single UI-thread Sidecar store keyed by repo/thread/message ID with index-driven pruning.
+- `internal/ui/sidecars.go`: single UI-thread Sidecar store keyed by repo/thread/message ID with index-driven pruning. Sidecars own ephemeral terminals, TUI capture/cancellation state, diff editor buffers and previews, expanded work-log state, drafts/scroll, and rich rendering caches; none are persisted or synced.
 - `internal/ui/background_journal.go`: `core.RunJournal` adapter routing background-client turns through the Workspace Engine.
 - `internal/ui/engine*.go`: desktop adapter/projection onto `internal/core` (`*core.Engine`).
 - `internal/ui/chat.go`, `sidebar.go`, `diffpanel.go`, `settings.go`, `onboarding.go`: primary workspace surfaces.

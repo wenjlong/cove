@@ -246,6 +246,7 @@ type ToolCallItem struct {
 	cachedDisplayKey toolDisplayCacheKey
 	cachedDisplay    resolvedToolDisplay
 	hasCachedDisplay bool
+	sidecar          *MessageSidecar
 }
 
 type toolDisplayCacheKey struct {
@@ -552,6 +553,9 @@ type Thread struct {
 	ExternalID        string
 	ExternalUpdatedAt string
 	ExternalMsgCount  int
+
+	// sidecar links this transient view to its Sidecar-owned ephemeral state.
+	sidecar *ThreadSidecar
 }
 
 const maxTerminalLogLines = 300
@@ -564,6 +568,7 @@ func (t *Thread) appendTerminalLog(lines ...string) {
 	if len(t.TerminalLogs) > maxTerminalLogLines {
 		t.TerminalLogs = append([]string(nil), t.TerminalLogs[len(t.TerminalLogs)-maxTerminalLogLines:]...)
 	}
+	t.syncEphemeralSidecar()
 }
 
 func (t *Thread) touchActivity() {

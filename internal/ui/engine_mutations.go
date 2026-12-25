@@ -73,10 +73,16 @@ func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
 // prepareEngineThreadForTurn ensures the Engine owns t before the Engine
 // decorates the outgoing request.
 func (a *App) prepareEngineThreadForTurn(t *Thread) *core.Engine {
+	if t == nil {
+		return nil
+	}
 	eng, err := a.ensureEngineThread(t)
 	if err != nil || eng == nil {
 		return nil
 	}
+	// Starting a new Chat turn supersedes any in-flight TUI capture sync on
+	// the same thread; cancel its ephemeral Sidecar cancellation token now.
+	t.cancelPendingTUISync()
 	return eng
 }
 

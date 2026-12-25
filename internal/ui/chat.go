@@ -1245,6 +1245,7 @@ func (a *App) renderTerminalSessionLink(pal components.Palette, tab *ChatTab, th
 			if th.SessionID == "" {
 				a.setThreadSession(th, id)
 				th.tuiUsed = true
+				th.syncEphemeralSidecar()
 				a.syncThreadFromTUIAsync(th, false)
 			}
 			tab.sessionLinkOpen.Set(false)

@@ -1,11 +1,15 @@
 package coveui
 
 import (
+	"context"
+	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	"cove/internal/core"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,6 +44,53 @@ type ThreadSidecar struct {
 	// canonical invalidations and tab moves.
 	ChatScroll *ui.ScrollState
 	TrayScroll *ui.ScrollState
+
+	// Terminal sessions, logs, and TUI capture/cancellation state. These are
+	// ephemeral OS/UI resources owned by the thread Sidecar and closed when the
+	// canonical thread ID vanishes.
+	TerminalLogs   []string
+	Term           *terminal.Terminal
+	TermErr        string
+	termOpening    bool
+	AgentTerm      *terminal.Terminal
+	AgentTermErr   string
+	AgentTermCmd   string
+	agentTermToken string
+	cancelTUIStart context.CancelFunc
+	tuiUsed        bool
+	tuiStartedAt   time.Time
+	tuiSyncSeq     uint64
+	cancelTUISync  context.CancelFunc
+	sessionRelease <-chan struct{}
+
+	// Diff editor buffers, diff list scroll, and per-thread preview buffer.
+	// Canonical diff metadata is pulled from the Workspace Engine; the rich
+	// editor state stays session-memory only in this Sidecar.
+	Files       []*DiffFile
+	diffScroll  *ui.ScrollState
+	PreviewFile *DiffFile
+	// MDPreviewMode overrides per relative path (true = rendered markdown).
+	MDPreviewMode map[string]bool
+
+	// Mirror fields track the last converged values so direct view and Sidecar
+	// mutations converge in both directions without clobbering each other.
+	mirrorTerminalLogs   []string
+	mirrorTerm           *terminal.Terminal
+	mirrorTermErr        string
+	mirrorTermOpening    bool
+	mirrorAgentTerm      *terminal.Terminal
+	mirrorAgentTermErr   string
+	mirrorAgentTermCmd   string
+	mirrorAgentTermToken string
+	mirrorCancelTUIStart uintptr
+	mirrorTUIUsed        bool
+	mirrorTUIStartedAt   time.Time
+	mirrorTUISyncSeq     uint64
+	mirrorCancelTUISync  uintptr
+	mirrorSessionRelease <-chan struct{}
+	mirrorFiles          []*DiffFile
+	mirrorDiffScroll     *ui.ScrollState
+	mirrorPreviewFile    *DiffFile
 
 	// view is the ephemeral UI runtime projection (messages rendering caches,
 	// terminals, diff editors, signals) for this thread ID. Canonical fields on
@@ -114,6 +165,38 @@ type MessageSidecar struct {
 	mdDisplayWorktree  string
 	mdDisplayStreaming bool
 	mdDisplayOut       string
+
+	// InlineDiff owns the message's rich changed-files card (editor buffers and
+	// turn snapshots). Canonical ChangedFiles metadata is refreshed from the
+	// Workspace Engine while rich buffers survive updates.
+	InlineDiff       *InlineDiffBlock
+	mirrorInlineDiff *InlineDiffBlock
+
+	// Rich tool-row rendering cache keyed by tool item ID.
+	toolDisplays map[string]cachedToolDisplay
+}
+
+type cachedToolDisplay struct {
+	key     toolDisplayCacheKey
+	display resolvedToolDisplay
+}
+
+func (s *MessageSidecar) toolDisplay(id string) (cachedToolDisplay, bool) {
+	if s == nil || id == "" || s.toolDisplays == nil {
+		return cachedToolDisplay{}, false
+	}
+	entry, ok := s.toolDisplays[id]
+	return entry, ok
+}
+
+func (s *MessageSidecar) setToolDisplay(id string, key toolDisplayCacheKey, display resolvedToolDisplay) {
+	if s == nil || id == "" {
+		return
+	}
+	if s.toolDisplays == nil {
+		s.toolDisplays = make(map[string]cachedToolDisplay)
+	}
+	s.toolDisplays[id] = cachedToolDisplay{key: key, display: display}
 }
 
 func reconcileBool(sidecar, view, mirror *bool) {
@@ -213,6 +296,21 @@ func (s *MessageSidecar) syncFromView(m *Message) {
 	reconcileBool(&s.ReasoningOpen, &reasoningOpen, &s.mirrorReasoningOpen)
 	reconcileBool(&s.ToolsOpen, &toolsOpen, &s.mirrorToolsOpen)
 	reconcileBool(&s.InlineDiffCollapsed, &inlineCollapsed, &s.mirrorInlineDiffCollapsed)
+
+	viewInlineChanged := m.InlineDiff != s.mirrorInlineDiff
+	sideInlineChanged := s.InlineDiff != s.mirrorInlineDiff
+	switch {
+	case viewInlineChanged:
+		s.InlineDiff = m.InlineDiff
+		s.mirrorInlineDiff = m.InlineDiff
+	case sideInlineChanged:
+		m.InlineDiff = s.InlineDiff
+		s.mirrorInlineDiff = s.InlineDiff
+	default:
+		if s.InlineDiff != nil {
+			m.InlineDiff = s.InlineDiff
+		}
+	}
 
 	m.WorkOpen = workOpen
 	m.WorkLiveCollapsed = workLive
@@ -340,6 +438,268 @@ func (s *MessageSidecar) applyToView(m *Message) {
 	if m.InlineDiff != nil {
 		m.InlineDiff.Collapsed = s.InlineDiffCollapsed
 	}
+	if s.InlineDiff != nil {
+		m.InlineDiff = s.InlineDiff
+		if m.InlineDiff != nil {
+			m.InlineDiff.Collapsed = s.InlineDiffCollapsed
+		}
+	}
+}
+
+func reconcileString(sidecar, view, mirror *string) {
+	v, s, m := *view, *sidecar, *mirror
+	viewChanged := v != m
+	sideChanged := s != m
+	switch {
+	case viewChanged:
+		*sidecar, *mirror, *view = v, v, v
+	case sideChanged:
+		*view, *mirror = s, s
+	default:
+		*view = s
+	}
+}
+
+func reconcileUint64(sidecar, view, mirror *uint64) {
+	v, s, m := *view, *sidecar, *mirror
+	viewChanged := v != m
+	sideChanged := s != m
+	switch {
+	case viewChanged:
+		*sidecar, *mirror, *view = v, v, v
+	case sideChanged:
+		*view, *mirror = s, s
+	default:
+		*view = s
+	}
+}
+
+func reconcileTime(sidecar, view, mirror *time.Time) {
+	v, s, m := *view, *sidecar, *mirror
+	viewChanged := !v.Equal(m)
+	sideChanged := !s.Equal(m)
+	switch {
+	case viewChanged:
+		*sidecar, *mirror, *view = v, v, v
+	case sideChanged:
+		*view, *mirror = s, s
+	default:
+		*view = s
+	}
+}
+
+func reconcilePointer[T any](sidecar, view, mirror **T) {
+	v, s, m := *view, *sidecar, *mirror
+	viewChanged := v != m
+	sideChanged := s != m
+	switch {
+	case viewChanged:
+		*sidecar, *mirror = v, v
+	case sideChanged:
+		*view, *mirror = s, s
+	default:
+		*view = s
+	}
+}
+
+func cancelFuncRef(fn context.CancelFunc) uintptr {
+	if fn == nil {
+		return 0
+	}
+	return reflect.ValueOf(fn).Pointer()
+}
+
+func reconcileCancelFunc(sidecar, view *context.CancelFunc, mirror *uintptr) {
+	s, v, m := *sidecar, *view, *mirror
+	vr, sr := cancelFuncRef(v), cancelFuncRef(s)
+	viewChanged := vr != m
+	sideChanged := sr != m
+	switch {
+	case viewChanged:
+		*sidecar, *mirror = v, vr
+	case sideChanged:
+		*view, *mirror = s, sr
+	default:
+		*view = s
+	}
+}
+
+func reconcileChannel(sidecar, view, mirror *<-chan struct{}) {
+	v, s, m := *view, *sidecar, *mirror
+	viewChanged := v != m
+	sideChanged := s != m
+	switch {
+	case viewChanged:
+		*sidecar, *mirror = v, v
+	case sideChanged:
+		*view, *mirror = s, s
+	default:
+		*view = s
+	}
+}
+
+func reconcileStringSlice(sidecar, view, mirror *[]string) {
+	viewChanged := !slices.Equal(*view, *mirror)
+	sideChanged := !slices.Equal(*sidecar, *mirror)
+	switch {
+	case viewChanged:
+		*sidecar = slices.Clone(*view)
+		*mirror = slices.Clone(*view)
+	case sideChanged:
+		*view = slices.Clone(*sidecar)
+		*mirror = slices.Clone(*sidecar)
+	}
+}
+
+func reconcileFilesSlice(sidecar, view, mirror *[]*DiffFile) {
+	viewChanged := !slices.Equal(*view, *mirror)
+	sideChanged := !slices.Equal(*sidecar, *mirror)
+	switch {
+	case viewChanged:
+		*sidecar = slices.Clone(*view)
+		*mirror = slices.Clone(*view)
+	case sideChanged:
+		*view = slices.Clone(*sidecar)
+		*mirror = slices.Clone(*sidecar)
+	}
+}
+
+// syncFromView reconciles Sidecar-owned terminal, TUI, and diff state with
+// the transient thread view in both directions. Direct view interactions and
+// external Sidecar mutations both converge without resetting the user's view.
+func (s *ThreadSidecar) syncFromView(t *Thread) {
+	if s == nil || t == nil {
+		return
+	}
+	s.view = t
+	t.sidecar = s
+	reconcileStringSlice(&s.TerminalLogs, &t.TerminalLogs, &s.mirrorTerminalLogs)
+	reconcilePointer(&s.Term, &t.Term, &s.mirrorTerm)
+	reconcileString(&s.TermErr, &t.TermErr, &s.mirrorTermErr)
+	reconcileBool(&s.termOpening, &t.termOpening, &s.mirrorTermOpening)
+	reconcilePointer(&s.AgentTerm, &t.AgentTerm, &s.mirrorAgentTerm)
+	reconcileString(&s.AgentTermErr, &t.AgentTermErr, &s.mirrorAgentTermErr)
+	reconcileString(&s.AgentTermCmd, &t.AgentTermCmd, &s.mirrorAgentTermCmd)
+	reconcileString(&s.agentTermToken, &t.agentTermToken, &s.mirrorAgentTermToken)
+	reconcileCancelFunc(&s.cancelTUIStart, &t.cancelTUIStart, &s.mirrorCancelTUIStart)
+	reconcileBool(&s.tuiUsed, &t.tuiUsed, &s.mirrorTUIUsed)
+	reconcileTime(&s.tuiStartedAt, &t.tuiStartedAt, &s.mirrorTUIStartedAt)
+	reconcileUint64(&s.tuiSyncSeq, &t.tuiSyncSeq, &s.mirrorTUISyncSeq)
+	reconcileCancelFunc(&s.cancelTUISync, &t.cancelTUISync, &s.mirrorCancelTUISync)
+	reconcileChannel(&s.sessionRelease, &t.sessionRelease, &s.mirrorSessionRelease)
+	reconcileFilesSlice(&s.Files, &t.Files, &s.mirrorFiles)
+	reconcilePointer(&s.diffScroll, &t.diffScroll, &s.mirrorDiffScroll)
+}
+
+// applyToView projects all Sidecar-owned ephemeral state onto a transient view.
+func (s *ThreadSidecar) applyToView(t *Thread) {
+	if s == nil || t == nil {
+		return
+	}
+	s.view = t
+	t.sidecar = s
+	t.TerminalLogs = s.TerminalLogs
+	t.Term = s.Term
+	t.TermErr = s.TermErr
+	t.termOpening = s.termOpening
+	t.AgentTerm = s.AgentTerm
+	t.AgentTermErr = s.AgentTermErr
+	t.AgentTermCmd = s.AgentTermCmd
+	t.agentTermToken = s.agentTermToken
+	t.cancelTUIStart = s.cancelTUIStart
+	t.tuiUsed = s.tuiUsed
+	t.tuiStartedAt = s.tuiStartedAt
+	t.tuiSyncSeq = s.tuiSyncSeq
+	t.cancelTUISync = s.cancelTUISync
+	t.sessionRelease = s.sessionRelease
+	t.Files = s.Files
+	t.diffScroll = s.diffScroll
+}
+
+// closeResources cancels TUI launches/syncs and closes live PTY sessions before
+// a vanished thread Sidecar is pruned.
+func (s *ThreadSidecar) closeResources() {
+	if s == nil {
+		return
+	}
+	if s.view != nil {
+		s.syncFromView(s.view)
+	}
+	s.tuiSyncSeq++
+	if s.cancelTUISync != nil {
+		s.cancelTUISync()
+		s.cancelTUISync = nil
+	}
+	if s.cancelTUIStart != nil {
+		s.cancelTUIStart()
+		s.cancelTUIStart = nil
+	}
+	if s.AgentTerm != nil {
+		s.AgentTerm.Close()
+		s.AgentTerm = nil
+	}
+	if s.Term != nil {
+		s.Term.Close()
+		s.Term = nil
+	}
+	s.agentTermToken = ""
+	s.TermErr = ""
+	s.AgentTermErr = ""
+	s.AgentTermCmd = ""
+	s.termOpening = false
+	s.sessionRelease = nil
+	s.tuiUsed = false
+	s.tuiStartedAt = time.Time{}
+	s.TerminalLogs = nil
+	s.Files = nil
+	s.diffScroll = nil
+	s.PreviewFile = nil
+	s.MDPreviewMode = nil
+	s.mirrorCancelTUIStart = 0
+	s.mirrorCancelTUISync = 0
+	s.mirrorAgentTerm = nil
+	s.mirrorTerm = nil
+	s.mirrorAgentTermToken = ""
+	s.mirrorSessionRelease = nil
+	s.mirrorTUISyncSeq = s.tuiSyncSeq
+	s.mirrorTUIUsed = false
+	s.mirrorTUIStartedAt = time.Time{}
+	s.mirrorTerminalLogs = nil
+	s.mirrorFiles = nil
+	s.mirrorDiffScroll = nil
+	s.mirrorPreviewFile = nil
+	if t := s.view; t != nil {
+		t.Term = nil
+		t.AgentTerm = nil
+		t.TermErr = ""
+		t.AgentTermErr = ""
+		t.AgentTermCmd = ""
+		t.termOpening = false
+		t.cancelTUIStart = nil
+		t.cancelTUISync = nil
+		t.agentTermToken = ""
+		t.sessionRelease = nil
+		t.tuiSyncSeq = s.tuiSyncSeq
+		t.tuiUsed = false
+		t.tuiStartedAt = time.Time{}
+		t.TerminalLogs = nil
+		t.Files = nil
+		t.diffScroll = nil
+	}
+}
+
+func (t *Thread) syncEphemeralSidecar() {
+	if t == nil || t.sidecar == nil {
+		return
+	}
+	t.sidecar.syncFromView(t)
+}
+
+func (t *Thread) applyEphemeralSidecar() {
+	if t == nil || t.sidecar == nil {
+		return
+	}
+	t.sidecar.applyToView(t)
 }
 
 // syncFromView delegates canonical message reconciliation to the attached
@@ -356,6 +716,18 @@ func (m *Message) applyEphemeralSidecar() {
 		return
 	}
 	m.sidecar.applyToView(m)
+}
+
+func (m *Message) setInlineDiff(block *InlineDiffBlock) {
+	if m == nil {
+		return
+	}
+	m.InlineDiff = block
+	if sc := m.sidecar; sc != nil {
+		sc.InlineDiff = block
+		sc.mirrorInlineDiff = block
+		sc.InlineDiffCollapsed = block != nil && block.Collapsed
+	}
 }
 
 type sidecarPruneResult struct {
@@ -567,29 +939,32 @@ func (s *sidecarStore) reconcile(reader workspaceReader) sidecarPruneResult {
 	if s == nil || reader == nil {
 		return result
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	aliveRepos := make(map[string]bool)
 	for _, repo := range reader.Repos() {
 		if repo.ID != "" {
 			aliveRepos[repo.ID] = true
 		}
 	}
+	aliveThreads := make(map[string]bool)
+	for _, id := range reader.ThreadIDs() {
+		if id != "" {
+			aliveThreads[id] = true
+		}
+	}
+	var toClose []*ThreadSidecar
+
+	s.mu.Lock()
 	for id := range s.repos {
 		if !aliveRepos[id] {
 			delete(s.repos, id)
 			result.Repos = append(result.Repos, id)
 		}
 	}
-	aliveThreads := make(map[string]bool)
-	for _, id := range reader.ThreadIDs() {
-		if id == "" {
-			continue
-		}
-		aliveThreads[id] = true
-	}
-	for id := range s.threads {
+	for id, sc := range s.threads {
 		if !aliveThreads[id] {
+			if sc != nil {
+				toClose = append(toClose, sc)
+			}
 			delete(s.threads, id)
 			delete(s.messages, id)
 			result.Threads = append(result.Threads, id)
@@ -602,6 +977,9 @@ func (s *sidecarStore) reconcile(reader workspaceReader) sidecarPruneResult {
 		}
 		th, err := reader.ThreadByID(threadID)
 		if err != nil {
+			if sc := s.threads[threadID]; sc != nil {
+				toClose = append(toClose, sc)
+			}
 			delete(s.messages, threadID)
 			delete(s.threads, threadID)
 			if !slices.Contains(result.Threads, threadID) {
@@ -624,6 +1002,13 @@ func (s *sidecarStore) reconcile(reader workspaceReader) sidecarPruneResult {
 			delete(s.messages, threadID)
 		}
 	}
+	s.mu.Unlock()
+
+	// Close ephemeral OS/UI resources outside the store lock so terminal
+	// close callbacks cannot re-enter the Sidecar store.
+	for _, sc := range toClose {
+		sc.closeResources()
+	}
 	return result
 }
 
@@ -632,6 +1017,9 @@ func (s *sidecarStore) reconcile(reader workspaceReader) sidecarPruneResult {
 // other, and drafts stay attached to the canonical thread ID.
 func (a *App) reconcileTabComposer(tab *ChatTab) {
 	if a == nil || tab == nil || tab.ThreadID == "" {
+		return
+	}
+	if !a.workspaceReader().HasThread(tab.ThreadID) {
 		return
 	}
 	sc := a.sidecarStore().thread(tab.ThreadID)

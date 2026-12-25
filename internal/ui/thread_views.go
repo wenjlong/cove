@@ -68,6 +68,7 @@ func (a *App) threadByID(id string) *Thread {
 		return nil
 	}
 	if sc.view != nil {
+		sc.syncFromView(sc.view)
 		return sc.view
 	}
 	return a.syncThreadView(id, false)
@@ -90,6 +91,10 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 	if !force && sc.view != nil && sc.revision == rev {
 		return sc.view
 	}
+	if sc.view != nil {
+		// Capture direct ephemeral view changes before canonical fields refresh.
+		sc.syncFromView(sc.view)
+	}
 	if !force && sc.view != nil {
 		// Message revisions can advance with the thread revision; pull only the
 		// changed header/messages by ID. No whole-workspace transcript clone.
@@ -100,7 +105,9 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 	}
 	th := applyEngineThreadHeader(sc.view, header)
 	th.IsDemo = a.workspaceAdapter().ownsDemoThread(id)
+	sc.syncFromView(th)
 	a.syncThreadMessages(id, sc, th, force)
+	sc.syncFromView(th)
 	sc.view = th
 	sc.revision = rev
 	return th
@@ -151,6 +158,7 @@ func (a *App) syncThreadMessages(threadID string, sc *ThreadSidecar, th *Thread,
 		}
 		scMsg := store.message(threadID, id)
 		if !force && prevMsg != nil && scMsg != nil && scMsg.loaded && scMsg.revision == reader.MessageRevision(threadID, id) {
+			scMsg.syncFromView(prevMsg)
 			if prevMsg.sidecar != scMsg {
 				prevMsg.sidecar = scMsg
 			}
@@ -227,6 +235,7 @@ func (a *App) installThreadView(th *Thread) *Thread {
 	sc := store.thread(th.ID)
 	sc.view = th
 	sc.revision = a.workspaceReader().ThreadRevision(th.ID)
+	sc.syncFromView(th)
 	for _, m := range th.Messages {
 		if m == nil || m.ID == "" {
 			continue
@@ -470,16 +479,6 @@ func (a *App) syncThreadViewRevisions() {
 	reader := a.workspaceReader()
 	for _, id := range reader.ThreadIDs() {
 		a.syncThreadView(id, false)
-	}
-}
-
-// removeThreadView drops one Sidecar-owned thread view when it vanished.
-func (a *App) removeThreadView(id string) {
-	if a == nil || id == "" {
-		return
-	}
-	if store := a.sidecarStore(); store != nil {
-		store.deleteThread(id)
 	}
 }
 

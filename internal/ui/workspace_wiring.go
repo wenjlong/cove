@@ -181,20 +181,15 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	}
 	a.knownThreadIDs = aliveThreads
 
-	// Clean up runtime/terminal state on thread views before Sidecar pruning
-	// drops their views.
+	// Clean up per-thread UI-only state on vanished views; the Sidecar store
+	// reconciliation below closes terminals, cancels TUI contexts, and prunes
+	// sidecars purely from index membership.
 	store := a.sidecarStore()
 	for _, sc := range store.threadViews() {
 		if sc == nil || sc.view == nil || aliveThreads[sc.view.ID] {
 			continue
 		}
-		th := sc.view
-		if th.Term != nil {
-			th.Term.Close()
-			th.Term = nil
-		}
-		th.closeAgentTUI()
-		a.cleanupThreadState(th.ID, th.WorktreePath)
+		a.cleanupThreadState(sc.view.ID, sc.view.WorktreePath)
 	}
 
 	result := store.reconcile(reader)
@@ -238,6 +233,7 @@ func (a *App) reconcileWorkspaceInvalidation(force bool) sidecarPruneResult {
 	}
 	if len(removedThreads) > 0 {
 		for id := range removedThreads {
+			a.cleanupThreadState(id, "")
 			a.removeThreadFromTabs(id)
 		}
 		// Fall back active thread selection using canonical index order.

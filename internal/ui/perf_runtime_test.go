@@ -124,7 +124,15 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 		Provider:  ProviderClaude,
 	}
 	appendTestThreads(app, th)
-	app.mdPreviewOverride = map[string]bool{th.ID + ":README.md": true, "other:README.md": true}
+	other := &Thread{
+		ID:        "th-quick-other",
+		Title:     "Quick other",
+		Workspace: WorkspaceQuick,
+		Provider:  ProviderClaude,
+	}
+	appendTestThreads(app, other)
+	app.sidecarStore().thread(th.ID).MDPreviewMode = map[string]bool{"README.md": true}
+	app.sidecarStore().thread(other.ID).MDPreviewMode = map[string]bool{"README.md": true}
 
 	app.deleteSessionOnly(th.ID)
 
@@ -136,11 +144,11 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for deleteSessionOnly to call Runner.CloseThread")
 	}
-	if _, ok := app.mdPreviewOverride[th.ID+":README.md"]; ok {
-		t.Fatal("expected mdPreviewOverride entry for deleted thread to be cleaned up")
+	if _, ok := app.sidecarStore().threads[th.ID]; ok {
+		t.Fatal("expected deleted thread sidecar with markdown preview mode to be pruned")
 	}
-	if !app.mdPreviewOverride["other:README.md"] {
-		t.Fatal("expected other thread mdPreviewOverride entry to remain intact")
+	if !app.sidecarStore().thread(other.ID).MDPreviewMode["README.md"] {
+		t.Fatal("expected other thread markdown preview mode to remain intact")
 	}
 }
 

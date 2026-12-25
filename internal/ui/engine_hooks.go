@@ -50,6 +50,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		th.AgentTermErr = ""
 		th.cancelPendingTUISync()
 		th.StartedAt = startedAt
+		th.syncEphemeralSidecar()
 		th.lastActivity = startedAt
 		th.resumeOnQuota = false
 		logPrompt := prompt
@@ -67,6 +68,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		hasGitDiffs = a.threadHasGitDiffs(th)
 		isMultiRepo, multiSubRepos = a.threadMultiSubRepos(th)
 		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), logPrompt))
+		th.syncEphemeralSidecar()
 		// Only TUI close rotates the warm-worker generation; expose that side
 		// effect to the Engine before it rebuilds the outgoing request.
 		if th.cacheGeneration != cacheGeneration && !th.IsDemo {
@@ -140,6 +142,7 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 		// keep stale command/error sidecars and running status aligned.
 		th.AgentTermCmd = ""
 		th.AgentTermErr = ""
+		th.syncEphemeralSidecar()
 		if th.StartedAt.IsZero() {
 			th.StartedAt = time.Now()
 		}
@@ -376,6 +379,7 @@ func (a *App) onEngineDiffChanges(threadID string, changes []git.FileChange) {
 	_ = a.runOnUISync(context.Background(), true, func() {
 		if th := a.engineCallbackThread(threadID); th != nil && !th.IsDemo {
 			th.Files = uiFiles
+			th.syncEphemeralSidecar()
 			a.markSidebar()
 			a.markDiff()
 		}

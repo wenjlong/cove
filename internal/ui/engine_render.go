@@ -366,33 +366,6 @@ func (a *App) renderReposFromWorkspace() {
 	}
 }
 
-// removeRenderedThreads drops Sidecar-owned views and closes any open tabs
-// referencing deleted thread IDs.
-func (a *App) removeRenderedThreads(ids []string) {
-	if a == nil || len(ids) == 0 {
-		return
-	}
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		if sc := a.sidecarStore().lookupThread(id); sc != nil && sc.view != nil {
-			th := sc.view
-			if th.Term != nil {
-				th.Term.Close()
-				th.Term = nil
-			}
-			th.closeAgentTUI()
-			a.cleanupThreadState(th.ID, th.WorktreePath)
-		}
-		a.removeThreadView(id)
-		a.removeThreadFromTabs(id)
-		if a.ActiveThreadID == id {
-			a.ActiveThreadID = ""
-		}
-	}
-}
-
 // applyEngineMessageView updates dst (or allocates a new UI Message) from src while
 // preserving UI signals, markdown caches, and collapsible open flags.
 func applyEngineMessageView(dst *Message, src core.Message) *Message {
@@ -420,18 +393,52 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	if len(src.ChangedFiles) > 0 {
 		paths := make([]string, 0, len(src.ChangedFiles))
 		files := make([]*DiffFile, 0, len(src.ChangedFiles))
+		prevFiles := make(map[string]*DiffFile)
+		if dst.InlineDiff != nil {
+			for _, f := range dst.InlineDiff.Files {
+				if f != nil && f.Path != "" {
+					prevFiles[f.Path] = f
+				}
+			}
+		}
+		if dst.sidecar != nil && dst.sidecar.InlineDiff != nil {
+			for _, f := range dst.sidecar.InlineDiff.Files {
+				if f != nil && f.Path != "" {
+					if _, ok := prevFiles[f.Path]; !ok {
+						prevFiles[f.Path] = f
+					}
+				}
+			}
+		}
 		for _, cf := range src.ChangedFiles {
 			paths = append(paths, cf.Path)
-			files = append(files, &DiffFile{
-				Name:       cf.Name,
-				Path:       cf.Path,
-				ChangeKind: cf.ChangeKind,
-				Added:      cf.Added,
-				Deleted:    cf.Deleted,
-			})
+			file := prevFiles[cf.Path]
+			if file == nil {
+				file = &DiffFile{Path: cf.Path}
+			}
+			file.Name = cf.Name
+			file.Path = cf.Path
+			file.ChangeKind = cf.ChangeKind
+			file.Added = cf.Added
+			file.Deleted = cf.Deleted
+			files = append(files, file)
 		}
 		collapsed := dst.InlineDiff != nil && dst.InlineDiff.Collapsed
-		dst.InlineDiff = &InlineDiffBlock{Paths: paths, Files: files, Collapsed: collapsed}
+		prevBlock := dst.InlineDiff
+		if prevBlock == nil && dst.sidecar != nil {
+			prevBlock = dst.sidecar.InlineDiff
+		}
+		block := &InlineDiffBlock{Paths: paths, Files: files, Collapsed: collapsed}
+		if prevBlock != nil {
+			block.Active = prevBlock.Active
+			block.listScroll = prevBlock.listScroll
+		}
+		dst.InlineDiff = block
+		if dst.sidecar != nil {
+			dst.sidecar.InlineDiff = block
+			dst.sidecar.mirrorInlineDiff = block
+			dst.sidecar.InlineDiffCollapsed = collapsed
+		}
 	}
 	applyEngineMessageApprovals(dst, src.Approvals)
 
@@ -481,6 +488,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 			if it == nil {
 				it = &ToolCallItem{ID: tl.ID}
 			}
+			it.sidecar = dst.sidecar
 			it.ID = tl.ID
 			it.ParentID = tl.ParentID
 			it.Kind = tl.Kind

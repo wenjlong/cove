@@ -184,6 +184,11 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	for _, run := range stoppedRuns {
 		run.stop()
 	}
+	if closer, ok := e.journal.(interface{ CloseThread(string) }); ok {
+		for _, id := range removedThreadIDs {
+			closer.CloseThread(id)
+		}
+	}
 	e.publishEvent("repo.removed", map[string]string{"repo_id": removedRepo.ID})
 	if len(removedThreadIDs) > 0 {
 		slices.Sort(removedThreadIDs)

@@ -147,7 +147,7 @@ func engineMessagesFromView(th *Thread) []core.Message {
 		message := engineMessageFromView(m)
 		message.QuestionHistory = m.questionHistoryFromView()
 		last := m == th.Messages[len(th.Messages)-1]
-		if last || th.background != nil {
+		if last {
 			for _, card := range th.pendingQuestionCards(m) {
 				if card.ReplyAsMessage {
 					message.AddAsyncQuestion(questionCardID(m, card), card.Questions, card.SourceText, card.SourceEnd)
@@ -211,19 +211,15 @@ func engineMessageFromView(m *Message) core.Message {
 		role = "user"
 	}
 	cm := core.Message{
-		ID:             m.ID,
-		Role:           role,
-		Text:           m.Text,
-		IsStreaming:    m.ThinkingLive,
-		AutoHandoff:    m.autoHandoff,
-		Outcome:        string(m.outcome),
-		WorkDuration:   m.WorkDuration,
-		HandoffFrom:    string(m.HandoffFrom),
-		HandoffTo:      string(m.HandoffTo),
-	}
-	if m.backgroundRun != nil {
-		run := *m.backgroundRun
-		cm.BackgroundRun = &run
+		ID:           m.ID,
+		Role:         role,
+		Text:         m.Text,
+		IsStreaming:  m.ThinkingLive,
+		AutoHandoff:  m.autoHandoff,
+		Outcome:      string(m.outcome),
+		WorkDuration: m.WorkDuration,
+		HandoffFrom:  string(m.HandoffFrom),
+		HandoffTo:    string(m.HandoffTo),
 	}
 	for _, card := range m.Approvals {
 		if card == nil {
@@ -583,28 +579,6 @@ func (a *App) persistEngineThreadTranscript(t *Thread) bool {
 func (a *App) registerEngineThread(t *Thread) *core.Engine {
 	eng, _ := a.ensureEngineThread(t)
 	return eng
-}
-
-// persistBackgroundThreadState writes background-run client state through the
-// Engine single writer. Background client mode keeps its own execution path but
-// Engine remains the canonical persisted thread store.
-func (a *App) persistBackgroundThreadState(th *Thread) {
-	if a == nil || th == nil || th.IsDemo {
-		return
-	}
-	eng := a.prepareEngineThreadForTurnWithStatus(th, true)
-	if eng == nil {
-		return
-	}
-	ws := a.workspaceMutator()
-	tui := ""
-	if !th.tuiStartedAt.IsZero() {
-		tui = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
-	}
-	a.muteEngineEcho(func() {
-		_, _ = ws.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui})
-		_ = ws.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-	})
 }
 
 // persistEngineTUIState records desktop TUI transcript capture and session

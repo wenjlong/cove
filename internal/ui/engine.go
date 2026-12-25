@@ -64,7 +64,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		DiffObserver:           a.onEngineDiffChanges,
 		DiffThrottle:           throttleDiffWorkerForEngine,
 		DeltaCoalesceWindow:    a.engineDeltaCoalesceWindow,
-		SessionCacheGeneration: a.background.sessionCacheGeneration,
+		SessionCacheGeneration: a.backgroundSessionCacheGeneration(),
 		OnTurnStart:            a.onEngineTurnStart,
 		OnTurnFinish:           a.onEngineTurnFinish,
 		OnPlan:                 a.onEnginePlan,

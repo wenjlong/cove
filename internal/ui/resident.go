@@ -45,7 +45,7 @@ func (a *App) StartResidentWorkspace() {
 	eng := a.ensureEngine()
 	d.lease.Serve(eng)
 	mgr := a.ensureBotsManager()
-	ctx := a.background.ctx
+	ctx := a.lifecycleContext()
 	a.updateResidentSync(a.MobileSyncEnabled)
 	go func() {
 		ticker := time.NewTicker(3 * time.Second)
@@ -94,7 +94,7 @@ func (a *App) updateResidentSync(pair bool) {
 	// Preserve toggle order even if the user closes the window immediately.
 	a.enqueuePersist(func() {
 		info, err := d.client.Sync(context.Background(), &settings)
-		if a.background.ctx.Err() != nil {
+		if a.lifecycleContext().Err() != nil {
 			return
 		}
 		a.postOnUI(func() {

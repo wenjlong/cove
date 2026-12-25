@@ -14,7 +14,6 @@ import (
 	"cove/internal/components"
 	"cove/internal/core"
 	"cove/internal/i18n"
-	"cove/internal/remote"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
@@ -3942,9 +3941,6 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	if ap.State != ApprovalPending {
 		return false
 	}
-	if t.background != nil && ap.HookApprovalID != "" {
-		return a.sendBackgroundAction(t, remote.DesktopAction{ApprovalID: ap.HookApprovalID, Decision: decision})
-	}
 	if handled, resolved := a.engineResolveApproval(t, ap, decision); handled {
 		if !resolved {
 			return false
@@ -4005,7 +4001,7 @@ func (a *App) approveToolCall(t *Thread, m *Message, ap *ApprovalCard, always bo
 	if always {
 		decision = agent.ApprovalAllowAlways
 	}
-	if !a.resolveApproval(t, m, ap, decision) || t.background != nil {
+	if !a.resolveApproval(t, m, ap, decision) {
 		return
 	}
 	cmd := strings.TrimPrefix(ap.Headline, "Run ")
@@ -4569,11 +4565,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 								goalDraft := agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Peek())
 								busy := isRunning && (goalDraft || !(hasDraft && t.monitoringTasks()))
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-									stopping := t.background != nil && t.background.stop.Load()
 									stopLabel := a.t("chat.stop")
-									if stopping {
-										stopLabel = a.t("chat.stopping")
-									}
 									if busy && hasDraft && cliInstalled {
 										submitLabel := a.t("chat.send")
 										if !codexGoalCommand(t, composerSig.Peek()) {
@@ -4595,7 +4587,6 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 											})
 										components.IconButton(pal, stopLabel, icons.stopSquare, false).
 											Key("comp-stop-icon-" + tab.ID).
-											Disabled(stopping).
 											OnClick(func() {
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)
@@ -4607,7 +4598,6 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									if busy {
 										components.PrimaryButton(pal, stopLabel, icons.stopSquare).
 											Key("comp-stop-" + tab.ID).
-											Disabled(stopping).
 											OnClick(func() {
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)

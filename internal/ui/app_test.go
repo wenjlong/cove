@@ -1036,9 +1036,6 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 			cancelled := false
 			handle := agent.NewRunHandle(func() { cancelled = true }, make(chan struct{}))
 			th.RunHandle = handle
-			if tc.background {
-				th.background = &backgroundRun{}
-			}
 			commands := make(chan string, 3)
 			app.openAgentTerminal = func(_ string, command, _ []string) (*terminal.Terminal, error) {
 				commands <- strings.Join(command, " ")
@@ -1073,11 +1070,7 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 				t.Fatal("terminal launched before the final event")
 			}
 			done := agent.Event{Kind: agent.EventDone}
-			if tc.background {
-				app.finishBackgroundRun(th, msg, th.background, turnDiffBaseline{}, done)
-			} else {
-				app.applyDesktopEventForTest(th, msg, done, nil, false)
-			}
+			app.applyDesktopEventForTest(th, msg, done, nil, false)
 			tester.Frame()
 			if tc.back {
 				if th.cancelTUIStart != nil || len(commands) != 0 || app.activeTab().ViewMode != 0 {

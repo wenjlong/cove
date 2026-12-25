@@ -62,32 +62,31 @@ func TestQuestionStatusAndHistory(t *testing.T) {
 	}
 }
 
-type feedQuestionClient struct{ backgroundFixture }
-
-func (*feedQuestionClient) Watch(_ context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-block", Questions: mockAsyncQuestion().Questions}, StructuredQuestion: true})
-	return nil
-}
-
 func TestBackgroundQuestionSidebar(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
-	a.EnableBackgroundRuns(&feedQuestionClient{})
-	defer a.background.disconnect()
-	th := a.activeThread()
-	th.IsDemo = false
-	m := &Message{ID: "mock-msg", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
-	th.Messages = []*Message{m}
-	r := a.attachBackgroundRun(th, m)
+	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	a.BackgroundRuns = true
+	client := &scriptedJournal{
+		watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Choose one."}})
+			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-block", Questions: mockAsyncQuestion().Questions}, StructuredQuestion: true})
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	a.EnableBackgroundRuns(client)
+	defer a.Close()
+	th, tab := prepareEngineTurnTestThread(a)
+	tester.Frame()
+	tab.ComposerInput = "which shape"
 	a.Sync()
 	tester.Frame()
-	if !threadMatchesSidebarFilter(th, 2, "") {
-		t.Fatal("expected running at start")
-	}
-	a.watchBackgroundRun(th, m, r, turnDiffBaseline{}, false, nil)
-	tester.Frame()
-	if !m.hasPendingQuestionRPC() || !threadMatchesSidebarFilter(th, 1, "") {
-		t.Fatal("background question not reflected by waiting filter")
-	}
+	a.sendMessageInTab(a.focusedPane(), tab)
+	frameUntil(t, tester, "background journal question waiting filter", func() bool {
+		return th.Status == StatusWaiting && len(th.Messages) == 2 &&
+			len(th.Messages[1].LiveQuestions) == 1 && th.Messages[1].LiveQuestions[0].engineQuestionID != "" &&
+			threadMatchesSidebarFilter(th, 1, "") && tester.HasText("Which shape?")
+	})
 }
 
 func TestAsyncQuestionPosition(t *testing.T) {

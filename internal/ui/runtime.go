@@ -26,6 +26,13 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
+func (a *App) setPreventSleep(on bool) {
+	a.PreventSleep = on
+	if runner, ok := a.Runner.(interface{ SetPreventSleep(bool) }); ok {
+		runner.SetPreventSleep(on)
+	}
+}
+
 // PrepareLiveWorkspace strips sample demo fixtures before window creation so
 // the first desktop frame never flashes mock repos, while letting
 // EnableLiveRuntime defer CLI/PATH probing until after the window is visible.
@@ -1024,101 +1031,6 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 	return ""
 }
 
-// launchBackgroundClientTurn runs a non-demo turn through the detached
-// background-run client service. Normal desktop and headless turns execute in
-// *core.Engine; this path stays local to background client mode.
-func (a *App) launchBackgroundClientTurn(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
-	if a == nil || th == nil || msg == nil || th.IsDemo || !a.usingBackgroundClient() {
-		return
-	}
-	if th.background != nil && th.RunHandle != nil {
-		th.RunHandle.Cancel()
-	}
-	th.cancelPendingTUISync()
-	terminalDone := th.closeAgentTUI()
-	// A preview or failed launch can also hold a now-stale resume command.
-	th.AgentTermCmd = ""
-	th.AgentTermErr = ""
-
-	th.Status = StatusRunning
-	now := time.Now()
-	th.StartedAt = now
-	th.lastActivity = now
-	th.resumeOnQuota = false
-	th.pendingGoal = th.goalControlKey(prompt)
-	th.Elapsed = "0m 00s"
-	msg.ThinkingLive = true
-	msg.activityComplete = false
-
-	var filePaths []string
-	for _, list := range files {
-		filePaths = append(filePaths, list...)
-	}
-	wtPath := a.effectiveWorkDir(th)
-	hasGitDiffs := a.threadHasGitDiffs(th)
-	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
-	baseBranch := th.BaseBranch
-	req := agent.RunRequest{
-		MonitorTasks: true,
-		Provider:     agent.Provider(th.Provider),
-		WorktreePath: wtPath,
-		Prompt:       slashCommandPrompt(th, prompt),
-		Images:       images,
-		Files:        filePaths,
-		SessionID:    th.SessionID,
-		ForkSession:  th.ForkPending && strings.TrimSpace(th.SessionID) != "",
-		Model:        th.ModelID,
-		Effort:       th.Effort,
-		ServiceTier:  th.ServiceTier,
-		Mode:         th.Mode,
-		ThreadID:     th.ID,
-
-		RequireResume:          th.ImportedDir != nil && th.SessionID != "",
-		ContextWindow:          th.ContextWindowID,
-		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
-	}
-	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
-		req.SessionGoal = th.goal
-	}
-	// Decorate only the outgoing request. The visible message, retry text
-	// and terminal log must never acquire another copy of the transcript.
-	if h := msg.handoff; h != nil {
-		req.Prompt = h.prompt(req.Prompt)
-		req.HandoffSnapshot = h.snapshot
-	}
-	if hookURL := a.hookThreadURL(th.ID); hookURL != "" {
-		req.HookURL = hookURL
-	}
-
-	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
-
-	startedAt := th.StartedAt
-	captureBaseline := func(ctx context.Context) turnDiffBaseline {
-		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if hasGitDiffs && wtPath != "" {
-			if acquireDiffWorker(ctx) != nil {
-				return baseline
-			}
-			defer releaseDiffWorker()
-			if isMultiRepo {
-				if changes, err := git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos); err == nil {
-					baseline.Snap = fileChangesSnapshot(changes)
-					baseline.Valid = true
-				}
-			} else {
-				baseline.Head = git.HeadSHA(ctx, wtPath)
-				baseline.ReflogCount = git.HeadReflogCount(ctx, wtPath)
-				if changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch); err == nil {
-					baseline.Snap = fileChangesSnapshot(changes)
-					baseline.Valid = true
-				}
-			}
-		}
-		return baseline
-	}
-	a.launchBackgroundRun(th, msg, req, terminalDone, captureBaseline)
-}
-
 type turnDiffBaseline struct {
 	Head        string
 	ReflogCount int
@@ -1127,9 +1039,10 @@ type turnDiffBaseline struct {
 	Valid       bool
 }
 
-// applyBackgroundClientEvent updates the UI projection for a turn executed by
-// the detached background-run client service.
-func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
+// applyAgentEventView updates a transient thread view from one agent event.
+// Production turns receive canonical Engine updates and re-render; this view
+// projection remains for stream-level UI fixtures.
+func (a *App) applyAgentEventView(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
 	// A follow-up moves runningMessage, but live task events still belong
 	// to the original reply. Route before syncing that reply's signals.
 	if th != nil && (ev.Kind == agent.EventToolUpdate || ev.Kind == agent.EventToolEnd) {
@@ -1152,9 +1065,6 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 		return
 	}
 	defer func() {
-		if th != nil && !th.IsDemo && a.usingBackgroundClient() {
-			a.persistBackgroundThreadState(th)
-		}
 		a.syncAgentEvent(th, msg, ev.Kind)
 	}()
 	wasMonitoring := th.monitoringTasks()
@@ -1346,11 +1256,9 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 			} else if ev.QuestionRequest != nil {
 				card.ID = a.nextID("q")
 				card.Responder = ev.QuestionRequest
-				card.backgroundPending = th.background != nil
 				msg.LiveQuestions = append(msg.LiveQuestions, card)
 			} else {
 				msg.Questions = card
-				card.backgroundPending = th.background != nil && ev.QuestionID != ""
 			}
 			if card.ReplyAsMessage || card.blocking(msg) {
 				a.notifyThreadQuestion(th, msg, card)
@@ -1669,10 +1577,9 @@ func (m *Message) clearAgentRequests() {
 			clear(card.Answers)
 		}
 		card.Responder = nil
-		card.backgroundPending = false
 	}
 	if m.Questions != nil {
-		m.Questions.backgroundPending = false
+		m.Questions.Responder = nil
 	}
 	for _, ap := range m.Approvals {
 		if ap.State == ApprovalPending {
@@ -2378,7 +2285,9 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	// Release any warm pooled ACP worker before the interactive TUI mutates
 	// the session on disk, and force subsequent Chat turns to reload fresh.
 	a.closeThreadAgentWorker(th.ID)
-	a.closeBackgroundThread(th)
+	if j := a.backgroundRunJournal(); j != nil && !th.IsDemo {
+		j.CloseThread(th.ID)
+	}
 	th.cacheGeneration = rand.Text()
 
 	dir := a.effectiveWorkDir(th)

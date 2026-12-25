@@ -204,10 +204,6 @@ func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
 		t.pendingGoal = key
 		bumpSig(t.goalRev)
 	}
-	if t.background != nil {
-		a.steerBackgroundRun(t, QueuedMessage{Text: text})
-		return
-	}
 	h := t.RunHandle
 	go func() {
 		ok := h.Steer(text, nil)

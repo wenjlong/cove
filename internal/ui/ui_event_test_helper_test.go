@@ -7,5 +7,5 @@ import "cove/internal/agent"
 // desktop hooks or the background-run client path; behavioural coverage for
 // the real seam lives in the WorkspaceBackend contract and App->Engine tests.
 func (a *App) applyDesktopEventForTest(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
-	a.applyBackgroundClientEvent(th, msg, ev, turnDiffBaseline{Snap: beforeDiffSnap, Valid: hasDiffBaseline})
+	a.applyAgentEventView(th, msg, ev, turnDiffBaseline{Snap: beforeDiffSnap, Valid: hasDiffBaseline})
 }

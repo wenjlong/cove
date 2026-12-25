@@ -314,7 +314,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showName := matchesQuery(q, nameTitle, nameDesc)
 	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
-	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
+	showBackground := a.backgroundRunJournal().hasClient() && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showSleep := matchesQuery(q, sleepTitle, sleepDesc, "sleep", "awake")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")

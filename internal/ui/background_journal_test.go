@@ -125,8 +125,8 @@ func TestBackgroundClientNewThreadRunsThroughWorkspaceEngine(t *testing.T) {
 	frameUntil(t, tester, "new background journal thread reply", func() bool {
 		return th.Status == StatusReady && len(th.Messages) >= 2 && th.Messages[len(th.Messages)-1].Text == "instant journal reply"
 	})
-	if th.background != nil || th.RunHandle != nil {
-		t.Fatal("new background journal thread used the legacy background path")
+	if th.RunHandle != nil {
+		t.Fatal("new background journal thread used a local handle")
 	}
 	canonical, err := app.workspaceReader().ThreadByID(th.ID)
 	if err != nil || len(canonical.Messages) < 2 {
@@ -172,8 +172,8 @@ func TestBackgroundClientTurnRunsThroughWorkspaceEngine(t *testing.T) {
 	frameUntil(t, tester, "background journal approval waiting", func() bool {
 		return th.Status == StatusWaiting && len(th.Messages) == 2 && th.Messages[1].Text == "journal first"
 	})
-	if th.background != nil || th.RunHandle != nil {
-		t.Fatal("background journal turn used the legacy UI background path")
+	if th.RunHandle != nil {
+		t.Fatal("background journal turn used a local handle")
 	}
 	canonical, err := app.ensureEngine().ThreadByID(th.ID)
 	if err != nil || canonical.Status != "waiting" || len(canonical.Messages) != 2 {

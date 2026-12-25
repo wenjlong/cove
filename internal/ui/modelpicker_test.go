@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -281,7 +282,15 @@ fi
 			thread := app.activeThread()
 			thread.Provider, thread.ModelID, thread.WorktreePath = provider, "", workspace
 			if newWorktree {
-				app.repoByID("repo-2").Path = workspace
+				cr, err := app.workspaceReader().RepoByID("repo-2")
+				if err != nil {
+					t.Fatalf("read repo-2: %v", err)
+				}
+				cr.Path = workspace
+				if _, err := app.workspaceMutator().UpsertRepo(context.Background(), cr); err != nil {
+					t.Fatalf("update repo-2 path: %v", err)
+				}
+				app.renderReposFromWorkspace()
 				if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
 					t.Fatal(err)
 				}

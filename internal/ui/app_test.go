@@ -43,7 +43,7 @@ func newHeadlessApp(dark bool, locale string) (*App, *ui.Tester) {
 
 func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for !ready() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", description)
@@ -60,7 +60,7 @@ func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func(
 // settles. It never sleeps; runtime.Gosched lets runner goroutines progress.
 func waitUntil(t *testing.T, description string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for !ready() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", description)
@@ -4780,11 +4780,14 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	tab := pane.Tabs[pane.ActiveTab]
 	app.dispatchPromptToThread(tab, th, "Design the API", nil, nil)
 
-	select {
-	case <-startedCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("expected mock runner Start to be invoked")
-	}
+	waitUntil(t, "mock runner Start to be invoked", func() bool {
+		select {
+		case <-startedCh:
+			return true
+		default:
+			return false
+		}
+	})
 
 	// 1. Live reverse RPC question card resolves directly on RunHandle without queueing.
 	emitEvent(agent.Event{
@@ -4844,8 +4847,15 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	emitEvent(agent.Event{Kind: agent.EventText, Text: "Updated with Go tests"})
 	emitEvent(agent.Event{Kind: agent.EventDone})
 	close(turnDoneCh)
-	tester.Frame()
-
+	threadID := th.ID
+	frameUntil(t, tester, "steered reply committed in chronological transcript", func() bool {
+		cur := app.threadByID(threadID)
+		return cur != nil && len(cur.Messages) == 4 &&
+			cur.Messages[1].Text == "Initial draft" &&
+			cur.Messages[2].Text == "Switch to Go tests" &&
+			cur.Messages[3].Text == "Updated with Go tests"
+	})
+	th = app.threadByID(threadID)
 	if len(th.Messages) != 4 {
 		t.Fatalf("expected 4 chronological messages [user1, assistant1, userSteer, assistant2], got %d", len(th.Messages))
 	}

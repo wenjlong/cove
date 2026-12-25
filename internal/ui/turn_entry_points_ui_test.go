@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,30 @@ import (
 	"cove/internal/core"
 	"cove/internal/remote"
 )
+
+// sameTestPath compares filesystem paths across Windows drive/case, slash, and
+// temp-directory alias differences between the test fixture and git output.
+func sameTestPath(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb || (runtime.GOOS == "windows" && strings.EqualFold(ca, cb)) {
+		return true
+	}
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	if errA == nil && errB == nil && os.SameFile(ai, bi) {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	ra, rb = filepath.Clean(ra), filepath.Clean(rb)
+	return ra == rb || (runtime.GOOS == "windows" && strings.EqualFold(ra, rb))
+}
 
 func TestTurnCreationEntryPointsLightAndDark(t *testing.T) {
 	for _, transport := range []struct {
@@ -165,17 +190,17 @@ func TestTurnCreationEntryPointsLightAndDark(t *testing.T) {
 								t.Fatalf("quick chat request/thread mismatch: req=%+v thread=%+v", req, th)
 							}
 						case NewSessionMainRepo:
-							if !th.isMainRepo() || filepath.Clean(req.WorktreePath) != filepath.Clean(repoDir) {
-								t.Fatalf("main repo request/thread mismatch: req=%+v thread=%+v", req, th)
+							if !th.isMainRepo() || !sameTestPath(req.WorktreePath, repoDir) {
+								t.Fatalf("main repo request/thread mismatch: req=%+v thread=%+v repoDir=%q", req, th, repoDir)
 							}
 						case NewSessionExistingWorktree:
-							if th.Workspace != WorkspaceWorktree || filepath.Clean(th.WorktreePath) != filepath.Clean(existingPath) ||
-								filepath.Clean(req.WorktreePath) != filepath.Clean(existingPath) {
-								t.Fatalf("existing worktree request/thread mismatch: req=%+v thread=%+v", req, th)
+							if th.Workspace != WorkspaceWorktree || !sameTestPath(th.WorktreePath, existingPath) ||
+								!sameTestPath(req.WorktreePath, existingPath) {
+								t.Fatalf("existing worktree request/thread mismatch: req=%+v thread=%+v existingPath=%q", req, th, existingPath)
 							}
 						case NewSessionWorktree:
 							if th.Workspace != WorkspaceWorktree || !strings.HasPrefix(th.Branch, "task/") ||
-								req.WorktreePath == "" || filepath.Clean(req.WorktreePath) != filepath.Clean(th.WorktreePath) {
+								req.WorktreePath == "" || !sameTestPath(req.WorktreePath, th.WorktreePath) {
 								t.Fatalf("new worktree request/thread mismatch: req=%+v thread=%+v", req, th)
 							}
 							if _, err := os.Stat(th.WorktreePath); err != nil {

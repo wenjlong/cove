@@ -3,8 +3,6 @@ package coveui
 import (
 	"context"
 	"errors"
-	"path/filepath"
-	"strings"
 
 	"cove/internal/config"
 	"cove/internal/core"
@@ -81,13 +79,4 @@ func (a *App) reportMutationFailure(th *Thread, err error) {
 	a.toast(i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()}))
 	a.markChat()
 	a.markSidebar()
-}
-
-func filepathBaseAny(paths ...string) string {
-	for _, p := range paths {
-		if strings.TrimSpace(p) != "" {
-			return filepath.Base(p)
-		}
-	}
-	return ""
 }

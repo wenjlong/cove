@@ -4,18 +4,20 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/i18n"
 )
 
-// applyAgentEventView updates a transient thread view from one agent event.
-// Production turns receive canonical Engine updates and re-render; this view
-// projection remains for stream-level UI fixtures.
-func (a *App) applyAgentEventView(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
+// applyStreamFixtureEvent updates a transient thread view from one agent event
+// for UI-only stream rendering fixtures. Production turns receive canonical
+// Engine updates and re-render through the workspace seam.
+func (a *App) applyStreamFixtureEvent(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
 	// A follow-up moves runningMessage, but live task events still belong
 	// to the original reply. Route before syncing that reply's signals.
 	if th != nil && (ev.Kind == agent.EventToolUpdate || ev.Kind == agent.EventToolEnd) {
@@ -250,7 +252,7 @@ func (a *App) applyAgentEventView(th *Thread, msg *Message, ev agent.Event, base
 			}
 		}
 		// Set the state before syncAgentEvent publishes the sidebar signal.
-		refreshLegacyEventStatus(th)
+		refreshStreamFixtureStatus(th)
 
 	case agent.EventUsage:
 		if ev.Usage != nil {
@@ -508,9 +510,9 @@ func (a *App) applyAgentEventView(th *Thread, msg *Message, ev agent.Event, base
 	}
 }
 
-// refreshLegacyEventStatus mirrors the old stream-fixture status derivation so
-// legacy event tests remain deterministic until issue #48 migrates them.
-func refreshLegacyEventStatus(t *Thread) {
+// refreshStreamFixtureStatus mirrors the stream-fixture status derivation for
+// UI-only event rendering fixtures.
+func refreshStreamFixtureStatus(t *Thread) {
 	prev := t.Status
 	for _, m := range t.Messages {
 		if m.pendingApproval() != nil || m.hasPendingQuestionRPC() {
@@ -526,4 +528,334 @@ func refreshLegacyEventStatus(t *Thread) {
 	} else {
 		t.Status = StatusReady
 	}
+}
+
+func (m *Message) applyText(ev agent.Event) {
+	var items []*ToolCallItem
+	if m.Tools != nil {
+		items = m.Tools.Items
+	}
+	m.Text = m.stream.ApplyText(m.Text, ev, len(items), func(i int) (string, string, *int) {
+		return items[i].Kind, items[i].afterBlock, &items[i].textOffset
+	})
+}
+
+func (a *App) applyThinking(th *Thread, msg *Message, ev agent.Event) bool {
+	itemCount := func() int {
+		if msg.Tools == nil {
+			return 0
+		}
+		return len(msg.Tools.Items)
+	}
+	changed := msg.stream.ApplyReasoning(len(msg.Text), ev, agent.ReasoningOps{
+		Count: itemCount,
+		Item: func(i int) agent.ReasoningItem {
+			it := msg.Tools.Items[i]
+			return agent.ReasoningItem{
+				IsReasoning: it.Kind == "reasoning",
+				BlockID:     it.blockID,
+				Text:        it.Detail,
+				TextOffset:  it.textOffset,
+			}
+		},
+		Set:    func(i int, text string) { msg.Tools.Items[i].Detail = text },
+		Delete: func(i int) { msg.Tools.Items = slices.Delete(msg.Tools.Items, i, i+1) },
+		Insert: func(insertAt int, blockID, afterBlock string, textOffset int, text string) {
+			if msg.Tools == nil {
+				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
+			}
+			msg.timelineRecorded = true
+			id := blockID
+			label := ""
+			if id == "" {
+				id = a.nextID("rs")
+				label = "Reasoning"
+			}
+			msg.Tools.Items = slices.Insert(msg.Tools.Items, insertAt, &ToolCallItem{
+				ID:         id,
+				Kind:       "reasoning",
+				Label:      label,
+				Detail:     text,
+				blockID:    blockID,
+				afterBlock: afterBlock,
+				textOffset: textOffset,
+			})
+		},
+	})
+	if !changed {
+		return false
+	}
+	if msg.Reasoning == nil {
+		msg.Reasoning = &ReasoningBlock{ID: a.nextID("rs"), Duration: "1s"}
+	}
+	msg.Reasoning.Steps = msg.Reasoning.Steps[:0]
+	if msg.Tools != nil {
+		for _, item := range msg.Tools.Items {
+			if item.Kind == "reasoning" {
+				msg.Reasoning.Steps = append(msg.Reasoning.Steps, item.Detail)
+			}
+		}
+	}
+	if len(msg.Reasoning.Steps) == 0 {
+		msg.Reasoning = nil
+	} else if !th.StartedAt.IsZero() {
+		msg.Reasoning.Duration = fmt.Sprintf("%ds", max(1, int(time.Since(th.StartedAt).Seconds())))
+	}
+	return true
+}
+
+func (a *App) updateStatus(m *Message, ev agent.Event) {
+	label := a.tf(ev.StatusKey, ev.StatusArgs)
+	switch ev.StatusKey {
+	case "pi.status.retry", "chat.retrying", "chat.rateRetry", "chat.retryDelay":
+		if m.retry == nil {
+			a.addStatusItem(m, label, ev.ToolDetail)
+			m.retry = m.Tools.Items[len(m.Tools.Items)-1]
+		}
+		m.retry.Label, m.retry.Detail, m.retry.Running = label, ev.ToolDetail, true
+		m.retryNeedsResult = ev.StatusKey == "pi.status.retry"
+		updateToolGroupLabel(m.Tools)
+	case "pi.status.retryRecovered", "pi.status.retryFailed":
+		if m.retry != nil {
+			m.retry.Detail = ev.ToolDetail
+			a.settleRetry(m, label, ev.StatusKey == "pi.status.retryFailed")
+			return
+		}
+		a.addStatusItem(m, label, ev.ToolDetail)
+	default:
+		a.addStatusItem(m, label, ev.ToolDetail)
+	}
+}
+
+func (a *App) settleRetry(m *Message, label string, failed bool) {
+	m.retry.Label, m.retry.Failed, m.retry.Running, m.retry.Open = label, failed, false, false
+	m.retry = nil
+	m.retryNeedsResult = false
+	updateToolGroupLabel(m.Tools)
+}
+
+func sameGoal(prev, next *agent.Goal) bool {
+	return prev != nil && next != nil && prev.ID == next.ID && prev.Objective == next.Objective
+}
+
+func (a *App) applyGoalReport(t *Thread, msg *Message, ev agent.Event) {
+	if t == nil || ev.SessionID == "" || ev.SessionID != t.SessionID {
+		return
+	}
+	failed := ev.Err != ""
+	if failed != t.goalUnsupported {
+		t.goalUnsupported = failed
+		if a.canSyncSignals() {
+			bumpSig(t.sessionRev)
+		}
+	}
+	prev, reported := t.goal, ev.Goal
+	if reported == nil && prev == nil || reported != nil && prev != nil && *prev == *reported {
+		return
+	}
+	now := time.Now()
+	next := reported
+	if next != nil {
+		cp := *next
+		next = &cp
+	}
+	same := sameGoal(prev, next)
+	// Claude and OpenCode don't report elapsed time. Count only active turns.
+	if same && next.TimeUsedSeconds == 0 && (t.Provider == ProviderClaude || t.Provider == ProviderOpenCode) {
+		snapshot := *next
+		snapshot.TimeUsedSeconds = t.goalSeconds(now)
+		next = &snapshot
+	}
+	if !same || next.Status != "usageLimited" {
+		t.resumeOnQuota = false
+	}
+	var saved *config.SavedGoal
+	if next != nil {
+		cp := config.SavedGoal(*next)
+		saved = &cp
+	}
+	if updated, ok := a.commitThreadMutation(t, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadGoal(context.Background(), t.ID, saved)
+	}); !ok {
+		return
+	} else {
+		applyThreadGoalView(t, updated)
+	}
+	// Render the committed canonical goal (including provider-specific time
+	// preservation and normalization) as the basis for UI transitions.
+	next = t.goal
+	transition := !same || prev == nil || next == nil || prev.Status != next.Status
+	if transition {
+		t.pendingGoal = ""
+		// Ignore accounting revisions. A new objective invalidates all old
+		// controls, a status change only invalidates pending pause/resume.
+		a.discardGoalControls(t, !same)
+		if !same || next == nil || next.Status == "complete" {
+			for _, pane := range a.Panes {
+				if i := pane.threadTabIndex(t.ID); i >= 0 {
+					pane.Tabs[i].goalExpanded = false
+				}
+			}
+		}
+	}
+	t.goalAt = now
+	check := same && next != nil && prev != nil && next.LastCheck != "" && next.Checks > prev.Checks
+	// Accounting revisions don't affect the timeline. Rebuilding a whole
+	// turn for each counter update can cancel unrelated pointer clicks.
+	if !transition && !check {
+		if a.canSyncSignals() {
+			bumpSig(t.goalRev)
+		}
+		a.markChat()
+		a.markSidebar()
+		return
+	}
+	// A session restore is a snapshot, not work performed in the current reply.
+	if msg != nil && !failed {
+		if prev != nil && transition {
+			if next == nil {
+				a.addStatusItem(msg, a.t("goal.none"), prev.Objective)
+			} else {
+				a.addStatusItem(msg, a.t(goalStatusKey(t.Provider, next.Status)), next.Objective)
+			}
+		}
+		if check {
+			a.addStatusItem(msg, a.tf("goal.checkNumber", map[string]any{"count": next.Checks}), next.LastCheck)
+		}
+	}
+	a.syncAgentEvent(t, msg, agent.EventGoal)
+	a.markChat()
+	a.markSidebar()
+}
+
+func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.SessionConfig) {
+	if th == nil || config == nil {
+		return
+	}
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.ApplyThreadSessionConfig(context.Background(), th.ID, *config)
+	}); !ok {
+		return
+	} else {
+		applyThreadSessionConfigView(th, updated)
+	}
+	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
+		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
+		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
+		catalog.modes = config.Modes
+		a.publishWorkspaceModesUpdated(th.Provider, key.workDir, th.ID)
+	}
+	if config.Mode != "" {
+		th.SessionMode = config.Mode
+	}
+	if window := config.ContextWindow; window != nil && th.Provider == ProviderCodeBuddy && msg != nil && msg.Usage != nil {
+		if size := th.ContextWindow; size > 0 {
+			msg.Usage.ContextWindow = size
+		} else if parsed, err := strconv.Atoi(window.Current); err == nil && parsed > 0 {
+			msg.Usage.ContextWindow = parsed
+		}
+	}
+	a.markChat()
+}
+
+func (t *Thread) updateTasks(m *Message, tasks []agent.BackgroundTask) {
+	t.tasks = tasks
+	if m.Tools == nil {
+		return
+	}
+	// A tool handed off to the provider is no longer foreground work.
+	// Only a real tool result can say whether it failed or was stopped.
+	for _, item := range m.Tools.Items {
+		if !item.Running {
+			continue
+		}
+		for _, task := range tasks {
+			if matchesTask(item.ID, task) {
+				item.Running, item.Meta = false, ""
+				break
+			}
+		}
+	}
+	updateToolGroupLabel(m.Tools)
+}
+
+func (a *App) syncAgentEvent(th *Thread, msg *Message, kind agent.EventKind) {
+	if !a.canSyncSignals() {
+		return
+	}
+	setIfDiff(th.statusSig, th.Status)
+	switch kind {
+	case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
+		update := a.sig.streamMessages[msg]
+		update.thread = th
+		update.activity = update.activity || kind != agent.EventText
+		a.sig.streamMessages[msg] = update
+		a.sig.streamFrame.Start()
+		return
+	case agent.EventToolStart, agent.EventToolEnd,
+		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan, agent.EventTurnCompleted:
+		bumpSig(msg.activityRev)
+	case agent.EventLog:
+		bumpSig(th.terminalRev)
+	case agent.EventSession:
+		bumpSig(th.terminalRev)
+		bumpSig(th.sessionRev)
+	case agent.EventSessionConfig:
+		bumpSig(th.sessionRev)
+		fallthrough
+	case agent.EventUsage, agent.EventSuggestions:
+		// Usage and suggestions only appear in the footer after the reply finishes.
+		if msg != nil && !msg.ThinkingLive {
+			bumpSig(th.turnRev)
+		}
+	case agent.EventCommands, agent.EventSessionInfo:
+		bumpSig(th.sessionRev)
+		return
+	default:
+		bumpSig(msg.activityRev)
+		a.syncThreadTurn(th)
+		return
+	}
+	bumpSig(th.outputRev)
+}
+
+func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
+	_, _ = a.addQueuedMessage(t, msg)
+}
+
+func slashCommandPrompt(t *Thread, prompt string) string {
+	if t == nil {
+		return prompt
+	}
+	return core.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
+}
+
+// applyStreamFixtureEventForTest is a UI-only stream fixture helper that feeds
+// one synthetic agent event into a transient view. Production turns route
+// through *core.Engine and re-render from canonical workspace reads.
+func (a *App) applyStreamFixtureEventForTest(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+	a.applyStreamFixtureEvent(th, msg, ev, turnDiffBaseline{Snap: beforeDiffSnap, Valid: hasDiffBaseline})
+}
+
+func applyThreadGoalView(th *Thread, src core.Thread) {
+	if th == nil {
+		return
+	}
+	if src.Goal != nil {
+		g := agent.Goal(*src.Goal)
+		th.goal = &g
+	} else {
+		th.goal = nil
+	}
+}
+
+func applyThreadSessionConfigView(th *Thread, src core.Thread) {
+	if th == nil {
+		return
+	}
+	th.ServiceTier = src.ServiceTier
+	th.ServiceTiers = slices.Clone(src.ServiceTiers)
+	th.CurrentTier = src.CurrentTier
+	th.ContextOptions = cloneContextWindowConfig(src.ContextOptions)
+	th.ContextWindow = src.ContextWindow
 }

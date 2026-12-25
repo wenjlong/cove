@@ -835,15 +835,6 @@ func (s *sidecarStore) message(threadID, messageID string) *MessageSidecar {
 	return sc
 }
 
-func (s *sidecarStore) deleteRepo(id string) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.repos, id)
-}
-
 func (s *sidecarStore) deleteThread(id string) {
 	if s == nil {
 		return

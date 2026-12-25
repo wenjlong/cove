@@ -37,8 +37,8 @@ func TestPushEvidence(t *testing.T) {
 }
 
 func emitPRTool(a *App, th *Thread, msg *Message, id, command, output string, failed bool) {
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolCommand: command, ToolKind: "command"}, nil, false)
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: id, ToolDetail: output, ToolError: failed}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolCommand: command, ToolKind: "command"}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: id, ToolDetail: output, ToolError: failed}, nil, false)
 }
 
 func TestCIResultFollowsPushingChat(t *testing.T) {

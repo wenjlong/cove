@@ -28,7 +28,7 @@ func TestQuestionStatusAndHistory(t *testing.T) {
 	tester.Frame()
 	first, second := &captureQuestionReply{pending: true}, &captureQuestionReply{pending: true}
 	for _, reply := range []*captureQuestionReply{first, second} {
-		a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+		a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 			{Prompt: "Mock color?", Options: []agent.QuestionOption{{Label: "Blue"}}},
 			{Prompt: "Mock credential?", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-prefill"}},
 		}}, nil, false)
@@ -44,7 +44,7 @@ func TestQuestionStatusAndHistory(t *testing.T) {
 		t.Error("another question is still pending or history did not change")
 	}
 	second.pending = false
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
 	if th.Status != StatusRunning || m.hasPendingQuestionRPC() {
 		t.Fatal("withdrawn request still blocking")
 	}
@@ -103,7 +103,7 @@ func TestAsyncQuestionPosition(t *testing.T) {
 		th.Messages = []*Message{m}
 		q := mockAsyncQuestion()
 		for _, ev := range []agent.Event{{Kind: agent.EventText, Text: q.Text}, q, {Kind: agent.EventToolEnd, ToolID: "mock-tool", ToolAction: agent.ToolActionRead, ToolTarget: "mock.txt"}, {Kind: agent.EventText, Text: "Mock follow-up."}} {
-			a.applyDesktopEventForTest(th, m, ev, nil, false)
+			a.applyStreamFixtureEventForTest(th, m, ev, nil, false)
 		}
 		a.Sync()
 		tester.Advance(time.Second)
@@ -128,7 +128,7 @@ func TestAsyncQuestionRemote(t *testing.T) {
 	m := &Message{ID: "mock-output", ThinkingLive: true}
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
 	setTestThreads(a, th)
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+	a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 	cards := th.pendingQuestionCards(m)
 	if len(cards) != 1 {
 		t.Fatal("missing async question")
@@ -150,8 +150,8 @@ func TestFeedQuestionJump(t *testing.T) {
 	th.Status, th.Provider = StatusRunning, ProviderCodex
 	m := &Message{ID: "mock-turn", ThinkingLive: true}
 	th.Messages = []*Message{m}
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventText, Text: strings.Repeat("Mock status.\n\n", 52)}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventText, Text: strings.Repeat("Mock status.\n\n", 52)}, nil, false)
 	a.Sync()
 	tester.Advance(time.Second)
 	tab := a.activeTab()
@@ -191,7 +191,7 @@ func TestFeedAsyncEcho(t *testing.T) {
 	m := &Message{ID: "mock-output", ThinkingLive: true, Text: "Mock introduction.\n\n" + q.Text}
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
 	setTestThreads(a, th)
-	a.applyDesktopEventForTest(th, m, q, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, q, nil, false)
 	snap := a.remoteThreadForTest(th, nil, true).Messages[0]
 	if len(snap.Questions) != 1 || snap.Questions[0].BeforeText == nil || *snap.Questions[0].BeforeText != "Mock introduction." || m.Text != snap.Text {
 		t.Fatal("missing mobile presentation or changed original text")
@@ -276,14 +276,14 @@ func TestAsyncQuestionAbnormalExit(t *testing.T) {
 			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
 			setTestDemoThreads(a, th)
-			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+			a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			if th.pendingAsyncQuestions() != 1 {
 				t.Fatal("missing question")
 			}
 			if outcome == agent.TurnCancelled {
 				th.cancelTurnForTest()
 			} else {
-				a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone, Outcome: outcome}, nil, false)
+				a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone, Outcome: outcome}, nil, false)
 			}
 			snap := a.remoteThreadForTest(th, nil, true).Messages[0]
 			if th.pendingAsyncQuestions() != 0 || len(snap.Questions) != 0 {

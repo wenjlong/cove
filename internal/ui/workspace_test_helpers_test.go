@@ -164,7 +164,7 @@ func promoteTestRepoPath(t *testing.T, app *App, id, path string) {
 }
 
 // seedThreadViewForTest re-registers a test thread fixture whose transcript was
-// updated directly on the transient view before driving a legacy UI-only test
+// updated directly on the transient view before driving a UI-only fixture
 // helper. It goes through the workspace seam's typed creation operation.
 func (a *App) seedThreadViewForTest(th *Thread) {
 	if a == nil || th == nil || th.ID == "" {

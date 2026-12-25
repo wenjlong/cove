@@ -25,7 +25,7 @@ func TestInboxLiveUpdates(t *testing.T) {
 	tt.SetWindowActive(true)
 	a.setActivePage("inbox")
 	tt.Frame()
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: &captureQuestionReply{pending: true},
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: &captureQuestionReply{pending: true},
 		Questions: []agent.QuestionItem{{Prompt: "Choose a sample"}}}, nil, false)
 	tt.Frame()
 	if !tt.HasText(th.Title) || !tt.HasText(a.t("inbox.input")) {
@@ -49,7 +49,7 @@ func TestInboxLiveUpdates(t *testing.T) {
 	if !tt.HasText(a.t("inbox.empty")) {
 		t.Fatal("closed question still requests input")
 	}
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 	tt.Frame()
 	if !th.Unread || !tt.HasText(th.Title) || !tt.HasText(a.t("inbox.unread")) {
 		t.Fatal("completion behind the inbox should appear without an obsolete filter")
@@ -197,7 +197,7 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 			tt.SetWindowActive(true)
 			a.setActivePage("inbox")
 			tt.Frame()
-			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+			a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			tt.Frame()
 			click := func(label string) {
 				t.Helper()
@@ -213,7 +213,7 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 				t.Fatal("opening the question should clear unread")
 			}
 			if tc.finish {
-				a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+				a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 				tt.Frame()
 			}
 			a.setActivePage("inbox")
@@ -411,7 +411,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	m := &Message{ID: "m-events", ThinkingLive: true}
 	th.Status, th.Messages, th.runningMessage = StatusRunning, []*Message{m}, m
 	th.lastActivity = past
-	a.applyDesktopEventForTest(th, m, agent.Event{
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{
 		Kind:             agent.EventApproval,
 		ApprovalID:       "ap-synth",
 		ApprovalHeadline: "Run synthetic tool",
@@ -421,7 +421,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 
 	th.lastActivity = past
-	a.applyDesktopEventForTest(th, m, agent.Event{
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{
 		Kind:            agent.EventQuestions,
 		QuestionRequest: &captureQuestionReply{pending: true},
 		Questions:       []agent.QuestionItem{{Prompt: "Synthetic question"}},
@@ -431,7 +431,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 
 	th.lastActivity = past
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 	if !th.lastActivity.After(past) {
 		t.Fatalf("EventDone did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}

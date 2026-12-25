@@ -350,25 +350,6 @@ func (a *App) handleEngineHookFallback(ev agent.HookEvent) bool {
 	return true
 }
 
-func (a *App) steerQueuedMessageForEngine(ctx context.Context, threadID, messageID string) bool {
-	if a == nil {
-		return false
-	}
-	var steered bool
-	err := a.runOnUISync(ctx, true, func() {
-		th := a.engineCallbackThread(threadID)
-		if th == nil {
-			return
-		}
-		idx := slices.IndexFunc(th.Queue, func(msg QueuedMessage) bool { return msg.ID == messageID })
-		if idx < 0 {
-			return
-		}
-		steered = a.steerQueuedMessage(nil, nil, th, idx)
-	})
-	return err == nil && steered
-}
-
 func (a *App) onEngineDiffChanges(threadID string, changes []git.FileChange) {
 	if a == nil {
 		return

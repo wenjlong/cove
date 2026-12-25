@@ -46,7 +46,7 @@ func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
 				{Kind: agent.EventText, Text: "Follow-up."},
 				{Kind: agent.EventDone},
 			} {
-				a.applyDesktopEventForTest(th, msg, ev, nil, false)
+				a.applyStreamFixtureEventForTest(th, msg, ev, nil, false)
 			}
 			want := a.remoteThreadForTest(th, nil, true).Messages[0]
 			data, err := json.Marshal(want)
@@ -101,7 +101,7 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
 		{Kind: agent.EventThinking, Text: "Second summary."},
 	} {
-		a.applyDesktopEventForTest(th, msg, ev, nil, false)
+		a.applyStreamFixtureEventForTest(th, msg, ev, nil, false)
 	}
 	assertTimeline := func(app *App, thread *Thread) {
 		t.Helper()
@@ -122,8 +122,8 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 		}
 	}
 	assertTimeline(a, th)
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Sample complete."}, nil, false)
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Sample complete."}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	restored := NewApp()
 	restored.DisableLiveTerminal()
 	restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{

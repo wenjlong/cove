@@ -116,10 +116,6 @@ func (a *App) deleteThreadMessage(t *Thread, m *Message) {
 	a.markSidebar()
 }
 
-func (a *App) editHistory(t *Thread, target *Message, text string) *handoffInput {
-	return a.editHistoryFrom(t, t.Messages, target, text)
-}
-
 func (a *App) editHistoryFrom(t *Thread, messages []*Message, target *Message, text string) *handoffInput {
 	// Preserve the switch marker, but never retransmit another agent's history.
 	if target.HandoffFrom != "" {

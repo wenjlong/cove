@@ -2,45 +2,13 @@ package coveui
 
 import (
 	"context"
-	"strconv"
 
-	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/core"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.SessionConfig) {
-	if th == nil || config == nil {
-		return
-	}
-	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
-		return ws.ApplyThreadSessionConfig(context.Background(), th.ID, *config)
-	}); !ok {
-		return
-	} else {
-		applyThreadSessionConfigView(th, updated)
-	}
-	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
-		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
-		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
-		catalog.modes = config.Modes
-		a.publishWorkspaceModesUpdated(th.Provider, key.workDir, th.ID)
-	}
-	if config.Mode != "" {
-		th.SessionMode = config.Mode
-	}
-	if window := config.ContextWindow; window != nil && th.Provider == ProviderCodeBuddy && msg != nil && msg.Usage != nil {
-		if size := th.ContextWindow; size > 0 {
-			msg.Usage.ContextWindow = size
-		} else if parsed, err := strconv.Atoi(window.Current); err == nil && parsed > 0 {
-			msg.Usage.ContextWindow = parsed
-		}
-	}
-	a.markChat()
-}
 
 func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
 	trackRev(&th.sessionRev)

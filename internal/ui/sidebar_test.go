@@ -434,11 +434,11 @@ func TestSidebarSessionPRLink(t *testing.T) {
 				t.Fatalf("sidebar should show only the previously recorded PR with a link, got %q", tester.Texts())
 			}
 
-			app.applyDesktopEventForTest(withPR, reply, agent.Event{
+			app.applyStreamFixtureEventForTest(withPR, reply, agent.Event{
 				Kind: agent.EventToolStart, ToolID: "create-pr", ToolCommand: "gh pr create --fill",
 			}, nil, false)
 			exitCode := 0
-			app.applyDesktopEventForTest(withPR, reply, agent.Event{
+			app.applyStreamFixtureEventForTest(withPR, reply, agent.Event{
 				Kind: agent.EventToolEnd, ToolID: "create-pr", ToolExitCode: &exitCode, ToolDetail: prURL,
 			}, nil, false)
 			tester.Frame()
@@ -448,11 +448,11 @@ func TestSidebarSessionPRLink(t *testing.T) {
 				t.Fatal("latest PR should appear before the model tag as soon as creation finishes")
 			}
 
-			app.applyDesktopEventForTest(withPR, reply, agent.Event{
+			app.applyStreamFixtureEventForTest(withPR, reply, agent.Event{
 				Kind: agent.EventToolEnd, ToolID: "create-second-pr", ToolCommand: "gh pr create --fill",
 				ToolExitCode: &exitCode, ToolDetail: latestPRURL,
 			}, nil, false)
-			app.applyDesktopEventForTest(withPR, reply, agent.Event{
+			app.applyStreamFixtureEventForTest(withPR, reply, agent.Event{
 				Kind: agent.EventToolEnd, ToolID: "view-older-pr", ToolCommand: "gh pr view 42 --json url --jq .url",
 				ToolExitCode: &exitCode, ToolDetail: prURL,
 			}, nil, false)

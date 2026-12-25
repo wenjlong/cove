@@ -432,12 +432,6 @@ func (a *App) engineMoveQueuedMessage(t *Thread, messageID string, to int) bool 
 	})
 }
 
-func (a *App) enginePromoteQueuedMessage(t *Thread, messageID string) bool {
-	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
-		return ws.PromoteQueuedMessage(ctx, t.ID, messageID)
-	})
-}
-
 func (a *App) engineRemoveQueuedMessage(t *Thread, messageID string) bool {
 	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
 		return ws.RemoveQueuedMessage(ctx, t.ID, messageID)
@@ -491,10 +485,6 @@ func (a *App) deliverQueuedMessage(t *Thread, messageID string, steer bool) bool
 
 func (a *App) engineSendQueuedMessage(t *Thread, messageID string) bool {
 	return a.deliverQueuedMessage(t, messageID, false)
-}
-
-func (a *App) engineSteerQueuedMessage(t *Thread, messageID string) bool {
-	return a.deliverQueuedMessage(t, messageID, true)
 }
 
 func (a *App) engineClearQueue(t *Thread) bool {
@@ -695,16 +685,4 @@ func engineTurnActiveAt(t *Thread) bool {
 	}
 	busy, _ := threadActiveRun(t)
 	return busy || t.Status == StatusRunning || t.Status == StatusWaiting
-}
-
-func threadHasLiveMessage(t *Thread) bool {
-	if t == nil {
-		return false
-	}
-	for _, m := range t.Messages {
-		if m != nil && m.ThinkingLive {
-			return true
-		}
-	}
-	return false
 }

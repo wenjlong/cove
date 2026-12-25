@@ -93,35 +93,12 @@ func applyThreadSessionView(th *Thread, src core.Thread) {
 	}
 }
 
-func applyThreadGoalView(th *Thread, src core.Thread) {
-	if th == nil {
-		return
-	}
-	if src.Goal != nil {
-		g := agent.Goal(*src.Goal)
-		th.goal = &g
-	} else {
-		th.goal = nil
-	}
-}
-
 func applyThreadHandoffView(th *Thread, src core.Thread) {
 	if th == nil {
 		return
 	}
 	th.HandoffSource = src.HandoffSource
 	th.HandoffGoal = src.HandoffGoal
-}
-
-func applyThreadSessionConfigView(th *Thread, src core.Thread) {
-	if th == nil {
-		return
-	}
-	th.ServiceTier = src.ServiceTier
-	th.ServiceTiers = slices.Clone(src.ServiceTiers)
-	th.CurrentTier = src.CurrentTier
-	th.ContextOptions = cloneContextWindowConfig(src.ContextOptions)
-	th.ContextWindow = src.ContextWindow
 }
 
 // setThreadPermissionUI commits a permission-mode change through the seam and

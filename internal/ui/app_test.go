@@ -1057,15 +1057,15 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
 			tester.Frame()
 
 			if th.cancelTUIStart != nil || len(commands) != 0 {
 				t.Fatal("terminal launched before the final event")
 			}
 			done := agent.Event{Kind: agent.EventDone}
-			app.applyDesktopEventForTest(th, msg, done, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, done, nil, false)
 			tester.Frame()
 			if tc.back {
 				if th.cancelTUIStart != nil || len(commands) != 0 || app.activeTab().ViewMode != 0 {
@@ -3137,15 +3137,15 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	}
 
 	// Simulate streaming reasoning + tool/command events while the turn is still running.
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "tc-live-1",
 		ToolKind:   "command",
 		ToolLabel:  "run_command gh issue view 810",
 		ToolDetail: "issue details output",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "tc-live-2",
 		ToolKind:   "file",
@@ -3187,7 +3187,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	if msg.Tools.Open || tester.HasText("正在运行 gh issue view 810") {
 		t.Fatalf("expected tool rail collapsed after clicking %q during execution (Open=%v)", groupSummary, msg.Tools.Open)
 	}
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "tc-live-3",
 		ToolKind:  "command",
@@ -3223,7 +3223,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 
 	// 3. Collapse and re-expand outer Level-0 "工作中…" header while still running.
 	clickDuringOutput(t, tester, "工作中…", func() {
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
 	})
 	if tester.HasText(updatedSummary) {
 		t.Fatalf("expected outer live work-log collapsed after clicking 工作中…")
@@ -3578,7 +3578,7 @@ func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 		"(editor): keep caret after checkbox`",
 	}
 	for _, ch := range chunks {
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
 	}
 
 	want := "PR 已成功创建：https://example.com/pr/814\n- **分支**: `feat/demo` → `v2`\n- **标题**：`fix(editor): keep caret after checkbox`"
@@ -3587,8 +3587,8 @@ func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 	}
 
 	// Only when a tool phase intervenes between two text blocks should a paragraph break be inserted.
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
 	if !strings.HasSuffix(msg.Text, "\n\nFollow-up after tool.") {
 		t.Fatalf("expected paragraph break after tool phase, got %q", msg.Text)
 	}
@@ -3679,8 +3679,8 @@ func TestLiveReasoningDefaultsCollapsedAndExpandsOnClick(t *testing.T) {
 	msg := &Message{ID: "msg-rs-def", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
 
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
 
 	tester.Frame()
 	if msg.Reasoning.Open || msg.Tools.Items[0].Open {
@@ -3711,33 +3711,33 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	msg := th.Messages[0]
 	msg.ThinkingLive = true
 
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventPlan,
 		PlanSteps: []agent.PlanStep{
 			{Title: "Inspect stream parsers", Status: "done"},
 			{Title: "Open pull request", Status: "in_progress"},
 		},
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "sub-1",
 		ToolKind:  "subagent",
 		ToolLabel: "subagent · Codebase Researcher",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolStart,
 		ToolID:       "edit-fail-1",
 		ToolParentID: "sub-1",
 		ToolKind:     "edit",
 		ToolLabel:    "edit_file readonly.go",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "edit-fail-1",
 		ToolError:  true,
 		ToolDetail: "PermissionError: file is read-only",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolStart,
 		ToolID:      "pr-1",
 		ToolKind:    "search",
@@ -3746,7 +3746,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}, nil, false)
 	tester.Frame()
 	zero := 0
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "pr-1",
 		ToolExitCode: &zero,
@@ -3756,28 +3756,28 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if !tester.HasText("已创建 example-project#42 · Synthetic update") {
 		t.Error("expected the PR link in the reply as soon as the tool finishes")
 	}
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventStatus,
 		Text: "Context compacted",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventStatus,
 		StatusKey:  "chat.grok.subagentFinished",
 		ToolDetail: "Checked fixture",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventText,
 		Text: "All changes pushed",
 	}, nil, false)
 	tester.Advance(300 * time.Millisecond)
 	clickDuringOutput(t, tester, "已创建 example-project#42 · Synthetic update", func() {
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
 	})
 	if openedURL != "https://github.com/example-owner/example-project/pull/42" {
 		t.Error("expected the PR link to work while the reply streams")
 	}
 	openedURL = ""
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventUsage,
 		Usage: &agent.UsageStats{
 			InputTokens:  12000,
@@ -3786,7 +3786,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 			CostUSD:      0.04,
 		},
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	// Expand work-log so we can also assert failed tool badge and subagent row render.
 	msg.WorkOpen = true
 	msg.Tools.Open = true
@@ -4865,7 +4865,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	msg := th.Messages[1]
 
 	// 1. Live shell tool starts as bare "shell", then updates to the actual command while still running.
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "oc-sh-1",
 		ToolKind:  "command",
@@ -4876,7 +4876,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 		t.Fatalf("expected initial semantic running shell label")
 	}
 
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolUpdate,
 		ToolID:      "oc-sh-1",
 		ToolKind:    "command",
@@ -4890,7 +4890,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}
 
 	exitZero := 0
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "oc-sh-1",
 		ToolKind:     "command",
@@ -4902,14 +4902,14 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}, nil, false)
 
 	// 2. Grep tool shows pattern + scope on the row and clean output inside the single expanded box.
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "oc-grep-1",
 		ToolKind:   "search",
 		ToolLabel:  "grep TODO · internal/ui",
 		ToolDetail: "pattern: TODO\npath: internal/ui",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "oc-grep-1",
 		ToolKind:   "search",
@@ -4920,14 +4920,14 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 
 	// 3. Failing shell command with non-zero exit code.
 	exitFail := 1
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolStart,
 		ToolID:      "oc-sh-2",
 		ToolKind:    "command",
 		ToolLabel:   "CGO_ENABLED=0 go test ./internal/ui",
 		ToolCommand: "CGO_ENABLED=0 go test ./internal/ui",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "oc-sh-2",
 		ToolKind:     "command",
@@ -5546,7 +5546,7 @@ func TestThreadUnreadMenuAndBackgroundCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			tester.SetWindowActive(false)
-			app.applyDesktopEventForTest(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
 			tester.Frame()
 			if _, ok := tester.Find(app.t("menu.markRead")); !ok {
 				t.Fatal("open menu did not reflect the newly unread response")
@@ -5578,7 +5578,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			th1.Messages = []*Message{res1}
 			th1.Status = StatusRunning
 			tester.SetWindowActive(false)
-			app.applyDesktopEventForTest(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
 			if !th1.Unread {
 				t.Fatal("background completion should set unread")
 			}
@@ -5621,7 +5621,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resCancel := &Message{ID: "syn-cancel"}
 			th1.Messages = append(th1.Messages, resCancel)
 			th1.Status = StatusRunning
-			app.applyDesktopEventForTest(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
 			if th1.Unread {
 				t.Fatal("cancelled turn should not mark thread unread")
 			}
@@ -5629,7 +5629,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resWait := &Message{ID: "syn-wait"}
 			th1.Messages = append(th1.Messages, resWait)
 			th1.Status = StatusRunning
-			app.applyDesktopEventForTest(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
 			if !th1.Unread {
 				t.Fatal("background approval should mark thread unread")
 			}
@@ -5645,7 +5645,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resSettings := &Message{ID: "syn-settings"}
 			th1.Messages = append(th1.Messages, resSettings)
 			th1.Status = StatusRunning
-			app.applyDesktopEventForTest(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
 			if !th1.Unread {
 				t.Fatal("completion while Settings is open should mark thread unread")
 			}

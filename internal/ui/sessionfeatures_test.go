@@ -42,7 +42,7 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 			app.resetChatPanes()
 			tester := ui.NewTester(app.View, 880, 580)
 			tester.SetLocale(tc.locale)
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{
 					Mode: agent.ModeCodeBuddyManual,
 					ContextWindow: &agent.ContextWindowConfig{

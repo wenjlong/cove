@@ -467,22 +467,3 @@ func (a *App) syncThreadViewRevisions() {
 		a.syncThreadView(id, false)
 	}
 }
-
-func threadDisplayTitle(c core.Thread) string {
-	if c.CustomTitle != "" {
-		return c.CustomTitle
-	}
-	return c.Title
-}
-
-func (a *App) threadCanonicalTitle(id string) (generated, custom, display string, ok bool) {
-	th := a.threadByID(id)
-	if th == nil {
-		return "", "", "", false
-	}
-	return th.Title, th.CustomTitle, th.displayTitle(), true
-}
-
-func (a *App) canonicalThreadIDs() []string {
-	return slices.Clone(a.workspaceReader().ThreadIDs())
-}

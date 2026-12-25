@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/components"
 
 	"github.com/egoist/mygo/ui"
@@ -398,14 +397,6 @@ func defaultMarkdownPreview(th *Thread, cur *DiffFile) bool {
 	return cur.ChangeKind == "" || cur.ChangeKind == "A"
 }
 
-func mdPreviewKey(th *Thread, cur *DiffFile) string {
-	tid := ""
-	if th != nil {
-		tid = th.ID
-	}
-	return tid + ":" + cleanRelPath(cur.Path)
-}
-
 func mdPreviewPath(cur *DiffFile) string {
 	if cur == nil {
 		return ""
@@ -523,46 +514,6 @@ func (a *App) bindStreamFrame() {
 		return false
 	})
 	a.sig.streamFrame.Stop()
-}
-
-func (a *App) syncAgentEvent(th *Thread, msg *Message, kind agent.EventKind) {
-	if !a.canSyncSignals() {
-		return
-	}
-	setIfDiff(th.statusSig, th.Status)
-	switch kind {
-	case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
-		update := a.sig.streamMessages[msg]
-		update.thread = th
-		update.activity = update.activity || kind != agent.EventText
-		a.sig.streamMessages[msg] = update
-		a.sig.streamFrame.Start()
-		return
-	case agent.EventToolStart, agent.EventToolEnd,
-		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan, agent.EventTurnCompleted:
-		bumpSig(msg.activityRev)
-	case agent.EventLog:
-		bumpSig(th.terminalRev)
-	case agent.EventSession:
-		bumpSig(th.terminalRev)
-		bumpSig(th.sessionRev)
-	case agent.EventSessionConfig:
-		bumpSig(th.sessionRev)
-		fallthrough
-	case agent.EventUsage, agent.EventSuggestions:
-		// Usage and suggestions only appear in the footer after the reply finishes.
-		if msg != nil && !msg.ThinkingLive {
-			bumpSig(th.turnRev)
-		}
-	case agent.EventCommands, agent.EventSessionInfo:
-		bumpSig(th.sessionRev)
-		return
-	default:
-		bumpSig(msg.activityRev)
-		a.syncThreadTurn(th)
-		return
-	}
-	bumpSig(th.outputRev)
 }
 
 // Rebuilding a whole section between pointer down and up cancels its click.

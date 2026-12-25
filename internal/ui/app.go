@@ -2358,10 +2358,6 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 	a.dispatchPromptToThread(tab, t, text, refs, atts)
 }
 
-func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
-	_, _ = a.addQueuedMessage(t, msg)
-}
-
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
@@ -2429,13 +2425,6 @@ func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 		return
 	}
 	a.engineMoveQueuedMessage(t, t.Queue[from].ID, to)
-}
-
-func (a *App) promoteQueuedMessage(t *Thread, idx int) {
-	if t == nil || idx <= 0 || idx >= len(t.Queue) {
-		return
-	}
-	a.enginePromoteQueuedMessage(t, t.Queue[idx].ID)
 }
 
 func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {

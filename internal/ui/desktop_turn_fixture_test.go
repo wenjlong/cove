@@ -243,7 +243,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 				}
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyAgentEventView(th, targetMsg, ev, baseline)
+					a.applyStreamFixtureEvent(th, targetMsg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)

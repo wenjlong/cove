@@ -129,7 +129,7 @@ func TestThreadSettingsUIFlowsLightAndDark(t *testing.T) {
 
 			// Goal reports commit normalized goal metadata and status transitions.
 			msg := &Message{ID: "goal-msg"}
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind: agent.EventGoal, SessionID: "session-goal",
 				Goal: &agent.Goal{ID: "g-1", Objective: "  Ship settings  ", Status: "active"},
 			}, nil, false)
@@ -138,7 +138,7 @@ func TestThreadSettingsUIFlowsLightAndDark(t *testing.T) {
 				return err == nil && canonical.Goal != nil && canonical.Goal.Objective == "Ship settings" &&
 					canonical.Goal.Status == "active" && th.goal != nil && th.goal.Objective == "Ship settings"
 			})
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind: agent.EventGoal, SessionID: "session-goal",
 				Goal: &agent.Goal{ID: "g-1", Objective: "Ship settings", Status: "paused"},
 			}, nil, false)
@@ -171,7 +171,7 @@ func TestThreadSettingsUIFlowsLightAndDark(t *testing.T) {
 				return err == nil && canonical.ForkPending && canonical.SessionID == "session-replaced" &&
 					forked.ForkPending && forked.SessionID == "session-replaced"
 			})
-			app.applyDesktopEventForTest(forked, &Message{}, agent.Event{Kind: agent.EventSession, SessionID: "forked-session"}, nil, false)
+			app.applyStreamFixtureEventForTest(forked, &Message{}, agent.Event{Kind: agent.EventSession, SessionID: "forked-session"}, nil, false)
 			frameUntil(t, tester, "fork session acknowledged canonically", func() bool {
 				canonical, err := app.ensureEngine().ThreadByID(forked.ID)
 				return err == nil && !canonical.ForkPending && canonical.SessionID == "forked-session" &&
@@ -407,7 +407,7 @@ func TestThreadSettingsUIFailureKeepsCommittedStateAndShowsFeedbackLightAndDark(
 			}
 
 			// Failed goal mutation leaves the committed (nil) goal and feedback.
-			app.applyDesktopEventForTest(th, &Message{ID: "failed-goal"}, agent.Event{
+			app.applyStreamFixtureEventForTest(th, &Message{ID: "failed-goal"}, agent.Event{
 				Kind: agent.EventGoal, SessionID: "stable-session",
 				Goal: &agent.Goal{ID: "g-bad", Objective: "Should not persist", Status: "active"},
 			}, nil, false)

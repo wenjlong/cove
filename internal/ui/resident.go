@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/remote"
 )
@@ -153,32 +152,4 @@ func (a *App) applyResidentStatus(info remote.SyncStatus) {
 	a.setRemotePairing(code)
 	a.markSettings()
 	a.markOverlays()
-}
-
-func saveQueue(queue []QueuedMessage) []config.SavedPrompt {
-	var prompts []config.SavedPrompt
-	for _, q := range queue {
-		p := config.SavedPrompt{ID: q.ID, Text: q.Text, PermissionMode: string(q.PermissionMode), QuotedFiles: slices.Clone(q.QuotedRefs)}
-		for _, f := range q.Attachments {
-			p.Attachments = append(p.Attachments, config.SavedAttachment{ID: f.ID, Name: f.Name, Path: f.Path, IsImage: f.IsImage, IsDir: f.IsDir, Size: f.Size})
-		}
-		prompts = append(prompts, p)
-	}
-	return prompts
-}
-
-func restoreQueue(prompts []config.SavedPrompt) []QueuedMessage {
-	var queue []QueuedMessage
-	for _, p := range prompts {
-		q := QueuedMessage{ID: p.ID, Text: p.Text, PermissionMode: agent.PermissionMode(p.PermissionMode), QuotedRefs: p.QuotedFiles}
-		for _, f := range p.Attachments {
-			id := f.ID
-			if id == "" {
-				id = f.Path
-			}
-			q.Attachments = append(q.Attachments, Attachment{ID: id, Name: f.Name, Path: f.Path, IsImage: f.IsImage, IsDir: f.IsDir, Size: f.Size})
-		}
-		queue = append(queue, q)
-	}
-	return queue
 }

@@ -438,18 +438,6 @@ func approvalNotificationBody(locale, headline, note string, params []ApprovalPa
 	return truncateRunes(h, notificationBodyMaxLen)
 }
 
-func latestAssistantMessage(th *Thread) *Message {
-	if th == nil {
-		return nil
-	}
-	for i := len(th.Messages) - 1; i >= 0; i-- {
-		if m := th.Messages[i]; m != nil && !m.IsUser {
-			return m
-		}
-	}
-	return nil
-}
-
 func joinNotificationParts(parts ...string) string {
 	var out []string
 	for _, p := range parts {

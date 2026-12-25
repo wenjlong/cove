@@ -206,12 +206,6 @@ func (w *demoWorkspaceAdapter) bumpMessageRevisionLocked(threadID, messageID str
 	rev.Add(1)
 }
 
-func (w *demoWorkspaceAdapter) bumpThreadMessagesLocked(threadID string, th core.Thread) {
-	for _, m := range th.Messages {
-		w.bumpMessageRevisionLocked(threadID, m.ID)
-	}
-}
-
 func cloneCoreRepo(in core.Repo) core.Repo {
 	cp := in
 	cp.Branches = append([]string(nil), in.Branches...)

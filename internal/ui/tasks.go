@@ -43,27 +43,6 @@ func matchesTask(id string, task agent.BackgroundTask) bool {
 	return id != "" && (id == task.ToolID || id == "task-"+task.ID)
 }
 
-func (t *Thread) updateTasks(m *Message, tasks []agent.BackgroundTask) {
-	t.tasks = tasks
-	if m.Tools == nil {
-		return
-	}
-	// A tool handed off to the provider is no longer foreground work.
-	// Only a real tool result can say whether it failed or was stopped.
-	for _, item := range m.Tools.Items {
-		if !item.Running {
-			continue
-		}
-		for _, task := range tasks {
-			if matchesTask(item.ID, task) {
-				item.Running, item.Meta = false, ""
-				break
-			}
-		}
-	}
-	updateToolGroupLabel(m.Tools)
-}
-
 func (t *Thread) taskTool(task agent.BackgroundTask, id string) (*Message, *ToolCallItem) {
 	for i := len(t.Messages) - 1; i >= 0; i-- {
 		if tools := t.Messages[i].Tools; tools != nil {

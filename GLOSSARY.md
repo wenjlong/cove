@@ -58,10 +58,22 @@ _Avoid_: Backend, workspace daemon
 The single canonical runtime that owns workspace state, turn execution, queues, approvals, questions, and persistence for a Workspace Host.
 _Avoid_: Desktop runtime, headless engine, workspace adapter
 
+**Workspace Seam**:
+The narrow desktop read and mutation boundary over the Workspace Engine (`internal/ui/workspace.go`). Reads expose ordered repository/thread indexes and per-ID immutable pulls with revisions; mutations are typed semantic operations routed by ID ownership through the composite adapter.
+_Avoid_: Workspace mirror, desktop store, projection layer
+
+**Semantic Mutation**:
+A typed Workspace Engine operation such as rename, model/permission/session/goal change, message edit/retry/delete, queue action, approval/question resolution, or PR/CI/review metadata update. The Engine validates, persists, commits, and only then publishes invalidation; failures leave the last committed canonical value visible.
+_Avoid_: Thread patch, structural update, optimistic write, UI state mutation
+
 **Sidecar**:
-Ephemeral desktop UI state attached by ID to a canonical Workspace value, such as open flags, scroll position, drafts, terminals, and rendering caches. Never persisted, synced, or treated as domain truth.
-_Avoid_: Mirror, shadow copy, view model
+Ephemeral desktop UI state owned by the single UI-thread-confined Sidecar store and keyed by canonical repository, thread, or message ID, such as navigation/selection, open flags, scroll position, drafts, terminals, TUI state, diff buffers, expanded work-log state, and rendering caches. Sidecars are created lazily, pruned by workspace index reconciliation, and never persisted, synced, read by the Workspace Engine, or treated as domain truth. Canonical fields never live in a Sidecar.
+_Avoid_: Mirror, shadow copy, view model, canonical cache
 
 **Demo Fixture**:
-An ephemeral sample repository or thread shown during onboarding or previews that never enters persisted workspace state or remote sync.
+An ephemeral sample repository or thread shown during onboarding or previews, owned only by the UI-local Demo Fixture adapter behind the composite Workspace Seam. Demo Fixtures never enter Workspace Engine state, persistence, remote sync, or notifications, and production views and handlers contain no Demo identity branches.
 _Avoid_: Mock thread, seed workspace, demo repo
+
+**Background Run Journal**:
+The desktop adapter implementing `core.RunJournal` that routes detached background-client turns through the Workspace Engine's single turn lifecycle, persistence, approvals, questions, steering, cancellation, acknowledgement, recovery, and resubmission. It is the only background-turn path; no UI-owned background runtime or persistence helper exists.
+_Avoid_: Background runtime, detached turn state, background cache

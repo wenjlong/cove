@@ -40,7 +40,7 @@ func (a *App) closeThreadAgentWorker(threadID string) {
 // CLI session on a background goroutine and commits them through the typed
 // Engine TUI sync operation on the UI thread.
 func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
-	if th == nil || th.IsDemo || a.loadSessionTranscript == nil {
+	if th == nil || !a.engineBackedThread(th) || a.loadSessionTranscript == nil {
 		return
 	}
 	if busy, _ := threadActiveRun(th); busy {
@@ -111,7 +111,7 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 			}
 			a.syncThreadTurn(th)
 			bumpSig(a.sig.chatRev)
-			if !th.IsDemo {
+			if a.engineBackedThread(th) {
 				a.savePreferences()
 			}
 		})
@@ -182,7 +182,7 @@ func (a *App) syncPendingTUIThreadsOnStartup() {
 		return
 	}
 	for _, th := range a.threads() {
-		if th == nil || th.IsDemo || !th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil {
+		if th == nil || !a.engineBackedThread(th) || !th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil {
 			continue
 		}
 		a.syncThreadFromTUIAsync(th, false)
@@ -226,7 +226,7 @@ syncNow:
 	results := make([]syncResult, len(threads))
 	var wg sync.WaitGroup
 	for i, th := range threads {
-		if th == nil || th.IsDemo {
+		if th == nil || !a.engineBackedThread(th) {
 			continue
 		}
 		if strings.TrimSpace(th.SessionID) == "" && th.tuiStartedAt.IsZero() {

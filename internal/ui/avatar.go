@@ -21,7 +21,7 @@ var githubAvatarOwner = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
 func (a *App) repoAvatar(repo Repo) ui.ImageSource {
 	paths := []string{repo.AvatarPath}
-	if repo.Path != "" && !repo.IsDemo {
+	if repo.Path != "" && a.engineBackedRepo(repo) {
 		paths = append(paths, filepath.Join(expandHome(repo.Path), ".cove", "icon.png"))
 	}
 	localPending := false
@@ -42,7 +42,7 @@ func (a *App) repoAvatar(repo Repo) ui.ImageSource {
 	if localPending || (a.Win == nil && a.remoteImageClient == nil) {
 		return nil
 	}
-	avatarURL := githubAvatarURL(repo)
+	avatarURL := a.githubAvatarURL(repo)
 	if avatarURL == "" {
 		return nil
 	}
@@ -52,8 +52,8 @@ func (a *App) repoAvatar(repo Repo) ui.ImageSource {
 	return entry.src
 }
 
-func githubAvatarURL(repo Repo) string {
-	if repo.IsDemo || repo.RemoteHost != "github.com" {
+func (a *App) githubAvatarURL(repo Repo) string {
+	if !a.engineBackedRepo(repo) || repo.RemoteHost != "github.com" {
 		return ""
 	}
 	owner, name, ok := strings.Cut(repo.RemoteSlug, "/")
@@ -224,6 +224,8 @@ func (a *App) setRepoAvatar(id, path string) {
 	if _, err := a.upsertRepoCanonical(cr); err != nil {
 		return
 	}
-	a.savePreferences()
+	if a.engineBackedRepoID(id) {
+		a.savePreferences()
+	}
 	a.markSidebar()
 }

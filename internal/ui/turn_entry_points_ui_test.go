@@ -120,7 +120,7 @@ func TestTurnCreationEntryPointsLightAndDark(t *testing.T) {
 							return app.ActiveThreadID != "" && app.ActiveThreadID != priorActive && app.activeThread() != nil
 						})
 						th := app.activeThread()
-						if th == nil || th.IsDemo || th.RunHandle != nil {
+						if th == nil || !app.engineOwnsThreadID(th.ID) || th.RunHandle != nil {
 							t.Fatalf("created thread = %+v", th)
 						}
 						if app.activeTab().ThreadID != th.ID {

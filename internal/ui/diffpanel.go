@@ -103,7 +103,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				ui.Dynamic(func() {
 					a.sig.diffRev.Get()
 					t := a.activeThread()
-					if a.threadHasGitDiffs(t) && !t.IsDemo {
+					if a.threadHasGitDiffs(t) && a.engineBackedThread(t) {
 						components.IconButton(pal, a.t("diff.refresh"), icons.refresh, false).OnClick(func() {
 							a.refreshThreadDiffsAsync(t, nil, true)
 						})

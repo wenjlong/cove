@@ -15,7 +15,7 @@ import (
 
 func TestDesktopGoalStatusHookUpdatesSidecarView(t *testing.T) {
 	th := &Thread{
-		ID: "th-goal-hook", IsDemo: false, Workspace: WorkspaceQuick, Provider: ProviderCodex,
+		ID: "th-goal-hook", Workspace: WorkspaceQuick, Provider: ProviderCodex,
 		SessionID: "sess-1", Status: StatusReady,
 	}
 	app, tester := newWorkspaceHeadlessApp(t, false, "en", th)
@@ -59,9 +59,9 @@ func TestDesktopPlanAndTaskHooksUpdateSidecarsOnly(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
 	th := app.activeThread()
-	th.IsDemo = false
 	th.Workspace = WorkspaceQuick
 	th.Messages = []*Message{{ID: "m-hook", ThinkingLive: true}}
+	promoteTestThread(app, th)
 	app.Sync()
 	tester.Frame()
 	app.ensureEngine()
@@ -108,9 +108,9 @@ func TestDesktopToolFinishedHookRendersPRBadgeSidecarOnly(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
 	th := app.activeThread()
-	th.IsDemo = false
 	th.Workspace = WorkspaceQuick
 	th.Messages = []*Message{{ID: "m-tool", ThinkingLive: true}}
+	promoteTestThread(app, th)
 	app.Sync()
 	tester.Frame()
 	eng := app.ensureEngine()
@@ -174,7 +174,7 @@ func TestDemoFixturesStayOutsideEnginePersistenceAndRemoteState(t *testing.T) {
 	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 	app.Runner = newDesktopEngineRunner()
 	th := app.activeThread()
-	if !th.IsDemo {
+	if !app.workspaceAdapter().ownsDemoThread(th.ID) {
 		t.Fatal("expected seeded demo fixture thread")
 	}
 	eng := app.ensureEngine()
@@ -187,7 +187,7 @@ func TestDemoFixturesStayOutsideEnginePersistenceAndRemoteState(t *testing.T) {
 	tester.Frame()
 	app.sendMessageInTab(app.focusedPane(), tab)
 	frameUntil(t, tester, "demo preview reply", func() bool {
-		return th.IsDemo && len(th.Messages) >= 2
+		return app.workspaceAdapter().ownsDemoThread(th.ID) && len(th.Messages) >= 2
 	})
 	app.savePreferences()
 	app.persistWG.Wait()

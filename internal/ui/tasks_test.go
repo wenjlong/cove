@@ -12,7 +12,7 @@ import (
 func TestAgentTaskPanel(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	th := a.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+	th.Provider, th.Status = ProviderCodex, StatusRunning
 	m := &Message{ID: "mock-turn", ThinkingLive: true}
 	th.Messages, th.runningMessage = []*Message{{ID: "mock-prompt", IsUser: true, Text: "Start the mock preview and keep it running."}, m}, m
 	stopped := make(chan string, 1)

@@ -873,7 +873,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddLocalRepo failed: %v", err)
 	}
-	if repo.IsDemo || len(app.repos()) != 1 {
+	if !app.engineOwnsRepoID(repo.ID) || len(app.repos()) != 1 {
 		t.Fatalf("expected demo repos replaced by 1 real repo, got %+v", app.repos())
 	}
 
@@ -896,7 +896,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	}
 
 	th := app.activeThread()
-	if th == nil || th.IsDemo {
+	if th == nil || !app.engineOwnsThreadID(th.ID) {
 		t.Fatalf("expected real thread active, got %+v", th)
 	}
 	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
@@ -1091,9 +1091,10 @@ func TestTUIWaitsForQueuedTurns(t *testing.T) {
 	runner := make(streamRunner, 2)
 	app.Runner = runner
 	th, tab := app.activeThread(), app.activeTab()
-	th.IsDemo, th.Workspace, th.WorktreePath = false, WorkspaceQuick, ""
+	th.Workspace, th.WorktreePath = WorkspaceQuick, ""
 	th.Messages = nil
 	th.AgentTermCmd = "stale preview"
+	promoteTestThread(app, th)
 	app.sendOrQueuePrompt(tab, th, "First prompt", nil, nil)
 	app.sendOrQueuePrompt(tab, th, "Queued prompt", nil, nil)
 	app.Sync()
@@ -1122,9 +1123,10 @@ func TestTUIRequiresSessionForChatHistory(t *testing.T) {
 	for _, link := range []bool{true, false} {
 		app, tester := newHeadlessApp(!link, "en")
 		th := app.activeThread()
-		th.IsDemo, th.Provider, th.Workspace = false, ProviderCodex, WorkspaceQuick
+		th.Provider, th.Workspace = ProviderCodex, WorkspaceQuick
 		th.Status, th.WorktreePath, th.RepoID = StatusReady, "", ""
 		th.Messages = []*Message{{ID: "mock-input", IsUser: true, Text: "Synthetic request"}}
+		promoteTestThread(app, th)
 		commands := make(chan string, 2)
 		app.openAgentTerminal = func(_ string, command, _ []string) (*terminal.Terminal, error) {
 			commands <- strings.Join(command, " ")
@@ -2508,8 +2510,8 @@ func TestMainDirectoryTerminalDoesNotBlockUI(t *testing.T) {
 		app.DisableLiveTerminal()
 		app.ShowOnboarding = false
 		app.LastProvider = ProviderMiMoCode
-		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main", IsDemo: true}
-		setTestRepos(t, app, repo)
+		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main"}
+		setTestDemoRepos(t, app, repo)
 		clearTestThreads(app)
 		app.resetChatPanes()
 
@@ -2868,7 +2870,6 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 		Provider:     ProviderCodex,
 		ModelLabel:   "Codex",
 		Status:       StatusReady,
-		IsDemo:       false,
 	}
 	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
@@ -3882,11 +3883,11 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	app.Runner = &committingTurnRunner{repoDir: repoDir}
 
 	th := app.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = repoDir
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
+	promoteTestThread(app, th)
 	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 
 	msg := &Message{ID: "msg-commit-turn", ThinkingLive: true}
@@ -4023,11 +4024,11 @@ func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message
 	}
 
 	th := app.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = repoDir
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
+	promoteTestThread(app, th)
 	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 
 	msg := &Message{ID: "msg-turn", ThinkingLive: true}
@@ -4751,10 +4752,10 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	app.RefreshCLIStatus()
 
 	th := app.activeThread()
-	th.IsDemo = false
 	th.Provider = ProviderZCode
 	th.WorktreePath = t.TempDir()
 	th.Messages = nil
+	promoteTestThread(app, th)
 
 	var (
 		cancelled  bool
@@ -5723,10 +5724,9 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 				Provider:     ProviderCodex,
 				Status:       StatusReady,
 				Unread:       true,
-				IsDemo:       true,
 			}
 			th2.Unread = false
-			appendTestThreads(app, th2Sib)
+			appendTestDemoThreads(app, th2Sib)
 			wtKey := normalizeWorktreeKey(th2.RepoID, th2.WorktreePath, th2.Branch)
 			app.setWorktreeCollapsed(wtKey, true)
 			app.markSidebar()

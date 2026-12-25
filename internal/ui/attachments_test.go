@@ -86,7 +86,7 @@ func TestComposerPasteImageFilesDragDropAndSend(t *testing.T) {
 	runner := &mockAgentRunner{}
 	app.Runner = runner
 	th := app.activeThread()
-	th.IsDemo = false
+	promoteTestThread(app, th)
 
 	// Create synthetic local files for file paste, drag-and-drop, and file picker.
 	sampleDir := t.TempDir()

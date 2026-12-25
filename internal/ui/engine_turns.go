@@ -23,12 +23,12 @@ func (a *App) usingBackgroundClient() bool {
 // engineTurnEligible reports whether a desktop turn for t must execute on
 // *core.Engine. Demo fixtures stay local.
 func (a *App) engineTurnEligible(t *Thread) bool {
-	return a != nil && t != nil && !t.IsDemo && (a.Runner != nil || a.usingBackgroundClient())
+	return a != nil && t != nil && a.engineBackedThread(t) && (a.Runner != nil || a.usingBackgroundClient())
 }
 
 // engineThread returns the App's Engine when it already owns thread t.
 func (a *App) engineThread(t *Thread) *core.Engine {
-	if a == nil || t == nil || t.IsDemo {
+	if a == nil || t == nil || !a.engineOwnsThreadID(t.ID) {
 		return nil
 	}
 	eng := a.engineSnapshot()
@@ -226,7 +226,7 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 			}
 		}
 	}
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 	a.markChat()
@@ -273,7 +273,7 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 // engineContinueQueuedTasks drains one Engine-owned queued prompt into an
 // active task-monitoring turn using native steering.
 func (a *App) engineContinueQueuedTasks(th *Thread) {
-	if th == nil || th.IsDemo || !th.monitoringTasks() || len(th.Queue) == 0 {
+	if th == nil || !th.monitoringTasks() || len(th.Queue) == 0 {
 		return
 	}
 	if msg := th.runningMessage; msg != nil && msg.outcome != "" {
@@ -353,9 +353,6 @@ func (a *App) ensureQueueWorkspaceThread(t *Thread) error {
 	ws := a.workspaceAdapter()
 	if ws.ownsDemoThread(t.ID) || ws.engineOwnsThread(t.ID) {
 		return nil
-	}
-	if t.IsDemo {
-		return errWorkspaceUnavailable
 	}
 	_, err := a.ensureEngineThread(t)
 	return err
@@ -576,7 +573,7 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 	if a == nil || t == nil || card == nil {
 		return false, false
 	}
-	if a.engineThread(t) == nil {
+	if !a.workspaceReader().HasThread(t.ID) {
 		return false, false
 	}
 	questionID := strings.TrimSpace(card.engineQuestionID)
@@ -588,6 +585,28 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 	}
 	if questionID == "" {
 		return true, false
+	}
+	// Only route through the workspace mutation seam when the canonical
+	// transcript actually holds this pending question. Transient view-only
+	// question responders remain handled by the local card path.
+	canonical, err := a.workspaceReader().ThreadByID(t.ID)
+	if err != nil {
+		return false, false
+	}
+	pending := false
+	for _, msg := range canonical.Messages {
+		for _, q := range msg.Questions {
+			if q.ID == questionID || q.ID+"-text" == questionID {
+				pending = true
+				break
+			}
+		}
+		if pending {
+			break
+		}
+	}
+	if !pending {
+		return false, false
 	}
 	in := core.AnswerQuestionInput{Cancel: cancel}
 	if !cancel {
@@ -655,6 +674,12 @@ func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 		th.Status = StatusReady
 		th.touchActivity()
 		th.appendTerminalLog("■ " + a.t("reply.agentStopped"))
+		if !a.engineOwnsThreadID(th.ID) && a.workspaceReader().HasThread(th.ID) {
+			a.muteEngineEcho(func() {
+				_ = a.workspaceMutator().CancelThread(th.ID)
+			})
+			a.markThreadViewSynced(th.ID)
+		}
 		a.syncThreadTurn(th)
 	}
 }
@@ -671,7 +696,7 @@ func (a *App) engineThreadActive(t *Thread) bool {
 // (title, pin, unread) through the Engine so persistence and paired-client
 // events stay canonical.
 func (a *App) updateEngineThreadFields(th *Thread, in core.UpdateThreadInput) (core.Thread, bool) {
-	if a == nil || th == nil || th.IsDemo {
+	if a == nil || th == nil || !a.engineBackedThread(th) {
 		return core.Thread{}, false
 	}
 	return a.persistEngineThreadUpdate(th, in)

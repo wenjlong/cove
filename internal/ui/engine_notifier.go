@@ -87,9 +87,6 @@ func (a *App) notificationThread(id string, src core.Thread) *Thread {
 		id = src.ID
 	}
 	if th := a.threadByID(id); th != nil {
-		if th.IsDemo {
-			return th
-		}
 		return th
 	}
 	if id == "" {
@@ -97,7 +94,6 @@ func (a *App) notificationThread(id string, src core.Thread) *Thread {
 	}
 	th := applyEngineThreadView(nil, src)
 	th.ID = id
-	th.IsDemo = false
 	return th
 }
 

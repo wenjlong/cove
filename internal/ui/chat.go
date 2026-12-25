@@ -1112,7 +1112,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 	}
 
 	ui.Column().Key("tui-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Background(pal.Background)).Children(func() {
-		if t.ForkPending || (t.AgentTermCmd == "" && t.needsTUISession()) {
+		if t.ForkPending || (t.AgentTermCmd == "" && a.needsTUISession(t)) {
 			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20), style.Gap(14)).Children(func() {
 				if t.ForkPending {
 					ui.Text(a.t("chat.tuiPendingFork")).Style(style.MaxWidth(420), style.FontSize(13), style.TextColor(pal.TextSecondary))
@@ -2400,39 +2400,22 @@ func (a *App) retryLastPrompt(pane *ChatPane, tab *ChatTab, t *Thread) {
 		t.SessionID == "" && last.outcome == agent.TurnFailed && (tab == nil || tab.pendingSwitch == nil) {
 		handoff = last.handoff
 	}
-	if a.engineThread(t) != nil {
-		if _, err := a.ensureEngineThread(t); err != nil {
-			a.reportMutationFailure(t, err)
-			return
-		}
-		_, err := a.workspaceMutator().RetryMessage(context.Background(), t.ID, target.ID, core.RetryMessageInput{
-			Handoff: coreHandoffFromUI(t, handoff),
-		})
-		if err != nil {
-			a.reportMutationFailure(t, err)
-			return
-		}
-		a.renderThreadFromEngine(t.ID)
-		if tab != nil {
-			tab.ForceScrollBottom = true
-		}
-		a.markChat()
-		a.markSidebar()
-		a.Sync()
+	if err := a.ensureSeamThread(t); err != nil {
+		a.reportMutationFailure(t, err)
 		return
 	}
-	if handoff != nil {
-		if busy, _ := threadActiveRun(t); !busy && a.checkAgentCLI(t.Provider) {
-			a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: target.Text, Attachments: target.Attachments, handoff: handoff})
-			a.Sync()
-		}
+	if _, err := a.workspaceMutator().RetryMessage(context.Background(), t.ID, target.ID, core.RetryMessageInput{
+		Handoff: coreHandoffFromUI(t, handoff),
+	}); err != nil {
+		a.reportMutationFailure(t, err)
 		return
 	}
-	if tab == nil {
-		return
+	a.renderThreadFromEngine(t.ID)
+	if tab != nil {
+		tab.ForceScrollBottom = true
 	}
-	tab.ComposerInput = strings.TrimSpace(target.Text)
-	a.sendMessageInTab(pane, tab)
+	a.markChat()
+	a.markSidebar()
 	a.Sync()
 }
 
@@ -3172,7 +3155,7 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 		(disp.Action == agent.ToolActionRead || disp.Action == agent.ToolActionEdit ||
 			disp.Action == agent.ToolActionWrite || disp.Action == agent.ToolActionDelete)
 	canOpenDiffOnRow := isCodeOrTextFile && (diffFile != nil ||
-		(t != nil && (!t.IsDemo || strings.TrimSpace(t.WorktreePath) != "" ||
+		(t != nil && (strings.TrimSpace(t.WorktreePath) != "" ||
 			strings.HasPrefix(disp.FileRef.RelPath, "/") || strings.HasPrefix(disp.FileRef.RelPath, "~"))))
 	canOpenFileDirect := disp.FileRef != nil && !item.Running && !item.Failed && (isImageFile || isExternalDoc)
 	showExternalBtn := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile && !isExternalDoc && (hasDetail || canOpenDiffOnRow)
@@ -3986,7 +3969,7 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
-	if a.engineThread(t) == nil {
+	if a.engineThread(t) == nil || !a.workspaceMutator().HasActiveRun(t.ID) {
 		t.refreshRequestStatus()
 	}
 	a.markChat()
@@ -4007,13 +3990,6 @@ func (a *App) approveToolCall(t *Thread, m *Message, ap *ApprovalCard, always bo
 	}
 	cmd := strings.TrimPrefix(ap.Headline, "Run ")
 	t.TerminalLogs = append(t.TerminalLogs, "$ "+cmd)
-	if t.IsDemo {
-		t.TerminalLogs = append(t.TerminalLogs, "✓ ok  "+t.Branch+" (0 data races, all tests passed)")
-		t.Messages = append(t.Messages, &Message{
-			ID:   a.nextID("msg-ok"),
-			Text: a.t("reply.approvedDone"),
-		})
-	}
 }
 
 func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread) {

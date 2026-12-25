@@ -162,7 +162,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 			return
 		}
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.appendTerminalLog(line)
 				a.markChat()
 			}
@@ -170,7 +170,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	case agent.EventBackgroundTasks:
 		tasks := slices.Clone(ev.Tasks)
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.tasks = tasks
 				a.engineContinueQueuedTasks(th)
 				a.markChat()
@@ -178,7 +178,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		})
 	case agent.EventSession:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				a.renderThreadFromEngine(threadID)
 				bumpSig(th.terminalRev)
 				bumpSig(th.sessionRev)
@@ -187,7 +187,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		})
 	case agent.EventTurnCompleted:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				if msg := threadMessageByID(th, messageID); msg != nil {
 					msg.completeActivity()
 				}
@@ -199,7 +199,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	case agent.EventError:
 		errText := strings.TrimSpace(ev.Err)
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				msg := threadMessageByID(th, messageID)
 				if msg == nil && len(th.Messages) > 0 {
 					msg = th.Messages[len(th.Messages)-1]
@@ -224,7 +224,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	case agent.EventDone:
 		outcome := ev.Outcome
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				if msg := threadMessageByID(th, messageID); msg != nil {
 					if msg.outcome == "" {
 						msg.outcome = outcome
@@ -235,14 +235,14 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		})
 	case agent.EventApproval:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.touchActivity()
 				a.markChat()
 			}
 		})
 	case agent.EventQuestions:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.touchActivity()
 				a.markChat()
 			}

@@ -119,7 +119,7 @@ func TestBackgroundClientNewThreadRunsThroughWorkspaceEngine(t *testing.T) {
 		}
 	})
 	th := app.activeThread()
-	if th == nil || th.IsDemo || req.ThreadID != th.ID || req.Prompt != "Quick journal thread" {
+	if th == nil || !app.engineOwnsThreadID(th.ID) || req.ThreadID != th.ID || req.Prompt != "Quick journal thread" {
 		t.Fatalf("new background thread = %+v, request = %+v", th, req)
 	}
 	frameUntil(t, tester, "new background journal thread reply", func() bool {

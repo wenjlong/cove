@@ -29,8 +29,8 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 	a, got := newNotificationTestApp("zh-Hans")
 	a.NotifyComplete = false
 	m := &Message{ID: "mock-reply", ThinkingLive: true}
-	th := &Thread{ID: "mock:thread", Title: "示例任务", IsDemo: true, Messages: []*Message{m}, runningMessage: m}
-	setTestThreads(a, th)
+	th := &Thread{ID: "mock:thread", Title: "示例任务", Messages: []*Message{m}, runningMessage: m}
+	setTestDemoThreads(a, th)
 	request := &captureQuestionReply{pending: true}
 	ev := agent.Event{Kind: agent.EventQuestions, QuestionRequest: request, Questions: []agent.QuestionItem{
 		{Prompt: "**选择颜色**？", Options: []agent.QuestionOption{{Label: "红"}, {Label: "蓝"}}},
@@ -65,7 +65,7 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 func TestDesktopNotificationSecretQuestion(t *testing.T) {
 	a, got := newNotificationTestApp("en")
 	m := &Message{ID: "mock-reply", ThinkingLive: true}
-	th := &Thread{ID: "mock-thread", IsDemo: true, Messages: []*Message{m}}
+	th := &Thread{ID: "mock-thread", Messages: []*Message{m}}
 	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{
 		{Prompt: "mock-private-prompt", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-prefill"}},
 	}}, nil, false)
@@ -78,7 +78,7 @@ func TestDesktopNotificationQuestionAfterTurn(t *testing.T) {
 	for _, structured := range []bool{true, false} {
 		a, got := newNotificationTestApp("en")
 		m := &Message{ID: "mock-reply", ThinkingLive: true}
-		th := &Thread{ID: "mock-thread", Provider: ProviderAntigravity, IsDemo: true, Messages: []*Message{m}}
+		th := &Thread{ID: "mock-thread", Provider: ProviderAntigravity, Messages: []*Message{m}}
 		if structured {
 			a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, Questions: mockAsyncQuestion().Questions}, nil, false)
 		} else {
@@ -104,10 +104,9 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 		Branch:     "feat/amber-wave",
 		Provider:   ProviderOpenCode,
 		ModelLabel: "custom/model-a",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	setTestThreads(a, th)
+	setTestDemoThreads(a, th)
 	msg := &Message{
 		ID:           "m-1",
 		ThinkingLive: true,
@@ -153,10 +152,9 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 		Branch:     "feat/amber-wave",
 		Provider:   ProviderClaude,
 		ModelLabel: "Claude Sonnet",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	setTestThreads(a, th)
+	setTestDemoThreads(a, th)
 
 	// Untitled thread whose Title duplicates shortBranch should omit duplicate title from Subtitle.
 	msg1 := &Message{ID: "m-1", Text: "已修复列表分页问题。", WorkDuration: "14s"}
@@ -202,10 +200,9 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 		Branch:     "feat/ship",
 		Provider:   ProviderCodex,
 		ModelLabel: "Codex",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	setTestThreads(a, th)
+	setTestDemoThreads(a, th)
 
 	// PR created takes priority when present.
 	msgPR := &Message{
@@ -258,10 +255,9 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 		Branch:     "fix/parser",
 		Provider:   ProviderClaude,
 		ModelLabel: "Claude",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	setTestThreads(a, th)
+	setTestDemoThreads(a, th)
 
 	// Failure notifies with the exact error instead of earlier partial text.
 	msgFail := &Message{ID: "m-fail", Text: "Started analyzing files..."}
@@ -308,10 +304,9 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 		Branch:     "chore/deploy",
 		Provider:   ProviderClaude,
 		ModelLabel: "Claude Opus",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	setTestThreads(a, th)
+	setTestDemoThreads(a, th)
 	msg := &Message{ID: "m-1"}
 
 	a.applyDesktopEventForTest(th, msg, agent.Event{

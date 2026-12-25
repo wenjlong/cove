@@ -36,9 +36,9 @@ func setupPRApp(t *testing.T, locale string, theme int) (*App, *ui.Tester) {
 	t.Cleanup(a.Close)
 	a.LocaleOverride = locale
 	a.ThemeMode = theme
-	setTestRepos(t, a, Repo{ID: "repo", Name: "mock-project", Path: "/tmp/mock-project", RemoteHost: "github.com", RemoteSlug: "example-owner/mock-project", IsDemo: true})
-	setTestThreads(a, &Thread{ID: "widgets", RepoID: "repo", WorktreePath: "/tmp/mock-project/feature", Branch: "fix/widgets", Title: "Validate widgets", IsDemo: true, Provider: ProviderCodex, Status: StatusReady,
-		Messages: []*Message{{ID: "reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}}, &Thread{ID: "unrelated", RepoID: "repo", WorktreePath: "/tmp/mock-project/other", Branch: "other", Title: "Other work", IsDemo: true, Provider: ProviderClaude})
+	setTestDemoRepos(t, a, Repo{ID: "repo", Name: "mock-project", Path: "/tmp/mock-project", RemoteHost: "github.com", RemoteSlug: "example-owner/mock-project"})
+	setTestDemoThreads(a, &Thread{ID: "widgets", RepoID: "repo", WorktreePath: "/tmp/mock-project/feature", Branch: "fix/widgets", Title: "Validate widgets", Provider: ProviderCodex, Status: StatusReady,
+		Messages: []*Message{{ID: "reply", CreatedPR: &PRBadge{Number: "42", URL: mockPRURL}}}}, &Thread{ID: "unrelated", RepoID: "repo", WorktreePath: "/tmp/mock-project/other", Branch: "other", Title: "Other work", Provider: ProviderClaude})
 	a.resetChatPanes()
 	a.prs.read = func(context.Context, string) (git.PullRequest, error) { return mockPullRequest(), nil }
 	return a, ui.NewTester(a.View, 1320, 840)

@@ -32,7 +32,7 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 				Repo{ID: "repo-1", Name: "Example Project", Path: "/tmp/example-project"},
 				Repo{ID: "repo-2", Name: "Example Library", Path: "/tmp/example-library"},
 			)
-			setTestThreads(app, &Thread{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, IsDemo: true}, &Thread{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", IsDemo: true}, &Thread{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", IsDemo: true}, &Thread{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, IsDemo: true}, &Thread{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, IsDemo: true})
+			setTestDemoThreads(app, &Thread{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo}, &Thread{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review"}, &Thread{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature"}, &Thread{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true}, &Thread{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick})
 			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
 			tester := ui.NewTester(app.View, 1200, 840)
 			click := func(label string) {
@@ -351,10 +351,10 @@ func TestSidebarVirtualizesLongWorktree(t *testing.T) {
 				id := fmt.Sprintf("mock-%03d", i)
 				threads = append(threads, &Thread{
 					ID: id, Title: "Session " + id, RepoID: "mock", Branch: "feat/shared",
-					Provider: ProviderClaude, Status: StatusReady, IsDemo: true,
+					Provider: ProviderClaude, Status: StatusReady,
 				})
 			}
-			setTestThreads(app, threads...)
+			setTestDemoThreads(app, threads...)
 			app.Panes = []*ChatPane{{ID: "pane", Tabs: []*ChatTab{{ID: "tab", ThreadID: app.threads()[0].ID}}}}
 			tester := ui.NewTester(app.View, 1200, 760)
 			pos, ok := tester.Find("Session mock-001")
@@ -412,12 +412,12 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			setTestRepos(t, app, Repo{ID: "repo-1", Name: "example-owner/example-project", Path: "/tmp/example-project"})
 			active := &Thread{
 				ID: "th-1", RepoID: "repo-1", Title: "Check build", Branch: "feat/example",
-				WorktreePath: "/tmp/example-project/feature", Provider: ProviderClaude, ModelID: "claude-sonnet", Status: StatusReady, IsDemo: true,
+				WorktreePath: "/tmp/example-project/feature", Provider: ProviderClaude, ModelID: "claude-sonnet", Status: StatusReady,
 			}
 			reply := &Message{ID: "reply-3"}
 			withPR := &Thread{
 				ID: "th-2", RepoID: "repo-1", Title: "Add a long example session title", Branch: "feat/example",
-				WorktreePath: active.WorktreePath, Provider: ProviderCodex, ModelID: "gpt-6.2", Status: StatusRunning, IsDemo: true,
+				WorktreePath: active.WorktreePath, Provider: ProviderCodex, ModelID: "gpt-6.2", Status: StatusRunning,
 				Messages: []*Message{
 					{ID: "reply-1", CreatedPR: &PRBadge{Number: "17", URL: "https://github.com/example-owner/example-project/pull/17"}},
 					{ID: "reply-2", CreatedPR: &PRBadge{Number: "28"}},
@@ -425,7 +425,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 					reply,
 				},
 			}
-			setTestThreads(app, active, withPR)
+			setTestDemoThreads(app, active, withPR)
 			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1", ThreadID: active.ID}}}}
 			var openedURL string
 			app.openURLFunc = func(url string) { openedURL = url }
@@ -528,7 +528,7 @@ func TestSidebarSessionRowFullHitArea(t *testing.T) {
 				Path:       "/tmp/example-workspace",
 				BaseBranch: "main",
 			})
-			setTestThreads(app, &Thread{
+			setTestDemoThreads(app, &Thread{
 				ID:           "th-1",
 				RepoID:       "repo-1",
 				Title:        "Active session",
@@ -539,7 +539,6 @@ func TestSidebarSessionRowFullHitArea(t *testing.T) {
 				ModelID:      "gemini-4-neon",
 				ModelLabel:   "Gemini 4 Neon",
 				Status:       StatusReady,
-				IsDemo:       true,
 			}, &Thread{
 				ID:           "th-2",
 				RepoID:       "repo-1",
@@ -552,7 +551,6 @@ func TestSidebarSessionRowFullHitArea(t *testing.T) {
 				ModelID:      "gemini-4-neon",
 				ModelLabel:   "Gemini 4 Neon",
 				Status:       StatusReady,
-				IsDemo:       true,
 			})
 			app.Panes = []*ChatPane{{
 				ID:        "pane-1",
@@ -641,7 +639,7 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 		Path:       "/tmp/example-workspace",
 		BaseBranch: "main",
 	})
-	setTestThreads(app, &Thread{
+	setTestDemoThreads(app, &Thread{
 		ID:           "th-1",
 		RepoID:       "repo-1",
 		Title:        "First session",
@@ -650,7 +648,6 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 		WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
 		Provider:     ProviderClaude,
 		Status:       StatusReady,
-		IsDemo:       true,
 	}, &Thread{
 		ID:           "th-2",
 		RepoID:       "repo-1",
@@ -660,7 +657,6 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 		WorktreePath: "/tmp/example-workspace/.worktrees/beta",
 		Provider:     ProviderClaude,
 		Status:       StatusReady,
-		IsDemo:       true,
 		Files:        []*DiffFile{{Path: "a.go", Added: 12, Deleted: 3}},
 	})
 	app.Panes = []*ChatPane{{

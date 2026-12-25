@@ -20,9 +20,10 @@ import (
 func TestQuestionStatusAndHistory(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	th := a.activeThread()
-	th.IsDemo, th.Status, th.Provider = false, StatusRunning, ProviderCodex
+	th.Status, th.Provider = StatusRunning, ProviderCodex
 	m := &Message{ID: "mock-answer", ThinkingLive: true}
 	th.Messages, th.runningMessage = []*Message{m}, m
+	promoteTestThread(a, th)
 	a.Sync()
 	tester.Frame()
 	first, second := &captureQuestionReply{pending: true}, &captureQuestionReply{pending: true}
@@ -272,9 +273,9 @@ func TestAsyncQuestionAbnormalExit(t *testing.T) {
 			a := NewApp()
 			a.DisableLiveTerminal()
 			m := &Message{ID: "mock-output", ThinkingLive: true}
-			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m, IsDemo: true}
+			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
-			setTestThreads(a, th)
+			setTestDemoThreads(a, th)
 			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			if th.pendingAsyncQuestions() != 1 {
 				t.Fatal("missing question")

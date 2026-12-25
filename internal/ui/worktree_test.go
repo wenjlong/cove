@@ -192,9 +192,10 @@ func TestDesktopWorktreeDeleteAnyway(t *testing.T) {
 			}
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 			thread := app.activeThread()
-			thread.IsDemo, thread.Status = false, StatusReady
+			thread.Status = StatusReady
 			thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
 			thread.Messages, thread.Files = nil, nil
+			promoteTestThread(app, thread)
 			promoteTestRepoPath(t, app, thread.RepoID, root)
 			app.ShowDiff = true
 			sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
@@ -246,9 +247,10 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		app, tester := newHeadlessApp(dark, "en")
 		thread := app.activeThread()
-		thread.IsDemo, thread.Status = false, StatusReady
+		thread.Status = StatusReady
 		thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
 		thread.Messages, thread.Files = nil, nil
+		promoteTestThread(app, thread)
 		promoteTestRepoPath(t, app, thread.RepoID, root)
 		app.ShowDiff = true
 		sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}

@@ -292,6 +292,7 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	src.ContextWindowID = "old"
 	src.ServiceTier = "fast"
 	src.AvailableCommands = []agent.SlashCommand{{Name: "old"}}
+	promoteTestThread(a, src)
 	tab := a.activeTab()
 	tab.ComposerInput = "continue now"
 	a.stageSwitch(tab, src, ProviderCodex, "example-model", "high")
@@ -343,11 +344,11 @@ func TestHandoffNewChat(t *testing.T) {
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	src := a.activeThread()
-	src.IsDemo = false
 	src.WorktreePath = t.TempDir()
 	src.Status = StatusReady
 	src.Messages = sampleHandoff().Messages
 	src.Messages[1].Text = strings.Repeat("a", 5000) + "missing detail" + strings.Repeat("b", 5000)
+	promoteTestThread(a, src)
 	src.SessionID = "original"
 	src.Files = nil
 	src.Workspace = WorkspaceMainRepo
@@ -514,10 +515,10 @@ func TestHandoffReviewRevalidation(t *testing.T) {
 	src := a.activeThread()
 	src.WorktreePath = dir
 	src.Workspace = WorkspaceMainRepo
-	src.IsDemo = false
 	src.Status = StatusReady
 	src.Messages = sampleHandoff().Messages
 	src.Files = []*DiffFile{newDiffFile("README.md", "README.md", "M", "# Sample\n", "first patch\n")}
+	promoteTestThread(a, src)
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	a.openHandoff(src, handoffReview)
@@ -551,10 +552,10 @@ func TestHandoffStartupRetry(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()
 	src := a.activeThread()
-	src.IsDemo = false
 	src.Status = StatusReady
 	src.Workspace = WorkspaceQuick
 	src.Messages = sampleHandoff().Messages
+	promoteTestThread(a, src)
 	tab := a.activeTab()
 	tab.ComposerInput = "next step"
 	tab.Attachments = []Attachment{{Name: "fixture.txt", Path: "/tmp/synthetic-fixture.txt"}}

@@ -149,7 +149,7 @@ func (a *App) resumeLimitedGoals(reading agent.Quota) {
 			continue
 		}
 		t.resumeOnQuota = false
-		if busy, _ := threadActiveRun(t); busy || t.IsDemo || t.Status != StatusReady || t.SessionID == "" || t.ForkPending || len(t.Queue) > 0 || a.isRemovingWorktree(t) {
+		if busy, _ := threadActiveRun(t); busy || !a.engineBackedThread(t) || t.Status != StatusReady || t.SessionID == "" || t.ForkPending || len(t.Queue) > 0 || a.isRemovingWorktree(t) {
 			continue
 		}
 		a.dispatchPromptToThread(nil, t, "/goal resume", nil, nil)

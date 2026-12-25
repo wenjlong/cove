@@ -42,7 +42,6 @@ func (a *App) composeRepoView(cr core.Repo, ws *compositeWorkspace) Repo {
 		Pinned:         cr.Pinned,
 		ExternalSource: cr.ExternalSource,
 		ExternalID:     cr.ExternalID,
-		IsDemo:         ws != nil && ws.ownsDemoRepo(cr.ID),
 	}
 	// Lazily create the repository Sidecar on first compose by ID.
 	a.sidecarStore().repo(cr.ID)
@@ -240,7 +239,9 @@ func (a *App) renameRepo(repoID, name string) {
 	if _, err := a.workspaceMutator().RenameRepo(context.Background(), repoID, name); err != nil {
 		return
 	}
-	a.savePreferences()
+	if a.engineBackedRepoID(repoID) {
+		a.savePreferences()
+	}
 	a.markSidebar()
 }
 
@@ -263,6 +264,8 @@ func (a *App) reorderRepo(repoID string, delta int) {
 	if err := a.workspaceMutator().ReorderRepo(context.Background(), repoID, to); err != nil {
 		return
 	}
-	a.savePreferences()
+	if a.engineBackedRepoID(repoID) {
+		a.savePreferences()
+	}
 	a.markSidebar()
 }

@@ -66,13 +66,13 @@ func (a *App) seedEngineForTest(eng *core.Engine) {
 	}
 	for i := len(a.repos()) - 1; i >= 0; i-- {
 		r := a.repos()[i]
-		if !r.IsDemo {
+		if a.engineBackedRepo(r) {
 			eng.UpsertRepo(engineRepoRecord(r))
 		}
 	}
 	for i := len(a.threads()) - 1; i >= 0; i-- {
 		th := a.threads()[i]
-		if th == nil || th.IsDemo {
+		if th == nil || !a.engineBackedThread(th) {
 			continue
 		}
 		_, _ = eng.RegisterDesktopThread(engineThreadRecord(a, th))
@@ -100,12 +100,10 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	if len(th.Messages) > 0 {
 		// Keep synthetic legacy-path transcripts seeded through the workspace
 		// seam so diff/CI metadata mutations address canonical message IDs.
-		if th.IsDemo {
+		if err := a.ensureSeamThread(th); err == nil {
 			if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, engineMessagesFromView(th)); err == nil {
 				a.markThreadViewSynced(th.ID)
 			}
-		} else {
-			_ = a.persistEngineThreadTranscript(th)
 		}
 	}
 	terminalDone := th.closeAgentTUI()
@@ -131,7 +129,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	hasGitDiffs := a.threadHasGitDiffs(th)
 	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
 	baseBranch := th.BaseBranch
-	isDemo := th.IsDemo
+	engineBacked := a.engineBackedThread(th)
 	req := agent.RunRequest{
 		MonitorTasks: true,
 		Provider:     agent.Provider(th.Provider),
@@ -169,7 +167,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	startedAt := th.StartedAt
 	captureBaseline := func(ctx context.Context) turnDiffBaseline {
 		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if !isDemo && hasGitDiffs && wtPath != "" {
+		if engineBacked && hasGitDiffs && wtPath != "" {
 			if acquireDiffWorker(ctx) != nil {
 				return baseline
 			}
@@ -334,7 +332,7 @@ func remoteToolForTest(item *ToolCallItem) core.ToolCall {
 }
 
 func (a *App) steerLocalRunImplForTest(tab *ChatTab, t *Thread, liveMsg *Message, prompt QueuedMessage) bool {
-	if t == nil || t.IsDemo || t.RunHandle == nil || !t.RunHandle.CanSteer() {
+	if t == nil || !a.engineBackedThread(t) || t.RunHandle == nil || !t.RunHandle.CanSteer() {
 		return false
 	}
 	text := strings.TrimSpace(prompt.Text)

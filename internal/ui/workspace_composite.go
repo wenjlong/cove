@@ -228,7 +228,36 @@ func (w *compositeWorkspace) RegisterThread(ctx context.Context, in core.Thread)
 	if w.ownsDemoThread(in.ID) || !w.engineAvailable() {
 		return w.demo.RegisterThread(ctx, in)
 	}
+	if w.ownsDemoRepo(in.RepoID) && !w.engineOwnsThreadForWorktree(in.RepoID, in.WorktreePath) {
+		return w.demo.RegisterThread(ctx, in)
+	}
 	return w.engine.RegisterThread(ctx, in)
+}
+
+// ClearDemoFixtures drops all UI-local Demo Fixture values and advances the
+// composite index revision so views, tabs, selection, and Sidecars can
+// reconcile against the live workspace index.
+func (w *compositeWorkspace) ClearDemoFixtures() bool {
+	if w == nil || w.demo == nil {
+		return false
+	}
+	return w.demo.Clear()
+}
+
+// engineOwnsThreadForWorktree reports whether the Workspace Engine already owns
+// a session in the same repository/worktree. New sessions opened beside a live
+// Engine session belong to the same live workspace ownership.
+func (w *compositeWorkspace) engineOwnsThreadForWorktree(repoID, worktreePath string) bool {
+	if w == nil || w.engine == nil || repoID == "" {
+		return false
+	}
+	for _, id := range w.engine.ThreadIDs() {
+		th, err := w.engine.ThreadHeaderByID(id)
+		if err == nil && th.RepoID == repoID && th.WorktreePath == worktreePath {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *compositeWorkspace) UpdateThread(ctx context.Context, threadID string, in core.UpdateThreadInput) (core.Thread, error) {

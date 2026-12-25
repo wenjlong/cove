@@ -85,9 +85,9 @@ func TestQuestionCardRenderAndSubmitFlow(t *testing.T) {
 			app.ShowDiff = false
 
 			th := app.activeThread()
-			th.IsDemo = false
 			th.Provider = ProviderAntigravity
 			th.Status = StatusReady
+			promoteTestThread(app, th)
 			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
 				agent.ProviderAntigravity: {
 					Provider:  agent.ProviderAntigravity,
@@ -180,11 +180,11 @@ func TestCodexQuestionCardRepliesDuringTurn(t *testing.T) {
 			app, tester := newHeadlessApp(dark, "en")
 			app.ShowDiff = false
 			th := app.activeThread()
-			th.IsDemo = false
 			th.Provider = ProviderCodex
 			th.Status = StatusRunning
 			msg := &Message{ID: "codex-question", ThinkingLive: true}
 			th.Messages = []*Message{msg}
+			promoteTestThread(app, th)
 			const text = "Which preview?\n- Desktop preview\n- Mobile preview\n\nWhich size?\n- [1] Small\n- [2] Large"
 			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: text}, nil, false)
 			reply := &captureQuestionReply{pending: true}
@@ -372,9 +372,10 @@ func TestCodexAsyncQuestionSkip(t *testing.T) {
 func TestCodexAsyncAnswerPreservesPendingRPC(t *testing.T) {
 	app, _ := newHeadlessApp(false, "en")
 	th := app.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+	th.Provider, th.Status = ProviderCodex, StatusRunning
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages, th.runningMessage = []*Message{msg}, msg
+	promoteTestThread(app, th)
 	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(string, []string) bool {
 		t.Error("must not steer past a pending question")
 		return true
@@ -679,11 +680,11 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 			app.ShowDiff = false
 			th := app.activeThread()
-			th.IsDemo = false
 			th.Provider = ProviderAntigravity
 			th.Status = StatusRunning
 			msg := &Message{ID: "timeline-live-q", ThinkingLive: true}
 			th.Messages = []*Message{msg}
+			promoteTestThread(app, th)
 
 			app.applyDesktopEventForTest(th, msg, agent.Event{
 				Kind:       agent.EventToolEnd,

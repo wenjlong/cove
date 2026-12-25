@@ -1,10 +1,7 @@
 package coveui
 
 import (
-	"slices"
 	"strings"
-
-	"cove/internal/core"
 )
 
 // workspaceAdapter lazily creates the UI workspace seam and keeps its Engine
@@ -17,7 +14,7 @@ func (a *App) workspaceAdapter() *compositeWorkspace {
 	}
 	a.wsMu.Lock()
 	if a.ws == nil {
-		a.ws = newCompositeWorkspace(demoWorkspaceFromViews(nil, nil))
+		a.ws = newCompositeWorkspace(nil)
 	}
 	ws := a.ws
 	a.wsMu.Unlock()
@@ -60,68 +57,6 @@ func (a *App) sidecarStore() *sidecarStore {
 		a.navigationSidecar = a.sidecars.nav()
 	}
 	return a.sidecars
-}
-
-// demoWorkspaceFromViews promotes current UI Demo Fixtures into the UI-local
-// Demo Fixture adapter. Demo values never enter *core.Engine, persistence, or
-// remote sync.
-func demoWorkspaceFromViews(repos []Repo, threads []*Thread) *demoWorkspaceAdapter {
-	demo := newDemoWorkspaceAdapter()
-	repoNameByID := make(map[string]string)
-	for _, repo := range repos {
-		if !repo.IsDemo {
-			continue
-		}
-		demo.seedRepo(engineRepoRecord(repo))
-		repoNameByID[repo.ID] = repo.Name
-	}
-	for _, th := range threads {
-		if th == nil || !th.IsDemo {
-			continue
-		}
-		record := engineThreadRecord(nil, th)
-		if record.RepoName == "" {
-			record.RepoName = repoNameByID[th.RepoID]
-		}
-		if len(th.Files) > 0 {
-			record.Diffs = make([]core.DiffFile, 0, len(th.Files))
-			for _, f := range th.Files {
-				if f == nil {
-					continue
-				}
-				record.Diffs = append(record.Diffs, core.DiffFile{
-					ID: f.Path, Name: f.Name, Path: f.Path, ChangeKind: f.ChangeKind,
-					Added: f.Added, Deleted: f.Deleted,
-				})
-			}
-		}
-		record.ReviewNotes = slices.Clone(th.ReviewNotes)
-		demo.seedThread(record)
-		for _, msg := range th.Messages {
-			if msg == nil || msg.ID == "" {
-				continue
-			}
-			for _, card := range msg.Approvals {
-				if card == nil || card.State != ApprovalPending {
-					continue
-				}
-				id := card.ID
-				if id == "" {
-					id = th.ID + "-" + msg.ID + "-approval"
-				}
-				demo.seedPendingApproval(core.Approval{
-					ID:             id,
-					HookApprovalID: card.HookApprovalID,
-					ThreadID:       th.ID,
-					MessageID:      msg.ID,
-					ToolID:         card.ToolID,
-					Command:        card.Headline,
-					Provider:       string(th.Provider),
-				})
-			}
-		}
-	}
-	return demo
 }
 
 // reconcileWorkspaceInvalidation prunes Sidecars and rendered thread navigation

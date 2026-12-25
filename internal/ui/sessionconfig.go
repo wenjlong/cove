@@ -66,7 +66,9 @@ func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
 					}); ok {
 						th.ContextWindowID = updated.ContextWindowID
 						a.markThreadViewSynced(th.ID)
-						a.savePreferences()
+						if a.engineBackedThread(th) {
+							a.savePreferences()
+						}
 					}
 					a.closeModelPicker()
 					a.markChat()

@@ -43,12 +43,12 @@ func (a *App) overlapTargets(includeIdle bool) map[string][]string {
 	dirs := make(map[string][]string)
 	active := make(map[string]bool)
 	for _, th := range a.threads() {
-		if !th.hasWorkspaceDir() || th.WorktreeCreating || th.IsDemo || a.isRemovingWorktree(th) {
+		if !th.hasWorkspaceDir() || th.WorktreeCreating || !a.engineBackedThread(th) || a.isRemovingWorktree(th) {
 			continue
 		}
 		id := th.RepoID
 		repo := a.repoByID(id)
-		if repo == nil || repo.IsDemo || !repo.isGitRepo() {
+		if repo == nil || !a.engineBackedRepo(*repo) || !repo.isGitRepo() {
 			continue
 		}
 		dirs[id] = append(dirs[id], filepath.Clean(expandHome(th.WorktreePath)))
@@ -133,7 +133,7 @@ func (a *App) pollOverlaps() {
 func (a *App) overlapTask(repoID, dir string) string {
 	var first *Thread
 	for _, th := range a.threads() {
-		if th.RepoID != repoID || !th.hasWorkspaceDir() || th.WorktreeCreating || th.IsDemo || a.isRemovingWorktree(th) || filepath.Clean(expandHome(th.WorktreePath)) != dir {
+		if th.RepoID != repoID || !th.hasWorkspaceDir() || th.WorktreeCreating || !a.engineBackedThread(th) || a.isRemovingWorktree(th) || filepath.Clean(expandHome(th.WorktreePath)) != dir {
 			continue
 		}
 		if first != nil {
@@ -154,7 +154,7 @@ func (a *App) overlapTask(repoID, dir string) string {
 }
 
 func (a *App) overlapWarning(th *Thread, path string) string {
-	if !th.hasWorkspaceDir() || th.IsDemo || th.WorktreeCreating || len(a.overlaps.byRepo[th.RepoID]) == 0 || a.isRemovingWorktree(th) {
+	if !th.hasWorkspaceDir() || !a.engineBackedThread(th) || th.WorktreeCreating || len(a.overlaps.byRepo[th.RepoID]) == 0 || a.isRemovingWorktree(th) {
 		return ""
 	}
 	matches := a.overlaps.byRepo[th.RepoID]

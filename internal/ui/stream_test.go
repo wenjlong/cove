@@ -68,7 +68,7 @@ func TestClicksDuringAgentOutput(t *testing.T) {
 		th := app.activeThread()
 		msg := &Message{ID: "mock-response"}
 		th.Messages = []*Message{msg}
-		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
+		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, Status: StatusReady}
 		appendTestThreads(app, other)
 		app.launchLocalTurnForTest(th, msg, "Sample prompt")
 		emit := runner.awaitStart(t)
@@ -140,7 +140,7 @@ func TestClicksDuringAgentStateChanges(t *testing.T) {
 		th := app.activeThread()
 		msg := &Message{ID: "mock-turn", ThinkingLive: true}
 		th.Messages, th.Status = []*Message{msg}, StatusRunning
-		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
+		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, Status: StatusReady}
 		appendTestThreads(app, other)
 		app.Sync()
 		tester.Advance(300 * time.Millisecond)
@@ -312,10 +312,11 @@ func TestClicksDuringPostTurnDiffRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	th := app.activeThread()
-	th.WorktreePath, th.BaseBranch, th.IsDemo = dir, "main", false
+	th.WorktreePath, th.BaseBranch = dir, "main"
 	msg := &Message{ID: "mock-turn", Text: strings.Repeat("Sample reply.\n\n", 40)}
 	th.Messages, th.Status = []*Message{msg}, StatusReady
 	th.Files = nil
+	promoteTestThread(app, th)
 	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
 	app.Sync()
 	tester.Advance(time.Second)
@@ -355,7 +356,7 @@ func TestSupersededTurnEvents(t *testing.T) {
 	a.DisableLiveTerminal()
 	runner := make(streamRunner, 2)
 	a.Runner = runner
-	th := &Thread{IsDemo: true}
+	th := &Thread{}
 	old, current := &Message{}, &Message{}
 	a.launchLocalTurnForTest(th, old, "one")
 	emitOld := runner.awaitStart(t)
@@ -376,7 +377,7 @@ func TestSupersededTurnEvents(t *testing.T) {
 func TestToolCompletionUsesItsID(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
-	th := &Thread{IsDemo: true}
+	th := &Thread{}
 	msg := &Message{}
 	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
 	emit(agent.Event{Kind: agent.EventToolStart, ToolID: "shell", ToolLabel: "Synthetic command"})
@@ -1088,7 +1089,7 @@ func TestMessageActionsBelowWrappedMarkdown(t *testing.T) {
 func TestFailedTurnDoesNotReportSuccess(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
-	th := &Thread{IsDemo: true, Status: StatusRunning}
+	th := &Thread{Status: StatusRunning}
 	msg := &Message{}
 	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "tool"}, nil, false)
 	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventError, Err: "synthetic failure"}, nil, false)
@@ -1199,7 +1200,7 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 func TestHookStopDoesNotFinishActiveStream(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
-	th := &Thread{ID: "example-thread", IsDemo: true, Status: StatusRunning}
+	th := &Thread{ID: "example-thread", Status: StatusRunning}
 	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
 	setTestThreads(a, th)
 	a.handleHookEvent(agent.HookEvent{ThreadID: th.ID, EventName: "Stop"})
@@ -1211,7 +1212,7 @@ func TestHookStopDoesNotFinishActiveStream(t *testing.T) {
 func TestReadingPRFixtureDoesNotShowCreatedBadge(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
-	th := &Thread{IsDemo: true}
+	th := &Thread{}
 	msg := &Message{}
 	a.applyDesktopEventForTest(th, msg, agent.Event{
 		Kind: agent.EventToolStart, ToolID: "read",
@@ -1254,7 +1255,7 @@ func TestCreatedPRRequiresCreationResult(t *testing.T) {
 func TestCodexStatusInsertsParagraphBreakBetweenTextItems(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
-	th := &Thread{IsDemo: true, Provider: ProviderCodex}
+	th := &Thread{Provider: ProviderCodex}
 	msg := &Message{ThinkingLive: true}
 	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "First paragraph."}, nil, false)
 	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventStatus, Text: "Located sample app"}, nil, false)
@@ -1356,13 +1357,13 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 		promoteTestRepoPath(t, a, r.ID, dir)
 	}
 	th := a.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = dir
 	msg := &Message{ID: "m-sem", WorkDuration: "6s", WorkOpen: true}
 	th.Messages = []*Message{
 		{ID: "m-sem-u", IsUser: true, Text: "Semanticize tool calls across providers"},
 		msg,
 	}
+	promoteTestThread(a, th)
 
 	exitZero := 0
 	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }
@@ -1912,7 +1913,6 @@ func TestClickingReadRowInCleanGitWorktreeShowsBranchDiffOrPreview(t *testing.T)
 
 	a, tester := newHeadlessApp(true, "zh-Hans")
 	th := a.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = repo
 	th.BaseBranch = "main"
 	th.Files = nil
@@ -1946,6 +1946,7 @@ func TestClickingReadRowInCleanGitWorktreeShowsBranchDiffOrPreview(t *testing.T)
 			},
 		},
 	}
+	promoteTestThread(a, th)
 	a.ShowDiff = false
 	a.Sync()
 	tester.Frame()
@@ -2272,7 +2273,7 @@ func TestRunningStatusPillElapsedTicksLive(t *testing.T) {
 			a.ShowDiff = false
 
 			th := a.activeThread()
-			th.IsDemo = false
+			promoteTestThread(a, th)
 			th.Status = StatusRunning
 			// Leave th.Elapsed intentionally stale to prove the pill computes live
 			// elapsed time from StartedAt rather than waiting for an agent event.

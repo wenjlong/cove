@@ -809,7 +809,6 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 		Branches:   []string{"main"},
 		RemoteHost: "github.com",
 		RemoteSlug: "acme/demo",
-		IsDemo:     false,
 	})
 	setTestThreads(app1, &Thread{
 		ID:           "th-1",

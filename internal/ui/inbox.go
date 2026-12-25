@@ -34,8 +34,8 @@ func (th *Thread) actionState() string {
 
 // Only check the full approval history for live requests. An optional
 // question can still be answered on the last message after the turn ends.
-func (th *Thread) inboxState() string {
-	if th.IsDemo {
+func (a *App) inboxState(th *Thread) string {
+	if th == nil || !a.engineBackedThread(th) {
 		return ""
 	}
 	// A live request changes the turn without rebuilding the sidebar.
@@ -68,7 +68,7 @@ func (a *App) inboxDotTone() string {
 	}
 	tone := ""
 	for _, th := range a.threads() {
-		state := th.inboxState()
+		state := a.inboxState(th)
 		if state == "" {
 			continue
 		}
@@ -177,7 +177,7 @@ func (a *App) inboxItems() []inboxItem {
 		}
 	}
 	for _, th := range a.threads() {
-		state := th.inboxState()
+		state := a.inboxState(th)
 		if state == "" {
 			continue
 		}

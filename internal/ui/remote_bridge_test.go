@@ -34,7 +34,7 @@ func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
 			a := &App{}
 			a.DisableLiveTerminal()
 			msg := &Message{ID: "mock-answer", ThinkingLive: true}
-			th := &Thread{ID: "mock-thread", Provider: provider, IsDemo: true, Messages: []*Message{msg}}
+			th := &Thread{ID: "mock-thread", Provider: provider, Messages: []*Message{msg}}
 			const prompt = "Which sample?\n- [1] Alpha\n- [2] Beta"
 			for _, ev := range []agent.Event{
 				{Kind: agent.EventText, Text: "先检查示例。"},
@@ -95,7 +95,7 @@ func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
 	msg := &Message{ID: "mock-prefix", ThinkingLive: true}
-	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, IsDemo: true, Messages: []*Message{msg}}
+	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Messages: []*Message{msg}}
 	for _, ev := range []agent.Event{
 		{Kind: agent.EventThinking, Text: "First summary."},
 		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
@@ -159,7 +159,6 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 		Provider:     ProviderClaude,
 		ModelLabel:   "Claude Code",
 		Status:       StatusReady,
-		IsDemo:       false,
 	})
 	app.ActiveThreadID = "th-live-1"
 	defer app.Close()
@@ -1373,8 +1372,8 @@ func TestCanceledDiffRefreshDoesNotStartWork(t *testing.T) {
 	a := NewApp()
 	a.DisableLiveTerminal()
 	th := a.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = t.TempDir()
+	promoteTestThread(a, th)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	eng := a.ensureEngine()
@@ -1509,10 +1508,10 @@ func TestRemoteWorkspaceModesPublishesThreadUpdated(t *testing.T) {
 	defer a.Close()
 	th := a.activeThread()
 	dir := t.TempDir()
-	th.IsDemo = false
 	th.Workspace = WorkspaceQuick
 	th.Provider, th.WorktreePath, th.SessionID = ProviderOpenCode, dir, "mock-sess"
 	th.Messages = nil
+	promoteTestThread(a, th)
 
 	runner := newWBContractRunner()
 	a.Runner = runner

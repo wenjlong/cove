@@ -52,7 +52,6 @@ func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
 
 	th := &Thread{
 		ID:           "th-tui-shared",
-		IsDemo:       false,
 		Workspace:    WorkspaceQuick,
 		Provider:     ProviderClaude,
 		SessionID:    "",

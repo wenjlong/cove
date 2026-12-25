@@ -63,12 +63,12 @@ func (a *App) EnableLiveRuntime() {
 		a.ensureBotsManager()
 	}
 	for _, r := range a.repos() {
-		if !r.IsDemo {
+		if a.engineBackedRepo(r) {
 			a.syncRealRepoAsync(r)
 		}
 	}
 	for _, th := range a.threads() {
-		if !th.IsDemo && a.threadHasGitDiffs(th) {
+		if a.engineBackedThread(th) && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -79,31 +79,16 @@ func (a *App) EnableLiveRuntime() {
 	}
 }
 
-// clearDemoData strips any seeded mock repositories and threads so live
-// desktop sessions always reflect real local Git state only.
+// clearDemoData strips UI-local Demo Fixtures through the active workspace
+// adapter and reconciles views, tabs, selection, and Sidecars against the
+// canonical workspace index so live desktop sessions reflect real state only.
 func (a *App) clearDemoData() {
-	hadDemoRepo := false
-	for _, r := range a.repos() {
-		if r.IsDemo {
-			hadDemoRepo = true
-			break
-		}
-	}
-	hadDemoThread := false
-	for _, th := range a.threads() {
-		if th != nil && th.IsDemo {
-			hadDemoThread = true
-		}
-	}
-	clearedDemo := false
-	if ws := a.workspaceAdapter(); ws != nil && ws.demo != nil {
-		clearedDemo = ws.demo.Clear()
-	}
-	if !hadDemoRepo && !hadDemoThread && !clearedDemo {
+	if a == nil {
 		return
 	}
-	if hadDemoThread || hadDemoRepo {
-		a.resetChatPanes()
+	ws := a.workspaceAdapter()
+	if ws == nil || !ws.ClearDemoFixtures() {
+		return
 	}
 	a.reconcileWorkspaceInvalidation(true)
 	a.Sync()
@@ -125,7 +110,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	seq := sc.ScanSeq
 	paths := make(map[string]string)
 	for _, th := range a.threads() {
-		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
+		if th.RepoID == repo.ID && th.isWorktree() && a.engineBackedThread(th) && !th.WorktreeCreating {
 			path := expandHome(th.WorktreePath)
 			paths[path] = path
 		}
@@ -210,7 +195,6 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					ModelLabel:   defModel.Label,
 					Mode:         a.defaultModeFor(defModel.Provider),
 					Status:       StatusReady,
-					IsDemo:       false,
 				}
 				a.publishNewThread(th)
 				a.refreshThreadDiffsAsync(th, nil, false)
@@ -231,12 +215,12 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 // refreshRepoWorktrees rescans branches, linked Git worktrees, child repos, and
 // active diffs for a repository or workspace folder on demand from the sidebar header.
 func (a *App) refreshRepoWorktrees(repo Repo) {
-	if repo.IsDemo {
+	if !a.engineBackedRepo(repo) {
 		return
 	}
 	a.syncRealRepoAsync(repo)
 	for _, th := range a.threads() {
-		if th.RepoID == repo.ID && !th.IsDemo && a.threadHasGitDiffs(th) {
+		if th.RepoID == repo.ID && a.engineBackedThread(th) && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -807,20 +791,19 @@ func (a *App) AddLocalRepo(dir string) (*Repo, error) {
 }
 
 func (a *App) registerRealRepo(info git.RepoInfo) Repo {
-	// If the workspace only had seeded preview repos, replace them cleanly once
+	// If the workspace only had seeded preview fixtures, replace them cleanly once
 	// the user attaches their first real repository or folder.
 	repos := a.repos()
 	allDemo := len(repos) > 0
 	for _, r := range repos {
-		if !r.IsDemo {
+		if a.engineBackedRepo(r) {
 			allDemo = false
 			break
 		}
 	}
 	if allDemo {
 		a.ActiveThreadID = ""
-		a.workspaceAdapter().demo.Clear()
-		a.reconcileWorkspaceInvalidation(true)
+		a.clearDemoData()
 	}
 
 	subRels := repoSubRepoRels(info)
@@ -947,11 +930,11 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
 			th.Title = th.shortBranch()
-			if !th.IsDemo {
+			if a.engineBackedThread(th) {
 				branch, wt, title := th.Branch, th.WorktreePath, th.Title
 				a.persistEngineThreadPatch(th, core.ThreadPatch{Branch: &branch, WorktreePath: &wt, Title: &title})
+				a.savePreferences()
 			}
-			a.savePreferences()
 			a.refreshThreadDiffsAsync(th, nil, false)
 
 			wantsTUI := openInTUI
@@ -1328,7 +1311,7 @@ func (a *App) applyAgentEventView(th *Thread, msg *Message, ev agent.Event, base
 			}); ok {
 				applyThreadGeneratedTitleView(th, updated)
 				a.markThreadViewSynced(th.ID)
-				if !th.IsDemo {
+				if a.engineBackedThread(th) {
 					a.savePreferences()
 				}
 				if th.CustomTitle == "" {
@@ -1493,7 +1476,7 @@ func (a *App) applyAgentEventView(th *Thread, msg *Message, ev agent.Event, base
 			(len(th.Queue) == 0 || msg.outcome != "" || th.pendingApproval() != nil) {
 			a.markThreadUnreadAuto(th, false, false)
 		}
-		if !th.IsDemo {
+		if a.engineBackedThread(th) {
 			a.savePreferences()
 			if a.threadHasGitDiffs(th) {
 				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
@@ -1681,7 +1664,7 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 // Using previewRequestSeq prevents an older slow git call from overwriting a
 // newer file click when the user clicks multiple rows rapidly.
 func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
-	if th == nil || th.IsDemo || !a.threadHasGitDiffs(th) {
+	if th == nil || !a.engineBackedThread(th) || !a.threadHasGitDiffs(th) {
 		return
 	}
 	wtPath := th.WorktreePath
@@ -1787,7 +1770,7 @@ func buildDiffFiles(changes []git.FileChange) []*DiffFile {
 // (`git pull`, `git merge --ff-only`, `git checkout`, `git reset`, `git rebase`)
 // that move HEAD without local file edits.
 func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, baseline turnDiffBaseline, notify bool) {
-	if th == nil || th.IsDemo || !a.threadHasGitDiffs(th) {
+	if th == nil || !a.engineBackedThread(th) || !a.threadHasGitDiffs(th) {
 		return
 	}
 	wtPath := th.WorktreePath
@@ -2054,7 +2037,7 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 	if msg == "" {
 		msg = th.Title
 	}
-	if th.IsDemo {
+	if !a.engineBackedThread(th) {
 		if push {
 			a.toast(a.tf("toast.committed", map[string]any{"branch": th.Branch}))
 		} else {
@@ -2084,7 +2067,7 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 }
 
 func (a *App) openThreadInIDE(th *Thread) {
-	if th == nil || th.IsDemo || !th.hasWorkspaceDir() {
+	if th == nil || !a.engineBackedThread(th) || !th.hasWorkspaceDir() {
 		return
 	}
 	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
@@ -2116,7 +2099,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 	th.goalUnsupported, th.resumeOnQuota = false, false
 	th.goalFallback = ""
 	th.SessionMode = ""
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 	a.markChat()
@@ -2182,7 +2165,7 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 		return
 	}
 	th.TerminalLogs = append(th.TerminalLogs, "$ "+cmdLine)
-	if th.IsDemo || a.Runner == nil {
+	if !a.engineBackedThread(th) || a.Runner == nil {
 		th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0 (in "+th.WorktreePath+")")
 		return
 	}
@@ -2255,8 +2238,8 @@ func (th *Thread) closeAgentTUI() <-chan struct{} {
 	return th.sessionRelease
 }
 
-func (th *Thread) needsTUISession() bool {
-	return !th.IsDemo && len(th.Messages) > 0 && th.SessionID == ""
+func (a *App) needsTUISession(th *Thread) bool {
+	return th != nil && a.engineBackedThread(th) && len(th.Messages) > 0 && th.SessionID == ""
 }
 
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
@@ -2269,7 +2252,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		return
 	}
 	// Only an explicit new-session action may start over an existing chat.
-	if !restart && th.needsTUISession() {
+	if !restart && a.needsTUISession(th) {
 		return
 	}
 	if restart {
@@ -2282,7 +2265,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	th.tuiUsed = true
 	if restart || th.tuiStartedAt.IsZero() {
 		th.tuiStartedAt = time.Now()
-		if !th.IsDemo && a.PrefsPath != "" {
+		if a.engineBackedThread(th) && a.PrefsPath != "" {
 			a.savePreferences()
 		}
 	}
@@ -2290,7 +2273,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	// Release any warm pooled ACP worker before the interactive TUI mutates
 	// the session on disk, and force subsequent Chat turns to reload fresh.
 	a.closeThreadAgentWorker(th.ID)
-	if j := a.backgroundRunJournal(); j != nil && !th.IsDemo {
+	if j := a.backgroundRunJournal(); j != nil && a.engineBackedThread(th) {
 		j.CloseThread(th.ID)
 	}
 	th.cacheGeneration = rand.Text()

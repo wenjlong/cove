@@ -1,7 +1,7 @@
 package coveui
 
 import (
-		"path/filepath"
+	"path/filepath"
 	"strings"
 	"testing"
 

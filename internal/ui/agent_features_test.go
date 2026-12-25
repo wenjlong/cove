@@ -177,7 +177,6 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 		ModelLabel: "Claude",
 		Mode:       agent.ModeClaudeAuto,
 		Status:     StatusReady,
-		IsDemo:     false,
 	}
 	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID

@@ -101,7 +101,6 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 		return nil
 	}
 	th := applyEngineThreadHeader(sc.view, header)
-	th.IsDemo = a.workspaceAdapter().ownsDemoThread(id)
 	sc.syncFromView(th)
 	a.syncThreadMessages(id, sc, th, force)
 	sc.syncFromView(th)
@@ -258,12 +257,18 @@ func (a *App) publishNewThread(th *Thread) *Thread {
 		return th
 	}
 	ws := a.workspaceAdapter()
-	if th.IsDemo {
-		if !ws.HasThread(th.ID) {
-			_, _ = ws.demo.RegisterThread(context.Background(), engineThreadRecord(a, th))
+	if !ws.HasThread(th.ID) {
+		attachEngine := !ws.ownsDemoRepo(th.RepoID) && (th.RepoID != "" || a.Runner != nil || a.usingBackgroundClient() || ws.engineAvailable())
+		if ws.ownsDemoRepo(th.RepoID) && ws.engineOwnsThreadForWorktree(th.RepoID, th.WorktreePath) {
+			attachEngine = true
 		}
-	} else {
-		_, _ = a.ensureEngineThread(th)
+		if attachEngine {
+			a.ensureEngine()
+		}
+		record := engineThreadRecord(a, th)
+		if _, err := ws.RegisterThread(context.Background(), record); err != nil && attachEngine {
+			_, _ = ws.adoptRealThread(context.Background(), record)
+		}
 	}
 	return a.installThreadView(th)
 }

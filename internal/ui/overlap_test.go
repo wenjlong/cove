@@ -17,7 +17,8 @@ func TestOverlapTargets(t *testing.T) {
 	a.DisableLiveTerminal()
 	t.Cleanup(a.Close)
 	setTestRepos(t, a, Repo{ID: "mock"}, Repo{ID: "other"}, Repo{ID: "folder", NonGit: true})
-	setTestThreads(a, &Thread{RepoID: "mock", Workspace: WorkspaceMainRepo, WorktreePath: "root", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "root/.", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "two", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "new", WorktreeCreating: true}, &Thread{RepoID: "mock", WorktreePath: "quick", Workspace: WorkspaceQuick}, &Thread{RepoID: "mock", WorktreePath: "demo", IsDemo: true}, &Thread{RepoID: "other", WorktreePath: "different"}, &Thread{RepoID: "folder", WorktreePath: "one"}, &Thread{RepoID: "folder", WorktreePath: "two"})
+	setTestThreads(a, &Thread{RepoID: "mock", Workspace: WorkspaceMainRepo, WorktreePath: "root", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "root/.", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "two", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "new", WorktreeCreating: true}, &Thread{RepoID: "mock", WorktreePath: "quick", Workspace: WorkspaceQuick}, &Thread{RepoID: "other", WorktreePath: "different"}, &Thread{RepoID: "folder", WorktreePath: "one"}, &Thread{RepoID: "folder", WorktreePath: "two"})
+	appendTestDemoThreads(a, &Thread{RepoID: "mock", WorktreePath: "demo"})
 	if targets := a.overlapTargets(true); len(targets) != 1 || !slices.Equal(targets["mock"], []string{"root", "two"}) {
 		t.Fatalf("unexpected scan targets: %v", targets)
 	}

@@ -258,7 +258,7 @@ func TestWorkspaceUIRepoStartupHydratesThroughEngineWithoutDesktopSeedCopy(t *te
 		t.Fatal("ephemeral worktree label was restored from stale desktop state")
 	}
 	for _, repo := range app.repos() {
-		if repo.IsDemo {
+		if !app.engineBackedRepo(repo) {
 			t.Fatalf("demo fixture leaked alongside hydrated persisted repo: %+v", repo)
 		}
 	}

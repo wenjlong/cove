@@ -119,7 +119,6 @@ func nextDesktopEngineTurn(t *testing.T, tester *ui.Tester, runner *desktopEngin
 
 func prepareEngineTurnTestThread(app *App) (*Thread, *ChatTab) {
 	th, tab := app.activeThread(), app.activeTab()
-	th.IsDemo = false
 	th.Workspace = WorkspaceQuick
 	th.WorktreePath = ""
 	th.RepoID = ""
@@ -139,6 +138,7 @@ func prepareEngineTurnTestThread(app *App) (*Thread, *ChatTab) {
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
+	promoteTestThread(app, th)
 	app.Sync()
 	return th, tab
 }
@@ -575,6 +575,7 @@ func TestDesktopQueuedAutoDrainRunsFinishHookAndInlineDiff(t *testing.T) {
 	th.WorktreePath = repoDir
 	th.Workspace = WorkspaceMainRepo
 	appendTestRepos(t, app, Repo{ID: "repo-inline", Name: "inline", Path: repoDir, BaseBranch: "main"})
+	refreshTestThreadRecord(app, th)
 	app.Sync()
 	tester.Frame()
 
@@ -748,7 +749,7 @@ func TestDemoFixtureTurnStaysUILocal(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	app.PrefsPath = prefsPath
 	th, tab := app.activeThread(), app.activeTab()
-	if !th.IsDemo {
+	if !app.workspaceAdapter().ownsDemoThread(th.ID) {
 		t.Fatal("expected seeded demo fixture thread")
 	}
 	th.Messages = nil

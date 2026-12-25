@@ -20,7 +20,6 @@ type worktreeGroup struct {
 	baseBranch     string
 	worktreePath   string
 	isMainRepo     bool
-	isDemo         bool
 	threads        []*Thread
 	containsActive bool
 }
@@ -57,7 +56,6 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 				baseBranch:   th.BaseBranch,
 				worktreePath: th.WorktreePath,
 				isMainRepo:   th.isMainRepo(),
-				isDemo:       th.IsDemo,
 			}
 			byKey[key] = g
 			if g.isMainRepo {
@@ -129,7 +127,6 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 		tab.TargetBranch = g.branch
 		tab.TargetBaseBranch = g.baseBranch
 		tab.TargetWorktreePath = g.worktreePath
-		tab.TargetIsDemo = g.isDemo
 	}
 	a.setWorktreeCollapsed(g.key, false)
 	a.Sync()
@@ -320,7 +317,9 @@ func (a *App) togglePinRepo(id string) {
 	if _, err := a.upsertRepoCanonical(cr); err != nil {
 		return
 	}
-	a.savePreferences()
+	if a.engineBackedRepoID(id) {
+		a.savePreferences()
+	}
 	a.markSidebar()
 }
 

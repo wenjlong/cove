@@ -82,7 +82,7 @@ func (a *App) discoverPRs(refreshRepoID string) {
 	}
 	seen := make(map[string]bool)
 	for _, th := range a.threads() {
-		if !th.hasWorkspaceDir() || th.WorktreeCreating || (th.IsDemo && a.prs.find == nil) {
+		if !th.hasWorkspaceDir() || th.WorktreeCreating || (!a.engineBackedThread(th) && a.prs.find == nil) {
 			continue
 		}
 		key := threadWorktreeKey(th)

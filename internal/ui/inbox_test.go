@@ -18,8 +18,9 @@ func TestInboxLiveUpdates(t *testing.T) {
 	defer a.Close()
 	th := a.activeThread()
 	m := &Message{ID: "fixture-turn", ThinkingLive: true}
-	th.Status, th.IsDemo, th.Workspace = StatusRunning, false, WorkspaceQuick
+	th.Status, th.Workspace = StatusRunning, WorkspaceQuick
 	th.Title, th.Messages, th.runningMessage = "Fixture chat", []*Message{m}, m
+	promoteTestThread(a, th)
 	a.NotifyComplete = false
 	tt.SetWindowActive(true)
 	a.setActivePage("inbox")
@@ -155,9 +156,9 @@ func TestInboxUnreadBehindForegroundWindow(t *testing.T) {
 	a, tt := newHeadlessApp(false, "en")
 	defer a.Close()
 	th := a.activeThread()
-	th.IsDemo = false
 	th.Status, th.Messages = StatusReady, nil
 	th.Title = "Fixture notification"
+	promoteTestThread(a, th)
 	tt.SetWindowActive(true)
 	a.setActivePage("inbox")
 	tt.Frame()
@@ -186,9 +187,10 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 			a, tt := newHeadlessApp(!tc.finish, tc.locale)
 			defer a.Close()
 			th := a.activeThread()
-			th.IsDemo, th.Provider, th.Status, th.Workspace = false, ProviderCodex, StatusRunning, WorkspaceQuick
+			th.Provider, th.Status, th.Workspace = ProviderCodex, StatusRunning, WorkspaceQuick
 			m := &Message{ID: "fixture-turn", ThinkingLive: true}
 			th.Title, th.Messages, th.runningMessage = "Sample question", []*Message{m}, m
+			promoteTestThread(a, th)
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(string, []string) bool { return true })
 			defer func() { th.RunHandle = nil }()
 			a.NotifyApproval, a.NotifyComplete = false, false

@@ -186,8 +186,7 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 	runSyntheticGit(t, origin, "init", "--bare")
 	runSyntheticGit(t, dir, "remote", "add", "origin", origin)
 	th := a.threads()[0]
-	th.IsDemo = false
-	defer func() { th.IsDemo = true }()
+	promoteTestThread(a, th)
 	msg := th.Messages[0]
 	pr := mockPullRequest()
 	pr.HeadRefOID = runSyntheticGit(t, dir, "rev-parse", "HEAD")

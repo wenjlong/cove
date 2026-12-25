@@ -15,15 +15,23 @@ func (a *App) ensureSeamThread(t *Thread) error {
 	if a == nil || t == nil || t.ID == "" {
 		return core.ErrThreadNotFound
 	}
-	if t.IsDemo {
-		ws := a.workspaceAdapter()
-		if ws.HasThread(t.ID) {
-			return nil
+	ws := a.workspaceAdapter()
+	if ws.HasThread(t.ID) {
+		if a.engineBackedThread(t) {
+			a.ensureEngine()
 		}
-		if ws.demo == nil {
-			return errWorkspaceUnavailable
-		}
-		_, err := ws.demo.RegisterThread(context.Background(), engineThreadRecord(a, t))
+		return nil
+	}
+	if ws.ownsDemoRepo(t.RepoID) || !ws.engineAvailable() && !a.engineBackedThread(t) {
+		_, err := ws.RegisterThread(context.Background(), engineThreadRecord(a, t))
+		return err
+	}
+	if ws.ownsDemoRepo(t.RepoID) {
+		_, err := ws.RegisterThread(context.Background(), engineThreadRecord(a, t))
+		return err
+	}
+	if !ws.engineAvailable() && t.RepoID == "" && a.Runner == nil && !a.usingBackgroundClient() && a.hasOnlyDemoRepos() {
+		_, err := ws.RegisterThread(context.Background(), engineThreadRecord(a, t))
 		return err
 	}
 	_, err := a.ensureEngineThread(t)

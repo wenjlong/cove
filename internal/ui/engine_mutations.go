@@ -59,7 +59,7 @@ func engineRepoRecord(r Repo) core.Repo {
 func engineThreadRecord(a *App, th *Thread) core.Thread {
 	repoName := ""
 	if a != nil {
-		if r := a.repoByID(th.RepoID); r != nil && !r.IsDemo {
+		if r := a.repoByID(th.RepoID); r != nil {
 			repoName = r.Name
 		}
 	}
@@ -334,7 +334,7 @@ func (a *App) adoptDesktopThreadsIntoEngine(eng *core.Engine) {
 	a.seedEngineHostSettings(eng)
 	ws := a.workspaceAdapter()
 	for _, th := range a.threads() {
-		if th == nil || th.IsDemo {
+		if th == nil || ws.ownsDemoThread(th.ID) {
 			continue
 		}
 		if ws.engineOwnsThread(th.ID) {
@@ -348,7 +348,11 @@ func (a *App) adoptDesktopThreadsIntoEngine(eng *core.Engine) {
 // desktop-created/imported thread on first use without overwriting live Engine
 // state for threads it already owns.
 func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
-	if a == nil || t == nil || t.IsDemo {
+	if a == nil || t == nil {
+		return nil, errors.New("thread is not eligible for Engine state")
+	}
+	ws := a.workspaceAdapter()
+	if ws.ownsDemoThread(t.ID) {
 		return nil, errors.New("thread is not eligible for Engine state")
 	}
 	eng := a.ensureEngine()
@@ -356,7 +360,6 @@ func (a *App) ensureEngineThread(t *Thread) (*core.Engine, error) {
 		return nil, errors.New(i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable"))
 	}
 	a.configureEnginePersistence(eng)
-	ws := a.workspaceAdapter()
 	if ws.engineOwnsThread(t.ID) {
 		return eng, nil
 	}
@@ -566,7 +569,7 @@ func (a *App) reportMutationFailure(th *Thread, err error) {
 // persistEngineThreadTranscript writes a host-mutated transcript (TUI capture,
 // message edit, background-run client mode) through the Engine single writer.
 func (a *App) persistEngineThreadTranscript(t *Thread) bool {
-	if t == nil || t.IsDemo {
+	if t == nil || !a.engineBackedThread(t) {
 		return false
 	}
 	if _, err := a.ensureEngineThread(t); err != nil {
@@ -588,7 +591,7 @@ func (a *App) registerEngineThread(t *Thread) *core.Engine {
 }
 
 func (a *App) persistEngineThreadPatch(t *Thread, patch core.ThreadPatch) bool {
-	if t == nil || t.IsDemo {
+	if t == nil || !a.engineBackedThread(t) {
 		return false
 	}
 	if _, err := a.ensureEngineThread(t); err != nil {
@@ -600,7 +603,7 @@ func (a *App) persistEngineThreadPatch(t *Thread, patch core.ThreadPatch) bool {
 }
 
 func (a *App) persistEngineThreadUpdate(t *Thread, in core.UpdateThreadInput) (core.Thread, bool) {
-	if t == nil || t.IsDemo {
+	if t == nil || !a.engineBackedThread(t) {
 		return core.Thread{}, false
 	}
 	if _, err := a.ensureEngineThread(t); err != nil {
@@ -648,7 +651,7 @@ func engineSidecarPatch(m *Message) core.MessagePatch {
 }
 
 func (a *App) persistEngineMessageSidecars(t *Thread, msg *Message) {
-	if t == nil || t.IsDemo || msg == nil || msg.ID == "" {
+	if t == nil || !a.engineBackedThread(t) || msg == nil || msg.ID == "" {
 		return
 	}
 	if _, err := a.ensureEngineThread(t); err != nil {

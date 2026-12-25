@@ -401,7 +401,9 @@ func (a *App) skipAsyncQuestion(t *Thread, card *QuestionCardState) {
 	}
 	card.Skipped = true
 	clear(card.Answers)
-	a.savePreferences()
+	if a.engineBackedThread(t) {
+		a.savePreferences()
+	}
 }
 
 func (a *App) sendQuestionReply(tab *ChatTab, t *Thread, qCard *QuestionCardState, reply string) {
@@ -486,7 +488,7 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) {
 	card.setAnswers(answers, cancel)
 	card.Responder = nil
-	if a.engineThread(thread) == nil {
+	if a.engineThread(thread) == nil || !a.workspaceMutator().HasActiveRun(thread.ID) {
 		thread.refreshRequestStatus()
 	}
 	card.bump()

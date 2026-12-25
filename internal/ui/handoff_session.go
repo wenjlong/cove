@@ -7,8 +7,8 @@ import (
 	"cove/internal/core"
 )
 
-func cloneHandoffFiles(th *Thread) []*DiffFile {
-	if !th.IsDemo {
+func (a *App) cloneHandoffFiles(th *Thread) []*DiffFile {
+	if a.engineBackedThread(th) {
 		return nil
 	}
 	src := th.Files

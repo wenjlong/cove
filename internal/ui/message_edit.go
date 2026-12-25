@@ -77,45 +77,35 @@ func (a *App) sendMessageEdit(tab *ChatTab, t *Thread, msg QueuedMessage) {
 	}
 	// Resuming the original session would silently give the agent both requests.
 	msg.handoff = a.editHistoryFrom(t, t.Messages[:index], target, msg.Text)
-	if !t.IsDemo {
-		if _, err := a.ensureEngineThread(t); err != nil {
-			a.reportMutationFailure(t, err)
-			return
-		}
-		_, err := a.workspaceMutator().EditMessage(context.Background(), t.ID, target.ID, core.EditMessageInput{
-			Text:             strings.TrimSpace(msg.Text),
-			LocalAttachments: savedAttachmentsFromView(msg.Attachments),
-			QuotedFiles:      slices.Clone(msg.QuotedRefs),
-			PermissionMode:   string(msg.PermissionMode),
-			Handoff:          coreHandoffFromUI(t, msg.handoff),
-		})
-		if err != nil {
-			a.reportMutationFailure(t, err)
-			return
-		}
-		a.finishMessageEdit(tab)
-		a.renderThreadFromEngine(t.ID)
-		tab.ForceScrollBottom = true
-		a.markChat()
-		a.markSidebar()
+	if err := a.ensureSeamThread(t); err != nil {
+		a.reportMutationFailure(t, err)
 		return
 	}
-	if !a.resetThreadAgentSession(t) {
+	_, err := a.workspaceMutator().EditMessage(context.Background(), t.ID, target.ID, core.EditMessageInput{
+		Text:             strings.TrimSpace(msg.Text),
+		LocalAttachments: savedAttachmentsFromView(msg.Attachments),
+		QuotedFiles:      slices.Clone(msg.QuotedRefs),
+		PermissionMode:   string(msg.PermissionMode),
+		Handoff:          coreHandoffFromUI(t, msg.handoff),
+	})
+	if err != nil {
+		a.reportMutationFailure(t, err)
 		return
 	}
 	a.finishMessageEdit(tab)
-	a.dispatchQueuedMessage(tab, t, msg)
+	a.renderThreadFromEngine(t.ID)
+	tab.ForceScrollBottom = true
+	a.markChat()
+	a.markSidebar()
 }
 
 func (a *App) deleteThreadMessage(t *Thread, m *Message) {
 	if a == nil || t == nil || m == nil || m.ThinkingLive {
 		return
 	}
-	if !t.IsDemo {
-		if _, err := a.ensureEngineThread(t); err != nil {
-			a.reportMutationFailure(t, err)
-			return
-		}
+	if err := a.ensureSeamThread(t); err != nil {
+		a.reportMutationFailure(t, err)
+		return
 	}
 	if _, err := a.workspaceMutator().DeleteMessage(context.Background(), t.ID, m.ID); err != nil {
 		a.reportMutationFailure(t, err)

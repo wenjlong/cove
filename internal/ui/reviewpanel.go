@@ -81,7 +81,9 @@ func (a *App) saveReviewNote() {
 
 func (a *App) updateReviewNotes() {
 	a.review.revision++
-	a.savePreferences()
+	if a.engineBackedThreadID(a.review.threadID) {
+		a.savePreferences()
+	}
 	a.markDiff()
 }
 

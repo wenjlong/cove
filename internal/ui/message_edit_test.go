@@ -86,7 +86,7 @@ func TestEditLastMessageSession(t *testing.T) {
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	th, tab := a.activeThread(), a.activeTab()
-	th.IsDemo, th.Workspace, th.Status = false, WorkspaceQuick, StatusReady
+	th.Workspace, th.Status = WorkspaceQuick, StatusReady
 	th.WorktreePath = ""
 	th.SessionID, th.ForkPending, th.cacheGeneration = "old-session", true, "old-generation"
 	th.Messages = []*Message{
@@ -94,6 +94,7 @@ func TestEditLastMessageSession(t *testing.T) {
 		{ID: "u2", IsUser: true, Text: "Obsolete request", Attachments: []Attachment{{ID: "file", Name: "sample.txt", Path: "/mock/sample.txt"}}},
 		{ID: "a2", Text: "Obsolete result"},
 	}
+	promoteTestThread(a, th)
 	a.Sync()
 	tester.Frame()
 	if err := tester.Click(a.t("chat.composerPlaceholderQuick")); err != nil {
@@ -209,13 +210,14 @@ func TestEditLastMessageContext(t *testing.T) {
 			runner := &featureCaptureRunner{}
 			a.Runner = runner
 			th, tab, pane := a.activeThread(), a.activeTab(), a.focusedPane()
-			th.IsDemo, th.Workspace, th.Status = false, WorkspaceQuick, StatusReady
+			th.Workspace, th.Status = WorkspaceQuick, StatusReady
 			th.WorktreePath = ""
 			th.Messages = []*Message{
 				{ID: "u1", IsUser: true, Text: "Other agent history"},
 				{ID: "u2", IsUser: true, Text: "Current agent goal", HandoffFrom: ProviderCodex, HandoffTo: th.Provider},
 				{ID: "u3", IsUser: true, Text: "Old request"},
 			}
+			promoteTestThread(a, th)
 			tab.ComposerInput = "Preserved draft"
 			if !a.beginMessageEdit(pane, tab, th, th.Messages[2]) {
 				t.Fatal("could not edit last message")

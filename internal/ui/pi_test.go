@@ -144,7 +144,7 @@ func TestPiRecoveredActivitySamePosition(t *testing.T) {
 	app := &App{}
 	app.DisableLiveTerminal()
 	msg := &Message{ID: "mock-pi-recovery-tie", ThinkingLive: true}
-	th := &Thread{Provider: ProviderPi, IsDemo: true, Messages: []*Message{msg}}
+	th := &Thread{Provider: ProviderPi, Messages: []*Message{msg}}
 	for _, event := range []agent.Event{
 		{Kind: agent.EventText, BlockID: "block-0", Text: "Before."},
 		{Kind: agent.EventToolStart, BlockID: "block-2", ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},

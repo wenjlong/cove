@@ -113,13 +113,13 @@ func TestDesktopHandoffReachesEngineRunnerWithPromptAndSnapshot(t *testing.T) {
 	runner := newDesktopEngineRunner()
 	app.Runner = runner
 	src := app.activeThread()
-	src.IsDemo = false
 	src.Workspace = WorkspaceQuick
 	src.WorktreePath = ""
 	src.Status = StatusReady
 	src.SessionID = "source-session"
 	src.Messages = sampleHandoff().Messages
 	src.Messages[1].Text = strings.Repeat("a", 5000) + "missing handoff detail" + strings.Repeat("b", 5000)
+	promoteTestThread(app, src)
 	app.Sync()
 	tester.Frame()
 
@@ -327,7 +327,7 @@ func TestDesktopNewWorktreeTurnStartsThroughEngine(t *testing.T) {
 	app.createThreadInTab(pane, tab)
 	turn := nextDesktopEngineTurn(t, tester, runner)
 	th := app.activeThread()
-	if th == nil || th.IsDemo {
+	if th == nil || !app.engineOwnsThreadID(th.ID) {
 		t.Fatalf("expected real active thread, got %+v", th)
 	}
 	if th.RunHandle != nil {

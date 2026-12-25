@@ -128,7 +128,6 @@ type ChatTab struct {
 	TargetBranch       string
 	TargetBaseBranch   string
 	TargetWorktreePath string
-	TargetIsDemo       bool
 
 	// Retained 1.0 signals synced with tab draft/tray fields so inputs stay
 	// mounted without losing focus, selection, or IME composition.
@@ -557,7 +556,6 @@ func (tab *ChatTab) clearWorktreeTarget() {
 	tab.TargetBranch = ""
 	tab.TargetBaseBranch = ""
 	tab.TargetWorktreePath = ""
-	tab.TargetIsDemo = false
 }
 
 func (a *App) openBlankTabInMode(p *ChatPane, mode NewSessionMode) *ChatTab {
@@ -749,7 +747,7 @@ func (a *App) commitRenameTab() {
 			}); ok {
 				applyThreadTitleView(th, updated)
 				a.markThreadViewSynced(th.ID)
-				if !th.IsDemo {
+				if a.engineBackedThread(th) {
 					a.savePreferences()
 				}
 			}
@@ -796,7 +794,7 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 	// Bump only the thread's turn signal so fine-grained unread watchers update
 	// without rebuilding the sidebar or tab strip mid-click.
 	bumpSig(th.turnRev)
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 }
@@ -822,7 +820,7 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 	}
 	a.markThreadViewSynced(th.ID)
 	bumpSig(th.turnRev)
-	if persist && !th.IsDemo {
+	if persist && a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 }

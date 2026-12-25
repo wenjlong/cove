@@ -443,7 +443,7 @@ func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, ref *toolF
 		a.Sync()
 		return true
 	}
-	if !t.IsDemo && a.threadHasGitDiffs(t) && strings.TrimSpace(t.WorktreePath) != "" {
+	if a.engineBackedThread(t) && a.threadHasGitDiffs(t) && strings.TrimSpace(t.WorktreePath) != "" {
 		a.ActiveThreadID = t.ID
 		a.ShowDiff = true
 		a.Sync()

@@ -196,7 +196,7 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("click Start chat with 0 repos: %v", err)
 	}
 	th := app.activeThread()
-	if th == nil || !th.isQuickChat() || th.IsDemo {
+	if th == nil || !th.isQuickChat() || !app.engineOwnsThreadID(th.ID) {
 		t.Fatalf("expected live non-demo quick chat thread, got %+v", th)
 	}
 
@@ -533,12 +533,11 @@ func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
-			appendTestRepos(t, app, Repo{
+			appendTestDemoRepos(t, app, Repo{
 				ID:         "repo-empty",
 				Name:       "acme/empty-service",
 				Path:       "~/code/empty-service",
 				BaseBranch: "main",
-				IsDemo:     true,
 			})
 			app.markSidebar()
 			tester.Frame()

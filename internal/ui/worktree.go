@@ -26,7 +26,7 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 	changed := false
 	missing := make(map[string][]*Thread)
 	for _, th := range a.threads() {
-		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating || a.isRemovingWorktree(th) {
+		if th.RepoID != repoID || !th.isWorktree() || !a.engineBackedThread(th) || th.WorktreeCreating || a.isRemovingWorktree(th) {
 			continue
 		}
 		path := expandHome(th.WorktreePath)
@@ -43,7 +43,7 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 		gone := resolved == ""
 		if !gone && resolved != path {
 			th.WorktreePath = resolved
-			if !th.IsDemo {
+			if a.engineBackedThread(th) {
 				v := resolved
 				a.persistEngineThreadPatch(th, core.ThreadPatch{WorktreePath: &v})
 			}
@@ -115,7 +115,7 @@ func worktreeBase(t *Thread, repo *Repo) string {
 }
 
 func (a *App) inspectWorktreeRemoval(t *Thread) {
-	if t == nil || t.IsDemo {
+	if t == nil || !a.engineBackedThread(t) {
 		return
 	}
 	state := &a.ConfirmDelete
@@ -154,7 +154,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		done(git.WorktreeRemoval{}, core.ErrThreadNotFound)
 		return
 	}
-	if t.IsDemo || !t.isWorktree() {
+	if !a.engineBackedThread(t) || !t.isWorktree() {
 		remove := func() {
 			a.forgetWorktree(id)
 			done(git.WorktreeRemoval{}, nil)

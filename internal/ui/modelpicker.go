@@ -440,7 +440,6 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 									tab.TargetBranch = o.Branch
 									tab.TargetBaseBranch = o.BaseBranch
 									tab.TargetWorktreePath = o.WorktreePath
-									tab.TargetIsDemo = o.IsDemo
 									a.SimplePicker.Open = false
 									a.markChat()
 									a.markOverlays()
@@ -601,7 +600,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 		if tab.pendingSwitch == nil && applied {
 			a.rememberModeSelection(prov, mode, false)
 		}
-		if applied {
+		if applied && (boundThread == nil || a.engineBackedThread(boundThread)) {
 			a.savePreferences()
 		}
 		a.SimplePicker.Open = false
@@ -1030,7 +1029,9 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 				applyThreadModelView(th, updated)
 				a.markThreadViewSynced(th.ID)
 				a.rememberModelSelection(prov, modelID, effort, false)
-				a.savePreferences()
+				if a.engineBackedThread(th) {
+					a.savePreferences()
+				}
 			}
 		}
 	}
@@ -1063,15 +1064,14 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		ModelLabel:   displayLabel,
 		Mode:         agent.NormalizePermissionMode(agent.Provider(targetProv), agent.ModeAsk),
 		Status:       StatusReady,
-		IsDemo:       src.IsDemo,
-		Files:        cloneHandoffFiles(src),
+		Files:        a.cloneHandoffFiles(src),
 	}
 	a.publishNewThread(th)
 	if pane == nil {
 		pane = a.focusedPane()
 	}
 	a.openThreadInPane(pane, th.ID)
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 		if a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
@@ -1153,7 +1153,6 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		ContextWindow:     src.ContextWindow,
 		ContextWindowID:   src.ContextWindowID,
 		Status:            StatusReady,
-		IsDemo:            src.IsDemo,
 		Files:             src.Files,
 		Messages:          clonedMsgs,
 	}
@@ -1162,7 +1161,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		pane = a.focusedPane()
 	}
 	a.openThreadInPane(pane, th.ID)
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 		if a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
@@ -1334,7 +1333,9 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 								}); ok {
 									boundThread.ServiceTier = updated.ServiceTier
 									a.markThreadViewSynced(boundThread.ID)
-									a.savePreferences()
+									if a.engineBackedThread(boundThread) {
+										a.savePreferences()
+									}
 								}
 							} else {
 								*selected = value

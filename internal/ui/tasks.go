@@ -128,13 +128,6 @@ func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool
 	if msg.PermissionMode != "" && msg.PermissionMode != t.Mode {
 		return false
 	}
-	if t.background != nil {
-		if len(t.background.steering) > 0 {
-			return false
-		}
-		a.steerBackgroundRun(t, msg)
-		return true
-	}
 	if a.engineTurnEligible(t) {
 		if a.engineThreadActive(t) {
 			return a.engineContinueTaskPrompt(t, msg)

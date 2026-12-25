@@ -110,6 +110,9 @@ type wbContractEnv struct {
 	prefsPath string
 	tester    *ui.Tester
 	closeFn   func()
+	// sessionPrefix is the host session-cache generation prefix used by the
+	// backend under test (captured from its canonical Engine read seam).
+	sessionPrefix string
 }
 
 func (e wbContractEnv) waitRequest(t *testing.T, ch <-chan agent.RunRequest) agent.RunRequest {
@@ -250,13 +253,14 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		t.Fatalf("core.NewEngine: %v", err)
 	}
 	return wbContractEnv{
-		name:      "core.Engine",
-		backend:   eng,
-		engine:    eng,
-		runner:    runner,
-		repoDir:   initContractGitRepo(t),
-		nonGitDir: t.TempDir(),
-		prefsPath: prefsPath,
+		name:          "core.Engine",
+		backend:       eng,
+		engine:        eng,
+		runner:        runner,
+		repoDir:       initContractGitRepo(t),
+		nonGitDir:     t.TempDir(),
+		prefsPath:     prefsPath,
+		sessionPrefix: eng.SessionCacheGeneration(),
 		closeFn: func() {
 			runner.release()
 			_ = eng.Close()
@@ -274,7 +278,6 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
 	app.HookPort = "0"
 	app.engineDeltaCoalesceWindow = time.Hour
-	app.background.sessionCacheGeneration = "contract-base-"
 	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true}
 	app.DefaultModels = map[Provider]string{ProviderCodex: "gpt-5-codex"}
 	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
@@ -291,14 +294,15 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 		t.Fatalf("UpdatePresentation: %v", err)
 	}
 	return wbContractEnv{
-		name:      "desktopAppEngine",
-		backend:   eng,
-		engine:    eng,
-		runner:    runner,
-		repoDir:   initContractGitRepo(t),
-		nonGitDir: t.TempDir(),
-		prefsPath: prefsPath,
-		tester:    tt,
+		name:          "desktopAppEngine",
+		backend:       eng,
+		engine:        eng,
+		runner:        runner,
+		repoDir:       initContractGitRepo(t),
+		nonGitDir:     t.TempDir(),
+		prefsPath:     prefsPath,
+		sessionPrefix: eng.SessionCacheGeneration(),
+		tester:        tt,
 		closeFn: func() {
 			runner.release()
 			app.Close()
@@ -472,7 +476,7 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
 					HandoffSnapshot:        "supplemental snapshot",
-					SessionCacheGeneration: "contract-base-thread-gen-",
+					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
 					ContextWindow:          "200k",
 				}
 				if !reflect.DeepEqual(req1, want1) {
@@ -533,7 +537,7 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("auto_edit")),
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
-					SessionCacheGeneration: "contract-base-thread-gen-",
+					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
 					ContextWindow:          "200k",
 				}
 				if !reflect.DeepEqual(req2, want2) {

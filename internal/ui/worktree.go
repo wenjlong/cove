@@ -88,7 +88,7 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 }
 
 func (a *App) keepWorktreeSession(th *Thread) bool {
-	if th.Status != StatusReady || th.RunHandle != nil || th.background != nil || th.Term != nil || th.termOpening ||
+	if th.Status != StatusReady || th.RunHandle != nil || th.Term != nil || th.termOpening ||
 		th.AgentTerm != nil || th.cancelTUIStart != nil || th.tuiUsed || len(th.tasks) > 0 {
 		return true
 	}
@@ -159,9 +159,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 			a.forgetWorktree(id)
 			done(git.WorktreeRemoval{}, nil)
 		}
-		if !a.stopBackgroundBefore(remove, t) {
-			remove()
-		}
+		remove()
 		return
 	}
 	repo := a.repoByID(t.RepoID)

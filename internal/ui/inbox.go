@@ -24,7 +24,7 @@ func (th *Thread) actionState() string {
 	if m := th.runningMessage; m != nil {
 		for _, q := range m.LiveQuestions {
 			// Dismissed questions stay in the transcript without a submitted answer.
-			if !q.Submitted && (q.backgroundPending || q.Responder != nil && q.Responder.Pending()) {
+			if !q.Submitted && (q.engineQuestionID != "" || q.Responder != nil && q.Responder.Pending()) {
 				return "input"
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"cove/internal/agent"
@@ -17,6 +18,23 @@ type RunJournal interface {
 	ReadRun(context.Context, string, *config.SavedAgentRun, func(JournalEvent)) error
 	Action(context.Context, string, JournalAction) error
 	Acknowledge(string)
+}
+
+// RunJournalRouting optionally lets a host journal decline new turns while
+// still owning recovery of persisted background runs. A journal that does not
+// implement this interface accepts every new turn.
+type RunJournalRouting interface {
+	AcceptsNewTurns() bool
+}
+
+func journalForNewTurns(j RunJournal) RunJournal {
+	if j == nil {
+		return nil
+	}
+	if routing, ok := j.(RunJournalRouting); ok && !routing.AcceptsNewTurns() {
+		return nil
+	}
+	return j
 }
 
 // JournalEvent is one frame of a background run's replayable agent stream.
@@ -64,6 +82,15 @@ func newJournalRun(req agent.RunRequest, started time.Time) *config.SavedAgentRu
 	return &config.SavedAgentRun{ID: randomHex(16), StartedAt: started, Request: data}
 }
 
+func setJournalRunRequest(saved *config.SavedAgentRun, req agent.RunRequest) {
+	if saved == nil {
+		return
+	}
+	if data, err := json.Marshal(req); err == nil {
+		saved.Request = data
+	}
+}
+
 func (e *Engine) resumeJournals() {
 	if e == nil {
 		return
@@ -103,10 +130,14 @@ func (e *Engine) watchJournal(ctx context.Context, threadID string, run *activeR
 	if e.activeRuns[threadID] != run {
 		closed := e.closed
 		journal := run.journalRunner
+		id := ""
+		if run.journal != nil {
+			id = run.journal.ID
+		}
 		e.mu.Unlock()
 		// Cancellation may win while the private start request is in flight.
-		if !closed && journal != nil {
-			_ = journal.Action(context.Background(), run.journal.ID, JournalAction{Cancel: true})
+		if !closed && journal != nil && id != "" {
+			_ = journal.Action(context.Background(), id, JournalAction{Cancel: true})
 		}
 		run.cancel()
 		e.bgWG.Done()
@@ -121,7 +152,10 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 	done := make(chan struct{})
 	id := run.journal.ID
 	action := func(a JournalAction) bool {
-		return journal != nil && journal.Action(ctx, id, a) == nil
+		if journal == nil || ctx.Err() != nil {
+			return false
+		}
+		return journal.Action(ctx, id, a) == nil
 	}
 	run.handle = agent.NewInteractiveRunHandle(func() {
 		if journal != nil {
@@ -131,13 +165,29 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 		return action(JournalAction{ApprovalID: key, Decision: decision})
 	}).WithUserInputResolver(func(key, text string) bool {
 		return action(JournalAction{QuestionID: key, Answer: text})
+	}).WithSteer(func(prompt string, images []string) bool {
+		if strings.TrimSpace(prompt) == "" {
+			return false
+		}
+		return action(JournalAction{
+			Steer:  &JournalSteer{ID: "steer-" + randomHex(8), Text: prompt},
+			Prompt: prompt,
+			Images: slices.Clone(images),
+		})
+	}).WithSteerCheck(func() bool {
+		return journal != nil && ctx.Err() == nil
+	}).WithTaskStop(func(taskID string) bool {
+		return taskID != "" && action(JournalAction{StopTask: taskID})
 	})
 	go func() {
 		defer e.bgWG.Done()
 		defer run.cancel()
 		defer close(done)
 		if journal == nil {
-			e.applyAgentEvent(threadID, run.messageID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
+			e.mu.RLock()
+			messageID := run.messageID
+			e.mu.RUnlock()
+			e.applyAgentEvent(threadID, messageID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
 			e.finishTurn(threadID, run)
 			return
 		}
@@ -145,11 +195,15 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 			if frame.Agent != nil {
 				ev := *frame.Agent
 				if frame.StructuredQuestion {
+					questionID := ev.QuestionID
 					ev.QuestionRequest = journalQuestion(func(answers []agent.QuestionAnswer) bool {
-						return action(JournalAction{QuestionID: ev.QuestionID, Answers: answers})
+						return action(JournalAction{QuestionID: questionID, Answers: answers})
 					})
 				}
-				e.applyAgentEvent(threadID, run.messageID, ev)
+				e.mu.RLock()
+				messageID := run.messageID
+				e.mu.RUnlock()
+				e.applyAgentEvent(threadID, messageID, ev)
 			} else if frame.ApprovalID != "" || frame.QuestionID != "" || frame.Steered != nil {
 				e.applyJournalUpdate(threadID, run, frame)
 			}
@@ -158,7 +212,10 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 			return
 		}
 		if err != nil {
-			e.applyAgentEvent(threadID, run.messageID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+			e.mu.RLock()
+			messageID := run.messageID
+			e.mu.RUnlock()
+			e.applyAgentEvent(threadID, messageID, agent.Event{Kind: agent.EventError, Err: err.Error()})
 		}
 		e.finishTurn(threadID, run)
 	}()
@@ -170,47 +227,141 @@ func (q journalQuestion) Pending() bool                       { return true }
 func (q journalQuestion) Reply(a []agent.QuestionAnswer) bool { return q(a) }
 
 func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame JournalEvent) {
+	type publishedEvent struct {
+		kind    string
+		payload any
+	}
+	var (
+		events       []publishedEvent
+		notifier     Notifier
+		thSnap       *Thread
+		runCount     int
+		pendCount    int
+		statusChange bool
+	)
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.activeRuns[threadID] != run {
+		e.mu.Unlock()
 		return
 	}
 	th := e.findThreadLocked(threadID)
-	if steer := frame.Steered; steer != nil {
-		th.Messages[len(th.Messages)-1].IsStreaming = false
-		th.Messages = append(th.Messages, Message{ID: "msg-u-" + steer.ID, Role: "user", Text: steer.Text}, Message{ID: "msg-a-" + steer.ID, Role: "assistant", IsStreaming: true})
-		run.stream.Reset()
+	if th == nil {
+		e.mu.Unlock()
 		return
 	}
+	beforeStatus := th.Status
+	if frame.Steered != nil {
+		// Engine.SteerQueuedMessage/SendQueuedMessage already appended the user
+		// and assistant messages before sending the journal action. The service's
+		// Steered frame is an acknowledgement, not a second transcript write.
+		e.mu.Unlock()
+		return
+	}
+	changed := false
 	if frame.ApprovalID != "" {
+		decision := "approved"
+		switch frame.Decision {
+		case agent.ApprovalDeny:
+			decision = "denied"
+		case agent.ApprovalAllowAlways:
+			decision = "always_allowed"
+		}
 		for _, a := range e.approvals {
-			if a.ID == frame.ApprovalID && a.ThreadID == threadID {
-				a.Decision = "approved"
-				if frame.Decision == agent.ApprovalDeny {
-					a.Decision = "denied"
-				} else if frame.Decision == agent.ApprovalAllowAlways {
-					a.Decision = "always_allowed"
-				}
+			if a.ThreadID != threadID || (a.ID != frame.ApprovalID && a.HookApprovalID != frame.ApprovalID) {
+				continue
 			}
+			if a.Decision == "" {
+				a.Decision = decision
+				var msg *Message
+				for i := range th.Messages {
+					if th.Messages[i].ID == a.MessageID {
+						msg = &th.Messages[i]
+						break
+					}
+				}
+				if msg == nil && len(th.Messages) > 0 {
+					msg = &th.Messages[len(th.Messages)-1]
+				}
+				if msg != nil {
+					msg.Approvals = append(msg.Approvals, config.SavedApproval{
+						ToolID: a.ToolID, Headline: a.Command, Decision: decision,
+					})
+					outcome := "approved"
+					if decision == "denied" {
+						outcome = "denied"
+					}
+					for i := range msg.Tools {
+						tool := &msg.Tools[i]
+						if a.ToolID != "" && tool.ID == a.ToolID ||
+							a.ToolID == "" && a.Command != "" && (tool.Command == a.Command || tool.Label == a.Command) {
+							tool.Approval = outcome
+						}
+					}
+					e.bumpMessageRevision(threadID, msg.ID)
+				}
+				changed = true
+				apCopy := *a
+				events = append(events, publishedEvent{"approval.resolved", apCopy})
+			}
+			break
+		}
+	}
+	if frame.QuestionID != "" {
+		cancel := !frame.QuestionReply
+		answers := frame.Answers
+		if cancel {
+			answers = nil
+		}
+		for i := range th.Messages {
+			m := &th.Messages[i]
+			idx := slices.IndexFunc(m.Questions, func(q Questionnaire) bool {
+				return q.runnerID == frame.QuestionID || q.ID == frame.QuestionID
+			})
+			if idx < 0 {
+				continue
+			}
+			q := m.Questions[idx]
+			m.Questions = slices.Delete(slices.Clone(m.Questions), idx, idx+1)
+			m.QuestionHistory = append(m.QuestionHistory, questionHistoryEntry(q, answers, cancel))
+			e.bumpMessageRevision(threadID, m.ID)
+			changed = true
+			events = append(events, publishedEvent{"question.resolved", map[string]string{"thread_id": threadID}})
+			break
 		}
 	}
 	pending := e.hasPendingApprovalLocked(threadID)
 	for i := range th.Messages {
-		m := &th.Messages[i]
-		if frame.QuestionID != "" {
-			var removed []Questionnaire
-			m.Questions = slices.DeleteFunc(m.Questions, func(q Questionnaire) bool {
-				if q.runnerID == frame.QuestionID {
-					removed = append(removed, q)
-					return true
-				}
-				return false
-			})
-			e.recordSkippedQuestionsLocked(threadID, m, removed)
+		if th.Messages[i].hasPendingQuestion() {
+			pending = true
+			break
 		}
-		pending = pending || m.hasPendingQuestion()
 	}
 	if !pending && th.Status == "waiting" {
 		th.Status = "running"
+		changed = true
+	}
+	if changed {
+		th.UpdatedAt = time.Now().UTC()
+		_ = e.persistThreadMessagesLocked(th)
+		_ = e.persistLocked()
+		snap := cloneThread(th, false)
+		thSnap = &snap
+		runCount, pendCount = e.countsLocked()
+		notifier = e.notifier
+		statusChange = beforeStatus != th.Status
+		if statusChange {
+			events = append(events, publishedEvent{"thread.status", map[string]any{
+				"thread_id": thSnap.ID,
+				"status":    thSnap.Status,
+				"snippet":   thSnap.Snippet,
+			}})
+		}
+	}
+	e.mu.Unlock()
+	for _, ev := range events {
+		e.publishEvent(ev.kind, ev.payload)
+	}
+	if thSnap != nil && notifier != nil {
+		notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
 	}
 }

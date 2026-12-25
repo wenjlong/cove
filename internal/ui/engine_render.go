@@ -181,16 +181,14 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 			}
 		}
 	}
-	if dst.background == nil {
-		var running *Message
-		for i := len(dst.Messages) - 1; i >= 0; i-- {
-			if m := dst.Messages[i]; m != nil && m.ThinkingLive {
-				running = m
-				break
-			}
+	var running *Message
+	for i := len(dst.Messages) - 1; i >= 0; i-- {
+		if m := dst.Messages[i]; m != nil && m.ThinkingLive {
+			running = m
+			break
 		}
-		dst.runningMessage = running
 	}
+	dst.runningMessage = running
 	return dst
 }
 
@@ -435,10 +433,6 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 		collapsed := dst.InlineDiff != nil && dst.InlineDiff.Collapsed
 		dst.InlineDiff = &InlineDiffBlock{Paths: paths, Files: files, Collapsed: collapsed}
 	}
-	if src.BackgroundRun != nil {
-		run := *src.BackgroundRun
-		dst.backgroundRun = &run
-	}
 	applyEngineMessageApprovals(dst, src.Approvals)
 
 	if len(src.ReasoningSteps) > 0 || src.ReasoningDuration != "" {
@@ -678,7 +672,6 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 			}
 		}
 		card.Responder = nil
-		card.backgroundPending = false
 		if h.Skipped {
 			card.setAnswers(nil, true)
 		} else {

@@ -212,7 +212,7 @@ func NewEngine(opts Options) (*Engine, error) {
 	}
 
 	runner := opts.Runner
-	if runner == nil && opts.Journal == nil && !opts.DisableDefaultRunner {
+	if runner == nil && journalForNewTurns(opts.Journal) == nil && !opts.DisableDefaultRunner {
 		local := agent.NewExecRunner()
 		local.SetPreventSleep(prefs.PreventSleep)
 		runner = local
@@ -296,7 +296,8 @@ func NewEngine(opts Options) (*Engine, error) {
 	}
 	if e.journal != nil {
 		e.resumeJournals()
-	} else if !opts.DisableHookServer {
+	}
+	if journalForNewTurns(e.journal) == nil && !opts.DisableHookServer {
 		_ = e.startHookServer(hookPort)
 	}
 
@@ -321,7 +322,7 @@ func (e *Engine) EnsureHookServer(port string) error {
 
 func (e *Engine) startHookServer(port string) error {
 	e.mu.Lock()
-	if e.closed || e.journal != nil || e.hookServer != nil {
+	if e.closed || journalForNewTurns(e.journal) != nil || e.hookServer != nil {
 		e.mu.Unlock()
 		return nil
 	}
@@ -1237,7 +1238,8 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 
 // startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
 func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment, resolvedQuestion bool) error {
-	if e.runner == nil && e.journal == nil {
+	newTurnJournal := journalForNewTurns(e.journal)
+	if e.runner == nil && newTurnJournal == nil {
 		e.mu.Unlock()
 		if resolvedQuestion {
 			e.publishEvent("question.resolved", map[string]string{"thread_id": th.ID})
@@ -1281,10 +1283,10 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt,
 		input: in, userMsg: userMsg, attachments: attachments, forkSession: forkSession,
 	}
-	if e.journal != nil {
+	if newTurnJournal != nil {
 		req.HookURL = ""
 		run.journal = newJournalRun(req, run.startedAt)
-		run.journalRunner = e.journal
+		run.journalRunner = newTurnJournal
 	}
 	runner := e.runner
 	beforeTurn := e.beforeTurn
@@ -1317,10 +1319,11 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	})
 
 	if run.journal != nil {
-		if hook := e.onTurnStart; hook != nil {
+		if hook := e.onTurnStart; hook != nil && beforeTurn == nil {
 			hook(threadID, assistantID, cloneRunRequest(req))
 		}
 		journal := run.journalRunner
+		journalID := run.journal.ID
 		if journal == nil {
 			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
 			e.finishTurn(threadID, run)
@@ -1328,10 +1331,44 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 			e.bgWG.Done()
 			return nil
 		}
-		// Capture baselines and submit off the engine/UI caller thread; failures
-		// surface through the normal turn error lifecycle.
+		// Run the same pre-turn hook and baseline capture as foreground turns,
+		// then persist the final decorated request before submitting it off the
+		// engine/UI caller thread. Failures surface through the normal lifecycle.
 		go func() {
-			if err := journal.Submit(runCtx, run.journal.ID, req); err != nil {
+			if beforeTurn != nil {
+				preview := cloneRunRequest(req)
+				after := beforeTurn(runCtx, threadID, &preview)
+				if after != nil {
+					e.mu.Lock()
+					if e.activeRuns[threadID] == run {
+						run.afterTurn = after
+					}
+					e.mu.Unlock()
+				}
+				if runCtx.Err() != nil {
+					e.finishTurn(threadID, run)
+					cancel()
+					e.bgWG.Done()
+					return
+				}
+				e.mu.Lock()
+				if cur := e.findThreadLocked(threadID); cur != nil {
+					req = e.buildTurnRequest(cur, run.userMsg, run.input, run.attachments, run.forkSession)
+					req.HookURL = ""
+					if e.activeRuns[threadID] == run && run.journal != nil {
+						setJournalRunRequest(run.journal, req)
+						_ = e.persistThreadMessagesLocked(cur)
+						_ = e.persistLocked()
+					}
+				} else {
+					req.HookURL = ""
+				}
+				e.mu.Unlock()
+			}
+			if hook := e.onTurnStart; hook != nil && runCtx.Err() == nil {
+				hook(threadID, assistantID, cloneRunRequest(req))
+			}
+			if err := journal.Submit(runCtx, journalID, req); err != nil {
 				e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
 				e.finishTurn(threadID, run)
 				cancel()
@@ -1640,6 +1677,11 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 		deletedIDs = append(deletedIDs, id)
 	}
 	slices.Sort(deletedIDs)
+	if closer, ok := e.journal.(interface{ CloseThread(string) }); ok {
+		for _, id := range deletedIDs {
+			closer.CloseThread(id)
+		}
+	}
 	e.publishEvent("workspace.updated", map[string]any{
 		"deleted_thread_id":  threadID,
 		"deleted_thread_ids": deletedIDs,
@@ -1702,7 +1744,7 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	if hookID == "" {
 		hookID = approvalID
 	}
-		var handle *agent.RunHandle
+	var handle *agent.RunHandle
 	if run := e.activeRuns[threadID]; run != nil {
 		handle = run.handle
 	}

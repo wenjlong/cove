@@ -10,10 +10,14 @@ import (
 	"cove/internal/i18n"
 )
 
-// usingBackgroundClient reports whether turns for t are executed by the
-// detached desktop-run service. That client mode keeps its original path.
+// usingBackgroundClient reports whether new turns use the detached
+// desktop-run service through the Engine journal adapter.
 func (a *App) usingBackgroundClient() bool {
-	return a != nil && a.BackgroundRuns && a.background.client != nil && a.PrefsPath != ""
+	if a == nil || !a.BackgroundRuns || a.PrefsPath == "" {
+		return false
+	}
+	j := a.backgroundRunJournal()
+	return j != nil && j.hasClient()
 }
 
 // engineTurnEligible reports whether a desktop turn for t must execute on
@@ -608,17 +612,10 @@ func (a *App) engineCancelThread(t *Thread) bool {
 	return true
 }
 
-// cancelThreadTurn stops any live turn owned by t through its owner: the
-// background-run client handle in client mode, or *core.Engine otherwise.
+// cancelThreadTurn stops any live turn owned by t through Engine.
 func (a *App) cancelThreadTurn(t *Thread) bool {
 	if t == nil {
 		return false
-	}
-	if t.background != nil {
-		if t.RunHandle != nil {
-			t.RunHandle.Cancel()
-		}
-		return true
 	}
 	if a.engineThread(t) == nil {
 		return false
@@ -635,13 +632,6 @@ func (a *App) cancelThreadTurn(t *Thread) bool {
 // stopActiveThreadTurn handles the desktop Stop control for the active tab.
 func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 	if th := t; th != nil {
-		if th.background != nil {
-			if th.RunHandle != nil {
-				th.RunHandle.Cancel()
-			}
-			a.syncThreadTurn(th)
-			return
-		}
 		if a.engineCancelThread(th) {
 			return
 		}

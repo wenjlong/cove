@@ -384,7 +384,6 @@ type Message struct {
 	tuiSynced          bool
 	outcome            agent.TurnOutcome
 	lastError          string
-	backgroundRun      *config.SavedAgentRun
 	stream             agent.TurnStream
 	timelineRecorded   bool
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
@@ -548,7 +547,6 @@ type Thread struct {
 	sessionRev        *ui.Signal[int]
 	outputRev         *ui.Signal[int]
 	terminalRev       *ui.Signal[int]
-	background        *backgroundRun
 	updatedAt         time.Time // Cached last-modified timestamp for mobile snapshots (avoids UI-thread os.Stat)
 	ExternalSource    string
 	ExternalID        string

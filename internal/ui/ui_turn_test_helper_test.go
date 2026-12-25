@@ -91,7 +91,7 @@ func (a *App) seedEngineForTest(eng *core.Engine) {
 }
 
 func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
-	useBackground := a.BackgroundRuns && a.background.client != nil && !th.IsDemo && a.PrefsPath != ""
+	useBackground := a.usingBackgroundClient()
 	if a.Runner == nil && !useBackground {
 		return
 	}
@@ -149,7 +149,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 
 		RequireResume:          th.ImportedDir != nil && th.SessionID != "",
 		ContextWindow:          th.ContextWindowID,
-		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+		SessionCacheGeneration: a.backgroundSessionCacheGeneration() + th.cacheGeneration,
 	}
 	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
 		req.SessionGoal = th.goal
@@ -281,10 +281,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 				}
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyBackgroundClientEvent(th, targetMsg, ev, baseline)
-					if ev.Kind == agent.EventDone && !th.IsDemo {
-						a.persistBackgroundThreadState(th)
-					}
+					a.applyAgentEventView(th, targetMsg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)

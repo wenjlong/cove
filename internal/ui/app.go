@@ -232,7 +232,6 @@ type App struct {
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner                    agent.Runner
-	background                backgroundRuntime
 	engineDeltaCoalesceWindow time.Duration
 	CLIStatus                 map[agent.Provider]agent.CLIStatus
 	CLIAuth                   map[agent.Provider]agent.AuthStatus
@@ -267,6 +266,8 @@ type App struct {
 	testMu             sync.Mutex
 	deferSignalSync    atomic.Bool
 	suppressEngineEcho atomic.Bool
+	backgroundJournal  *backgroundRunJournal
+	backgroundMu       sync.Mutex
 	closeMu            sync.Mutex
 	closeCtx           context.Context
 	closeCancel        context.CancelFunc
@@ -1382,9 +1383,6 @@ func (a *App) closeLocked() {
 		}
 	}
 	a.cancelLifecycle()
-	if a.background.disconnect != nil {
-		a.background.disconnect()
-	}
 	if a.resident == nil {
 		a.StopRemoteServer()
 	} else if a.resident.lease != nil {
@@ -2383,10 +2381,6 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 
 	if busy, _ := threadActiveRun(t); busy {
 		prompt := QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}
-		if t.background != nil {
-			a.steerBackgroundRun(t, prompt)
-			return
-		}
 		if a.engineThread(t) != nil {
 			if a.engineSteerPrompt(t, prompt) {
 				if c != nil {
@@ -3557,10 +3551,6 @@ func (a *App) deleteSessionOnly(id string) {
 	if t == nil {
 		return
 	}
-	if a.stopBackgroundBefore(func() { a.deleteSessionOnly(id) }, t) {
-		return
-	}
-	a.closeBackgroundThread(t)
 	a.cancelThreadTurn(t)
 	if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 		// Terminate any pooled persistent ACP worker for this session off the UI thread.
@@ -3593,23 +3583,12 @@ func (a *App) forgetWorktree(id string) {
 	targetKey := threadWorktreeKey(t)
 	isDemo := t.IsDemo
 
-	siblings := slices.Collect(func(yield func(*Thread) bool) {
-		for _, thread := range a.threads() {
-			if thread.isWorktree() && threadWorktreeKey(thread) == targetKey && !yield(thread) {
-				return
-			}
-		}
-	})
-	if a.stopBackgroundBefore(func() { a.forgetWorktree(id) }, siblings...) {
-		return
-	}
 	// Deleting a worktree removes all sibling sessions sharing that worktree.
 	var removedIDs []string
 	for _, th := range a.threads() {
 		if !th.isWorktree() || threadWorktreeKey(th) != targetKey {
 			continue
 		}
-		a.closeBackgroundThread(th)
 		a.cancelThreadTurn(th)
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			go closer.CloseThread(th.ID)
@@ -3641,22 +3620,12 @@ func (a *App) removeRepo(repoID string) {
 	}
 	repoName := repo.Name
 	isDemo := repo.IsDemo
-	var threads []*Thread
-	for _, thread := range a.threads() {
-		if thread.RepoID == repoID {
-			threads = append(threads, thread)
-		}
-	}
-	if a.stopBackgroundBefore(func() { a.removeRepo(repoID) }, threads...) {
-		return
-	}
 
 	var removedIDs []string
 	for _, th := range a.threads() {
 		if th.RepoID != repoID {
 			continue
 		}
-		a.closeBackgroundThread(th)
 		a.cancelThreadTurn(th)
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			go closer.CloseThread(th.ID)

@@ -1349,7 +1349,11 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 func TestModelPickerPopoverAndPropagation(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	origThread := app.activeThread()
-	origThread.SessionID = "claude-sess-orig"
+	app.setThreadSession(origThread, "claude-sess-orig")
+	if origThread.SessionID != "claude-sess-orig" {
+		t.Fatalf("seeding session through workspace seam failed: %q", origThread.SessionID)
+	}
+	tester.Frame()
 
 	// 1. Active session is bound to Claude: clicking "Claude ▾" shows Claude models
 	//    with Thinking effort submenu + handoff row.
@@ -4246,11 +4250,15 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
 	app.Runner = runner
-
+	setTestThreads(app, &Thread{
+		ID: "th-queue-auto", Workspace: WorkspaceQuick, Provider: ProviderClaude,
+		ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	app.ActiveThreadID = "th-queue-auto"
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
 	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Messages = nil
 	tab := app.activeTab()
 
 	// 1. Start Turn 1.
@@ -4358,11 +4366,15 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
 	app.Runner = runner
-
+	setTestThreads(app, &Thread{
+		ID: "th-queue-steer", Workspace: WorkspaceQuick, Provider: ProviderClaude,
+		ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	app.ActiveThreadID = "th-queue-steer"
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
 	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Messages = nil
 	tab := app.activeTab()
 
 	// 1. Start Turn 1.

@@ -100,8 +100,9 @@ func (a *App) sendMessageEdit(tab *ChatTab, t *Thread, msg QueuedMessage) {
 		a.markSidebar()
 		return
 	}
-	t.Messages = t.Messages[:index]
-	t.resetAgentSession()
+	if !a.resetThreadAgentSession(t) {
+		return
+	}
 	a.finishMessageEdit(tab)
 	a.dispatchQueuedMessage(tab, t, msg)
 }

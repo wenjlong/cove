@@ -991,7 +991,6 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			th.WorktreePath = finalWt
 			placeholder.ThinkingLive = false
 			th.Messages = nil
-			th.Queue = nil
 			th.runningMessage = nil
 			th.RunHandle = nil
 			th.Status = StatusReady
@@ -999,7 +998,7 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			// while the worktree was being created; clear canonical transcript
 			// and queue now that the Engine turn owns them.
 			a.persistEngineThreadTranscript(th)
-			a.persistEngineThreadQueue(th)
+			a.engineClearQueue(th)
 			if !a.startEngineNewThreadTurn(nil, th, queued) {
 				errText := i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable")
 				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": errText})
@@ -1182,10 +1181,9 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 	case agent.EventSession:
 		// Keep a failed fork pending for the next attempt.
 		if ev.SessionID != "" {
-			th.ForkPending = false
 			msg.handoff = nil
+			a.setThreadSession(th, ev.SessionID)
 		}
-		a.setThreadSession(th, ev.SessionID)
 
 	case agent.EventSessionConfig:
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
@@ -1413,15 +1411,19 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 
 	case agent.EventSessionInfo:
 		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
-			th.Title = title
-			if !th.IsDemo {
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Title: &title})
-				a.savePreferences()
-			}
-			if th.CustomTitle == "" {
-				// Session bindings update the labels without replacing a pressed tab.
-				if a.CommandPalette.Open {
-					a.markOverlays()
+			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.SetThreadGeneratedTitle(context.Background(), th.ID, title)
+			}); ok {
+				applyThreadGeneratedTitleView(th, updated)
+				a.markThreadViewSynced(th.ID)
+				if !th.IsDemo {
+					a.savePreferences()
+				}
+				if th.CustomTitle == "" {
+					// Session bindings update the labels without replacing a pressed tab.
+					if a.CommandPalette.Open {
+						a.markOverlays()
+					}
 				}
 			}
 		}
@@ -1587,9 +1589,10 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
-			th.Queue = th.Queue[1:]
-			a.dispatchQueuedMessage(nil, th, next)
-			return
+			if a.engineRemoveQueuedMessage(th, next.ID) {
+				a.dispatchQueuedMessage(nil, th, next)
+				return
+			}
 		}
 		// Tool updates and Markdown choices only become interactive after streaming.
 		// The transcript resolver also filters out echoes of live questions.
@@ -1614,9 +1617,9 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 	// Claude may announce tasks before turn completion, Codex after it.
 	// Drain exactly one queued prompt when both signals have arrived.
 	if !wasMonitoring && th.monitoringTasks() && len(th.Queue) > 0 && msg.outcome == "" {
-		if a.continueWithTasks(nil, th, th.Queue[0]) {
-			th.Queue = th.Queue[1:]
-			a.publishQueue(th)
+		next := th.Queue[0]
+		if a.continueWithTasks(nil, th, next) && a.engineThread(th) == nil {
+			a.engineRemoveQueuedMessage(th, next.ID)
 		}
 	}
 }
@@ -2168,33 +2171,33 @@ func (a *App) openThreadInIDE(th *Thread) {
 }
 
 func (a *App) setThreadSession(th *Thread, sessionID string) {
-	if sessionID != "" && sessionID != th.SessionID {
-		// Pi and ZCode discover worktree commands before the new session ID.
-		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
-			th.AvailableCommands = nil
-		}
-		if th.SessionID != "" {
-			a.discardGoalControls(th, true)
-			th.pendingGoal = ""
-		}
-		th.SessionID = sessionID
-		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
-		th.goalFallback = ""
-		th.SessionMode = ""
-		// A replacement session must report its own capabilities. The explicit
-		// choice stays pending until the agent validates it against that list.
-		th.ServiceTiers = nil
-		th.CurrentTier = ""
-		th.ContextOptions = nil
-		if th.Provider == ProviderCodeBuddy {
-			th.ContextWindow = 0
-			th.ContextUsed = 0
-		}
-		a.prepareEngineThreadForTurn(th)
-		if !th.IsDemo {
-			a.savePreferences()
-		}
+	if th == nil {
+		return
 	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || (sessionID == th.SessionID && !th.ForkPending) {
+		return
+	}
+	prev := th.SessionID
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadSession(context.Background(), th.ID, sessionID, false)
+	}); !ok {
+		return
+	} else {
+		applyThreadSessionView(th, updated)
+		a.markThreadViewSynced(th.ID)
+	}
+	if prev != "" && prev != sessionID {
+		a.discardGoalControls(th, true)
+		th.pendingGoal = ""
+	}
+	th.goalUnsupported, th.resumeOnQuota = false, false
+	th.goalFallback = ""
+	th.SessionMode = ""
+	if !th.IsDemo {
+		a.savePreferences()
+	}
+	a.markChat()
 }
 
 // handleHookEvent processes the Engine HookFallback events that belong to the

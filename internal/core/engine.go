@@ -2214,34 +2214,27 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 
 	switch ev.Kind {
 	case agent.EventSession:
-		if ev.SessionID != "" && th.SessionID != ev.SessionID {
-			th.SessionID = ev.SessionID
-			th.Permissions = nil
+		if ev.SessionID != "" && applyThreadSessionLocked(th, ev.SessionID, false) {
 			e.persistLocked()
+			pubKind = "thread.updated"
+			pubPayload = map[string]string{"thread_id": threadID}
 		}
 	case agent.EventSessionConfig:
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
-			changed := false
-			provider := NormalizeProvider(th.Provider)
-			choices := agent.WorkspacePermissions(provider, ev.SessionConfig.Modes)
-			if len(choices) > 0 {
-				th.Permissions = ConvertPermissions(choices, func(key string) string { return i18n.T(e.prefs.Locale, key) })
-				changed = true
-			}
-			if provider == agent.ProviderHermes {
-				th.ServiceTiers = slices.Clone(ev.SessionConfig.ServiceTiers)
-				th.CurrentTier = ev.SessionConfig.CurrentTier
-				if !agent.HasServiceTier(th.ServiceTiers, th.serviceTier) {
-					th.ServiceTier = ""
-					th.serviceTier = ""
-				}
-				changed = true
-			} else if len(ev.SessionConfig.ServiceTiers) > 0 || ev.SessionConfig.CurrentTier != "" {
-				th.ServiceTiers = slices.Clone(ev.SessionConfig.ServiceTiers)
-				th.CurrentTier = ev.SessionConfig.CurrentTier
+			changed := applyThreadSessionConfigLocked(e, th, *ev.SessionConfig)
+			msgDirty := false
+			if ev.SessionConfig.ContextWindow != nil && NormalizeProvider(th.Provider) == agent.ProviderCodeBuddy &&
+				msg.Usage != nil && th.ContextWindow > 0 && msg.Usage.ContextWindow != th.ContextWindow {
+				msg.Usage.ContextWindow = th.ContextWindow
+				msgDirty = true
 				changed = true
 			}
 			if changed {
+				if msgDirty {
+					e.markThreadDirtyLocked(threadID)
+					_ = e.persistThreadMessagesLocked(th)
+				}
+				e.persistLocked()
 				pubKind = "thread.updated"
 				pubPayload = map[string]string{"thread_id": threadID}
 			}
@@ -2379,20 +2372,12 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 				copy := agent.Goal(*ev.Goal)
 				goalHook = &copy
 			}
-			prev := th.Goal
 			var next *config.SavedGoal
 			if ev.Goal != nil {
 				cp := config.SavedGoal(*ev.Goal)
-				provider := NormalizeProvider(th.Provider)
-				if prev != nil && prev.ID == cp.ID && prev.Objective == cp.Objective &&
-					cp.TimeUsedSeconds == 0 && (provider == agent.ProviderClaude || provider == agent.ProviderOpenCode) {
-					cp.TimeUsedSeconds = prev.TimeUsedSeconds
-				}
 				next = &cp
 			}
-			changed := (prev != nil) != (next != nil) || prev != nil && next != nil && *prev != *next
-			if changed {
-				th.Goal = next
+			if applyThreadGoalLocked(th, next) {
 				e.persistLocked()
 				pubKind = "thread.updated"
 				pubPayload = map[string]string{"thread_id": threadID}

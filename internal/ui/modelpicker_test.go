@@ -10,7 +10,29 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+
+	"github.com/egoist/mygo/ui"
 )
+
+// newWorkspaceHeadlessApp seeds canonical threads through the workspace seam
+// (real Engine adapter for real IDs, Demo Fixture adapter for demo IDs), opens
+// the first seeded thread, and mounts a fresh headless tester.
+func newWorkspaceHeadlessApp(t *testing.T, dark bool, locale string, threads ...*Thread) (*App, *ui.Tester) {
+	t.Helper()
+	app, _ := newHeadlessApp(dark, locale)
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.clearDemoData()
+	setTestThreads(app, threads...)
+	if len(threads) > 0 {
+		app.ActiveThreadID = app.threads()[0].ID
+	}
+	app.resetChatPanes()
+	tester := ui.NewTester(app.View, 1320, 840)
+	if locale != "" {
+		tester.SetLocale(locale)
+	}
+	return app, tester
+}
 
 func TestBlankModelPickerColumns(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
@@ -516,16 +538,13 @@ IFS= read -r request
 }
 
 func TestSessionSpeed(t *testing.T) {
-	app, tester := newHeadlessApp(true, "zh-Hans")
+	seed := &Thread{
+		ID: "th-hermes-speed", Title: "Hermes speed", Provider: ProviderHermes,
+		Workspace: WorkspaceQuick, Status: StatusReady,
+	}
+	app, tester := newWorkspaceHeadlessApp(t, true, "zh-Hans", seed)
 	defer app.Close()
-	th := app.activeThread()
-	th.Provider = ProviderHermes
-	th.ModelID = ""
-	th.Workspace = WorkspaceQuick
-	th.WorktreePath = ""
-	th.RepoID = ""
-	th.IsDemo = false
-	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+	th := app.threadByID(seed.ID)
 	app.applySessionConfig(th, &Message{}, &agent.SessionConfig{CurrentTier: "normal", ServiceTiers: []agent.ServiceTier{{ID: "normal"}, {ID: "fast"}, {ID: "ultrafast"}, {ID: "auto"}, {ID: "cold"}}})
 	app.Sync()
 	tester.Frame()
@@ -572,10 +591,12 @@ func TestHermesSpeedStaysWithLiveSession(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	defer app.Close()
-	th := app.activeThread()
-	th.Provider = ProviderHermes
-	th.SessionID = "session-old"
-	th.ServiceTier = "fast"
+	th := &Thread{
+		ID: "th-hermes-live", Title: "Hermes", Provider: ProviderHermes,
+		SessionID: "session-old", ServiceTier: "fast", Workspace: WorkspaceQuick, Status: StatusReady,
+	}
+	setTestThreads(app, th)
+	th = app.threadByID(th.ID)
 	msg := &Message{}
 	old := agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{CurrentTier: "fast", ServiceTiers: []agent.ServiceTier{{ID: "normal"}, {ID: "fast"}}}}
 	app.applyDesktopEventForTest(th, msg, old, nil, false)
@@ -758,13 +779,17 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id
 			}
 			for _, locale := range []string{"en", "zh-Hans"} {
 				t.Run(locale, func(t *testing.T) {
-					app, tester := newHeadlessApp(locale != "en", locale)
+					seed := &Thread{
+						ID: "th-workspace-modes", Title: "Workspace mode thread",
+						Provider: prov, Mode: agent.ModeOpenCodeBuild,
+						WorktreePath: workDir, Workspace: WorkspaceWorktree, Branch: "feat/modes", Status: StatusReady,
+					}
+					app, tester := newWorkspaceHeadlessApp(t, locale != "en", locale, seed)
 					defer app.Close()
 					app.RefreshCLIStatus()
-					th := app.activeThread()
-					th.Provider, th.Mode, th.WorktreePath = prov, agent.ModeOpenCodeBuild, workDir
 					app.Sync()
 					tester.Frame()
+					th := app.threadByID(seed.ID)
 					if err := tester.Click(app.t("perm.opencode.build") + " ▾"); err != nil {
 						t.Fatal(err)
 					}
@@ -804,10 +829,14 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id
 }
 
 func TestOpenCodeSessionModes(t *testing.T) {
-	app, tester := newHeadlessApp(false, "en")
+	workDir := t.TempDir()
+	seed := &Thread{
+		ID: "th-opencode-modes", Title: "OpenCode modes", Provider: ProviderOpenCode,
+		Mode: "opencode:missing", WorktreePath: workDir, Workspace: WorkspaceWorktree, Branch: "feat/modes", Status: StatusReady,
+	}
+	app, tester := newWorkspaceHeadlessApp(t, false, "en", seed)
 	defer app.Close()
-	th := app.activeThread()
-	th.Provider, th.Mode, th.WorktreePath = ProviderOpenCode, "opencode:missing", t.TempDir()
+	th := app.threadByID(seed.ID)
 	app.applySessionConfig(th, &Message{}, &agent.SessionConfig{
 		Mode:  "custom",
 		Modes: []agent.PermissionOption{{ID: "custom", Label: "Live agent"}},

@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
 )
@@ -238,8 +239,20 @@ func (w *compositeWorkspace) RenameThread(ctx context.Context, threadID, customT
 	return w.routeThread(threadID).RenameThread(ctx, threadID, customTitle)
 }
 
+func (w *compositeWorkspace) SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadGeneratedTitle(ctx, threadID, title)
+}
+
 func (w *compositeWorkspace) SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error) {
 	return w.routeThread(threadID).SetThreadModel(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) SetThreadServiceTier(ctx context.Context, threadID, tier string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadServiceTier(ctx, threadID, tier)
+}
+
+func (w *compositeWorkspace) SetThreadContextWindow(ctx context.Context, threadID, windowID string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadContextWindow(ctx, threadID, windowID)
 }
 
 func (w *compositeWorkspace) SetThreadPermission(ctx context.Context, threadID, mode string) (core.Thread, error) {
@@ -250,6 +263,14 @@ func (w *compositeWorkspace) SetThreadSession(ctx context.Context, threadID, ses
 	return w.routeThread(threadID).SetThreadSession(ctx, threadID, sessionID, forkPending)
 }
 
+func (w *compositeWorkspace) SetThreadHandoff(ctx context.Context, threadID string, in threadHandoff) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadHandoff(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadGoal(ctx, threadID, goal)
+}
+
 func (w *compositeWorkspace) SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error) {
 	return w.routeThread(threadID).SetThreadUnread(ctx, threadID, unread)
 }
@@ -258,8 +279,8 @@ func (w *compositeWorkspace) SetThreadPinned(ctx context.Context, threadID strin
 	return w.routeThread(threadID).SetThreadPinned(ctx, threadID, pinned)
 }
 
-func (w *compositeWorkspace) SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
-	return w.routeThread(threadID).SetThreadGoal(ctx, threadID, goal)
+func (w *compositeWorkspace) ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (core.Thread, error) {
+	return w.routeThread(threadID).ApplyThreadSessionConfig(ctx, threadID, in)
 }
 
 func (w *compositeWorkspace) UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool {
@@ -276,10 +297,6 @@ func (w *compositeWorkspace) PatchThread(threadID string, in core.ThreadPatch) (
 
 func (w *compositeWorkspace) ReplaceThreadTranscript(threadID string, msgs []core.Message) error {
 	return w.routeThread(threadID).ReplaceThreadTranscript(threadID, msgs)
-}
-
-func (w *compositeWorkspace) ReplaceThreadQueue(threadID string, msgs []core.Message) error {
-	return w.routeThread(threadID).ReplaceThreadQueue(threadID, msgs)
 }
 
 func (w *compositeWorkspace) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
@@ -322,12 +339,32 @@ func (w *compositeWorkspace) ResolveApproval(ctx context.Context, threadID, appr
 	return w.routeThread(threadID).ResolveApproval(ctx, threadID, approvalID, decision)
 }
 
-func (w *compositeWorkspace) UpdateQueue(ctx context.Context, threadID, messageID string, action engineQueueOp) (bool, error) {
-	return w.routeThread(threadID).UpdateQueue(ctx, threadID, messageID, action)
+func (w *compositeWorkspace) AddQueuedMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
+	return w.routeThread(threadID).AddQueuedMessage(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) EditQueuedMessage(ctx context.Context, threadID, messageID string, in core.SendMessageInput) (core.Message, error) {
+	return w.routeThread(threadID).EditQueuedMessage(ctx, threadID, messageID, in)
 }
 
 func (w *compositeWorkspace) MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error) {
 	return w.routeThread(threadID).MoveQueuedMessage(ctx, threadID, messageID, index)
+}
+
+func (w *compositeWorkspace) PromoteQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).PromoteQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) SendQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).SendQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) SteerQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).SteerQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) RemoveQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).RemoveQueuedMessage(ctx, threadID, messageID)
 }
 
 func (w *compositeWorkspace) ClearQueue(ctx context.Context, threadID string) (bool, error) {

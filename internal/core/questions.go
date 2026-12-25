@@ -263,6 +263,13 @@ func (m Message) hasPendingQuestion() bool {
 	return false
 }
 
+// HasPendingQuestion reports whether a streaming assistant message still has a
+// blocking questionnaire awaiting an answer. It lets adapters mirror Engine
+// queue validation without accessing internal question state.
+func (m Message) HasPendingQuestion() bool {
+	return m.hasPendingQuestion()
+}
+
 func (e *Engine) hasPendingApprovalLocked(threadID string) bool {
 	for _, approval := range e.approvals {
 		if approval.ThreadID == threadID && approval.Decision == "" {

@@ -4132,10 +4132,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 				components.GhostButton(pal, a.t("chat.queueClear"), nil, pal.TextMuted, false).
 					Key("qm-clear-" + t.ID).
 					OnClick(func() {
-						if !a.engineClearQueue(t) {
-							t.Queue = nil
-							a.publishQueue(t)
-						}
+						a.engineClearQueue(t)
 						a.markChat()
 					})
 			}

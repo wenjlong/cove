@@ -859,6 +859,7 @@
   "chat.queueEdit": "編輯排隊訊息",
   "chat.queueRemove": "移除排隊訊息",
   "toast.queueActionFailed": "佇列操作失敗",
+  "toast.threadUpdateFailed": "無法儲存工作階段變更。",
   "toast.queuedMessage": "已加入佇列（第 {pos} 位）",
   "toast.steeredMessage": "已中斷目前輪次並插隊傳送",
   "app.menu.checkAgentUpdates": "檢查 Agent 更新…",

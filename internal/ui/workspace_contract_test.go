@@ -97,6 +97,12 @@ func (r *workspaceContractRunner) requestCount() int {
 	return len(r.reqs)
 }
 
+func (f *workspaceContractFixture) setRunner(r agent.Runner) {
+	if f != nil && f.engine != nil {
+		f.engine.SetRunner(r)
+	}
+}
+
 func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.Engine, *workspaceContractRunner, string) {
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
@@ -633,67 +639,6 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			t.Fatalf("ReplaceThreadTranscript aliased input: %+v, %v", pulled, err)
 		}
 
-		// Queue replacement, queue actions, and queue clear are single
-		// canonical operations that preserve the thread and transcript.
-		beforeA = ws.ThreadRevision("thread-a")
-		if err := ws.ReplaceThreadQueue("thread-a", []core.Message{
-			{ID: "q-1", Role: "user", Text: "first"},
-			{ID: "q-2", Role: "user", Text: "second"},
-		}); err != nil {
-			t.Fatalf("ReplaceThreadQueue: %v", err)
-		}
-		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after ReplaceThreadQueue")
-		}
-		if ws.IndexRevision() != indexBeforeThreadEdits {
-			t.Fatal("index revision changed after ReplaceThreadQueue")
-		}
-		pulled, err = ws.ThreadByID("thread-a")
-		if err != nil || !slices.Equal(workspaceMessageIDs(pulled.QueuedMessages), []string{"q-1", "q-2"}) ||
-			pulled.QueuedMessages[0].Text != "first" || pulled.QueuedMessages[1].Text != "second" {
-			t.Fatalf("queued messages after replace = %+v, %v", pulled.QueuedMessages, err)
-		}
-		pulled.QueuedMessages[0].Text = "mutated"
-		pulled.QueuedMessages = append(pulled.QueuedMessages, core.Message{ID: "q-spoof"})
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil ||
-			!slices.Equal(workspaceMessageIDs(pulled.QueuedMessages), []string{"q-1", "q-2"}) ||
-			pulled.QueuedMessages[0].Text != "first" {
-			t.Fatalf("queued messages aliased internal state: %+v, %v", pulled.QueuedMessages, err)
-		}
-
-		beforeA = ws.ThreadRevision("thread-a")
-		if ok, err := ws.UpdateQueue(ctx, "thread-a", "q-1", engineQueueRemove); err != nil || !ok {
-			t.Fatalf("UpdateQueue remove = (%v, %v)", ok, err)
-		}
-		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after UpdateQueue remove")
-		}
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil || !slices.Equal(workspaceMessageIDs(pulled.QueuedMessages), []string{"q-2"}) {
-			t.Fatalf("queued messages after remove = %+v, %v", pulled.QueuedMessages, err)
-		}
-
-		beforeA = ws.ThreadRevision("thread-a")
-		if ok, err := ws.ClearQueue(ctx, "thread-a"); err != nil || !ok {
-			t.Fatalf("ClearQueue = (%v, %v)", ok, err)
-		}
-		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after ClearQueue")
-		}
-		if ws.IndexRevision() != indexBeforeThreadEdits {
-			t.Fatal("index revision changed after ClearQueue")
-		}
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil || len(pulled.QueuedMessages) != 0 ||
-			!slices.Equal(workspaceMessageIDs(pulled.Messages), []string{"msg-a2", "msg-a3"}) {
-			t.Fatalf("thread after ClearQueue = %+v, %v", pulled, err)
-		}
-		beforeEmptyClear := ws.ThreadRevision("thread-a")
-		if ok, err := ws.ClearQueue(ctx, "thread-a"); err != nil || !ok {
-			t.Fatalf("ClearQueue empty = (%v, %v)", ok, err)
-		}
-		if ws.ThreadRevision("thread-a") != beforeEmptyClear {
-			t.Fatal("thread revision changed after clearing an empty queue")
-		}
-
 		// Error cases return typed errors, leave committed state and revisions
 		// unchanged, and publish no invalidation events.
 		beforeErrIndex := ws.IndexRevision()
@@ -749,11 +694,14 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		if err := ws.ReplaceThreadTranscript("missing", nil); !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("replace missing transcript error = %v", err)
 		}
-		if err := ws.ReplaceThreadQueue("missing", nil); !errors.Is(err, core.ErrThreadNotFound) {
-			t.Fatalf("replace missing queue error = %v", err)
+		if _, err := ws.AddQueuedMessage(ctx, "missing", core.SendMessageInput{Text: "x"}); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("add queue missing thread error = %v", err)
 		}
-		if ok, err := ws.UpdateQueue(ctx, "missing", "q", engineQueueRemove); ok || !errors.Is(err, core.ErrThreadNotFound) {
-			t.Fatalf("update queue missing thread = (%v, %v)", ok, err)
+		if _, err := ws.EditQueuedMessage(ctx, "missing", "q", core.SendMessageInput{Text: "x"}); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("edit queue missing thread error = %v", err)
+		}
+		if ok, err := ws.RemoveQueuedMessage(ctx, "missing", "q"); ok || !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("remove queue missing thread = (%v, %v)", ok, err)
 		}
 		if ok, err := ws.ClearQueue(ctx, "missing"); ok || !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("clear queue missing thread = (%v, %v)", ok, err)
@@ -780,6 +728,450 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			t.Fatalf("ThreadByID A after errors: %v", err)
 		}
 		requireThreadCanonicalUnchanged(t, "thread after failed mutations", beforeErrA, afterErrA)
+	})
+}
+
+func TestWorkspaceAdapterContractThreadSettingsAndMetadata(t *testing.T) {
+	forEachWorkspaceAdapter(t, func(t *testing.T, f *workspaceContractFixture) {
+		ws := f.ws
+		ctx := context.Background()
+
+		if _, err := ws.UpsertRepo(ctx, core.Repo{
+			ID: "repo-settings", Name: "Settings Repo", Path: filepath.Join(t.TempDir(), "settings"),
+			BaseBranch: "main",
+		}); err != nil {
+			t.Fatalf("UpsertRepo: %v", err)
+		}
+		seeded, err := ws.RegisterThread(ctx, core.Thread{
+			ID: "th-settings", RepoID: "repo-settings", RepoName: "Settings Repo",
+			Title: "Generated settings title", Provider: "codebuddy", Model: "CodeBuddy",
+			Branch: "feat/settings", Status: "ready",
+			Messages: []core.Message{{ID: "msg-settings", Role: "user", Text: "hello"}},
+		})
+		if err != nil {
+			t.Fatalf("RegisterThread: %v", err)
+		}
+		if seeded.ID != "th-settings" || seeded.Title != "Generated settings title" {
+			t.Fatalf("seeded thread = %+v", seeded)
+		}
+		indexRev := ws.IndexRevision()
+
+		// Title rename normalizes whitespace and clearing restores the
+		// generated title. Generated title updates stay separate from custom
+		// titles. Both advance only the thread revision.
+		rev := ws.ThreadRevision("th-settings")
+		renamed, err := ws.RenameThread(ctx, "th-settings", "  Custom settings  ")
+		if err != nil || renamed.Title != "Generated settings title" || renamed.CustomTitle != "Custom settings" {
+			t.Fatalf("RenameThread = %+v, %v", renamed, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after RenameThread")
+		}
+		rev = ws.ThreadRevision("th-settings")
+		generated, err := ws.SetThreadGeneratedTitle(ctx, "th-settings", "  Review · Custom settings  ")
+		if err != nil || generated.Title != "Review · Custom settings" || generated.CustomTitle != "Custom settings" {
+			t.Fatalf("SetThreadGeneratedTitle = %+v, %v", generated, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadGeneratedTitle")
+		}
+		if pulled, err := ws.ThreadByID("th-settings"); err != nil || pulled.Title != "Review · Custom settings" || pulled.CustomTitle != "Custom settings" {
+			t.Fatalf("pull after title edits = %+v, %v", pulled, err)
+		}
+
+		// Model, effort, and tier selections normalize and clear stale
+		// tiers/window metadata according to provider/model rules.
+		revBeforeConfig := ws.ThreadRevision("th-settings")
+		if _, err := ws.ApplyThreadSessionConfig(ctx, "th-settings", agent.SessionConfig{
+			Modes:        []agent.PermissionOption{{ID: "plan", Label: "Plan"}, {ID: "ask", Label: "Ask"}},
+			ServiceTiers: []agent.ServiceTier{{ID: "default"}, {ID: "fast"}},
+			CurrentTier:  "fast",
+			ContextWindow: &agent.ContextWindowConfig{
+				Current: "200000",
+				Choices: []agent.ContextWindowChoice{{Value: "200000", Label: "200K"}, {Value: "1000000", Label: "1M"}},
+			},
+		}); err != nil {
+			t.Fatalf("ApplyThreadSessionConfig: %v", err)
+		}
+		if ws.ThreadRevision("th-settings") <= revBeforeConfig {
+			t.Fatal("thread revision did not change after ApplyThreadSessionConfig")
+		}
+		pulled, err := ws.ThreadByID("th-settings")
+		if err != nil {
+			t.Fatalf("pull after session config: %v", err)
+		}
+		if len(pulled.ServiceTiers) != 2 || pulled.CurrentTier != "fast" ||
+			pulled.ContextOptions == nil || pulled.ContextOptions.Current != "200000" || len(pulled.ContextOptions.Choices) != 2 ||
+			pulled.ContextWindow != 200000 {
+			t.Fatalf("session config read = %+v", pulled)
+		}
+
+		rev = ws.ThreadRevision("th-settings")
+		modeled, err := ws.SetThreadModel(ctx, "th-settings", threadModelSelection{
+			Provider: "codebuddy", ModelID: " model-x ", ModelLabel: " Model X ", Effort: " high ", ServiceTier: " fast ",
+		})
+		if err != nil || modeled.ModelID != "model-x" || modeled.Model != "Model X" || modeled.Effort != "high" || modeled.ServiceTier != "fast" {
+			t.Fatalf("SetThreadModel = %+v, %v", modeled, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadModel")
+		}
+		if pulled, err := ws.ThreadByID("th-settings"); err != nil || pulled.ModelID != "model-x" || pulled.ServiceTier != "fast" ||
+			pulled.ContextWindowID != "" || pulled.ContextWindow != 0 || pulled.ContextUsed != 0 || pulled.ContextOptions != nil {
+			t.Fatalf("pull after model change = %+v, %v", pulled, err)
+		}
+		if _, err := ws.ApplyThreadSessionConfig(ctx, "th-settings", agent.SessionConfig{
+			ServiceTiers: []agent.ServiceTier{{ID: "default"}, {ID: "fast"}},
+			CurrentTier:  "fast",
+			ContextWindow: &agent.ContextWindowConfig{
+				Current: "200000",
+				Choices: []agent.ContextWindowChoice{{Value: "200000", Label: "200K"}, {Value: "1000000", Label: "1M"}},
+			},
+		}); err != nil {
+			t.Fatalf("ApplyThreadSessionConfig after model change: %v", err)
+		}
+
+		rev = ws.ThreadRevision("th-settings")
+		tiered, err := ws.SetThreadServiceTier(ctx, "th-settings", "  default  ")
+		if err != nil || tiered.ServiceTier != "default" {
+			t.Fatalf("SetThreadServiceTier = %+v, %v", tiered, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadServiceTier")
+		}
+		beforeInvalidTier, err := ws.ThreadByID("th-settings")
+		if err != nil {
+			t.Fatalf("pull before invalid tier: %v", err)
+		}
+		beforeInvalidTierRev := ws.ThreadRevision("th-settings")
+		if _, err := ws.SetThreadServiceTier(ctx, "th-settings", "unknown-tier"); err == nil {
+			t.Fatal("SetThreadServiceTier accepted an unadvertised tier")
+		}
+		if ws.ThreadRevision("th-settings") != beforeInvalidTierRev {
+			t.Fatal("failed SetThreadServiceTier changed revision")
+		}
+		if after, err := ws.ThreadByID("th-settings"); err != nil || after.ServiceTier != beforeInvalidTier.ServiceTier {
+			t.Fatalf("failed SetThreadServiceTier changed thread: %+v, %v", after, err)
+		}
+
+		// Context window selection validates against advertised choices,
+		// normalizes whitespace, and does not alter the actual usage window.
+		rev = ws.ThreadRevision("th-settings")
+		windowed, err := ws.SetThreadContextWindow(ctx, "th-settings", " 1000000 ")
+		if err != nil || windowed.ContextWindowID != "1000000" || windowed.ContextWindow != 200000 {
+			t.Fatalf("SetThreadContextWindow = %+v, %v", windowed, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadContextWindow")
+		}
+		if _, err := ws.SetThreadContextWindow(ctx, "th-settings", "invalid-window"); err == nil {
+			t.Fatal("SetThreadContextWindow accepted an unadvertised choice")
+		}
+		if pulled, err := ws.ThreadByID("th-settings"); err != nil || pulled.ContextWindowID != "1000000" {
+			t.Fatalf("failed context window choice changed thread: %+v, %v", pulled, err)
+		}
+
+		// Session replacement clears session-scoped goal, tiers, modes, and
+		// context options while preserving the explicit model/tier selection.
+		if _, err := ws.SetThreadGoal(ctx, "th-settings", &config.SavedGoal{Objective: "Keep going", Status: "active"}); err != nil {
+			t.Fatalf("SetThreadGoal seed: %v", err)
+		}
+		rev = ws.ThreadRevision("th-settings")
+		session, err := ws.SetThreadSession(ctx, "th-settings", " session-2 ", true)
+		if err != nil || session.SessionID != "session-2" || !session.ForkPending ||
+			session.Goal != nil || len(session.ServiceTiers) != 0 || session.CurrentTier != "" ||
+			session.ContextOptions != nil || session.ContextWindow != 0 ||
+			session.ServiceTier != "default" || session.ModelID != "model-x" {
+			t.Fatalf("SetThreadSession changed = %+v, %v", session, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadSession")
+		}
+		rev = ws.ThreadRevision("th-settings")
+		clearedFork, err := ws.SetThreadSession(ctx, "th-settings", "session-2", false)
+		if err != nil || clearedFork.SessionID != "session-2" || clearedFork.ForkPending {
+			t.Fatalf("SetThreadSession clear fork = %+v, %v", clearedFork, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after clearing fork pending")
+		}
+		clearedSession, err := ws.SetThreadSession(ctx, "th-settings", "", true)
+		if err != nil || clearedSession.SessionID != "" || clearedSession.ForkPending {
+			t.Fatalf("SetThreadSession clear = %+v, %v", clearedSession, err)
+		}
+
+		// Handoff metadata normalizes and rejects a self-referential source.
+		rev = ws.ThreadRevision("th-settings")
+		handoff, err := ws.SetThreadHandoff(ctx, "th-settings", threadHandoff{
+			Source: "  th-source  ", Goal: "  Finish the handoff  ",
+		})
+		if err != nil || handoff.HandoffSource != "th-source" || handoff.HandoffGoal != "Finish the handoff" {
+			t.Fatalf("SetThreadHandoff = %+v, %v", handoff, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadHandoff")
+		}
+		if _, err := ws.SetThreadHandoff(ctx, "th-settings", threadHandoff{Source: "th-settings"}); err == nil {
+			t.Fatal("SetThreadHandoff accepted a self-referential source")
+		}
+		if pulled, err := ws.ThreadByID("th-settings"); err != nil || pulled.HandoffSource != "th-source" || pulled.HandoffGoal != "Finish the handoff" {
+			t.Fatalf("failed handoff changed thread: %+v, %v", pulled, err)
+		}
+		clearedHandoff, err := ws.SetThreadHandoff(ctx, "th-settings", threadHandoff{})
+		if err != nil || clearedHandoff.HandoffSource != "" || clearedHandoff.HandoffGoal != "" {
+			t.Fatalf("clear SetThreadHandoff = %+v, %v", clearedHandoff, err)
+		}
+
+		// Goal, permission, unread, and pin mutations normalize and advance
+		// only their thread revision.
+		rev = ws.ThreadRevision("th-settings")
+		goaled, err := ws.SetThreadGoal(ctx, "th-settings", &config.SavedGoal{
+			ID: " g-2 ", Objective: "  Ship settings  ", Status: "  paused  ",
+		})
+		if err != nil || goaled.Goal == nil || goaled.Goal.ID != "g-2" || goaled.Goal.Objective != "Ship settings" ||
+			goaled.Goal.Status != "paused" {
+			t.Fatalf("SetThreadGoal normalized = %+v, %v", goaled, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadGoal")
+		}
+		rev = ws.ThreadRevision("th-settings")
+		permission, err := ws.SetThreadPermission(ctx, "th-settings", " plan_only ")
+		if err != nil || permission.PermissionMode != agent.ModePlan {
+			t.Fatalf("SetThreadPermission normalized = %+v, %v", permission, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadPermission")
+		}
+		rev = ws.ThreadRevision("th-settings")
+		unread, err := ws.SetThreadUnread(ctx, "th-settings", true)
+		if err != nil || !unread.Unread {
+			t.Fatalf("SetThreadUnread = %+v, %v", unread, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadUnread")
+		}
+		rev = ws.ThreadRevision("th-settings")
+		pinned, err := ws.SetThreadPinned(ctx, "th-settings", true)
+		if err != nil || !pinned.Pinned {
+			t.Fatalf("SetThreadPinned = %+v, %v", pinned, err)
+		}
+		if ws.ThreadRevision("th-settings") <= rev {
+			t.Fatal("thread revision did not change after SetThreadPinned")
+		}
+		if ws.IndexRevision() != indexRev {
+			t.Fatal("thread settings mutations changed the workspace index revision")
+		}
+
+		// Commit-then-publish: observers see committed canonical values for
+		// each semantic settings mutation.
+		for _, tc := range []struct {
+			name string
+			run  func() error
+			want func(core.Thread) bool
+		}{
+			{
+				name: "title rename",
+				run: func() error {
+					_, err := ws.RenameThread(ctx, "th-settings", "Observed title")
+					return err
+				},
+				want: func(th core.Thread) bool { return th.CustomTitle == "Observed title" },
+			},
+			{
+				name: "generated title",
+				run: func() error {
+					_, err := ws.SetThreadGeneratedTitle(ctx, "th-settings", "Observed generated")
+					return err
+				},
+				want: func(th core.Thread) bool {
+					return th.Title == "Observed generated" && th.CustomTitle == "Observed title"
+				},
+			},
+			{
+				name: "model",
+				run: func() error {
+					_, err := ws.SetThreadModel(ctx, "th-settings", threadModelSelection{ModelID: "observed-model", ModelLabel: "Observed"})
+					return err
+				},
+				want: func(th core.Thread) bool { return th.ModelID == "observed-model" && th.Model == "Observed" },
+			},
+			{
+				name: "service tier",
+				run: func() error {
+					_, err := ws.SetThreadServiceTier(ctx, "th-settings", "")
+					return err
+				},
+				want: func(th core.Thread) bool { return th.ServiceTier == "" },
+			},
+			{
+				name: "context window",
+				run: func() error {
+					_, err := ws.SetThreadContextWindow(ctx, "th-settings", "200000")
+					return err
+				},
+				want: func(th core.Thread) bool { return th.ContextWindowID == "200000" },
+			},
+			{
+				name: "session config",
+				run: func() error {
+					_, err := ws.ApplyThreadSessionConfig(ctx, "th-settings", agent.SessionConfig{
+						ServiceTiers: []agent.ServiceTier{{ID: "default"}}, CurrentTier: "default",
+					})
+					return err
+				},
+				want: func(th core.Thread) bool {
+					return len(th.ServiceTiers) == 1 && th.CurrentTier == "default"
+				},
+			},
+			{
+				name: "permission",
+				run: func() error {
+					_, err := ws.SetThreadPermission(ctx, "th-settings", "ask")
+					return err
+				},
+				want: func(th core.Thread) bool { return th.PermissionMode == agent.ModeAsk },
+			},
+			{
+				name: "session",
+				run: func() error {
+					_, err := ws.SetThreadSession(ctx, "th-settings", "observed-session", false)
+					return err
+				},
+				want: func(th core.Thread) bool { return th.SessionID == "observed-session" && !th.ForkPending },
+			},
+			{
+				name: "handoff",
+				run: func() error {
+					_, err := ws.SetThreadHandoff(ctx, "th-settings", threadHandoff{Source: "observed-source", Goal: "Observed goal"})
+					return err
+				},
+				want: func(th core.Thread) bool {
+					return th.HandoffSource == "observed-source" && th.HandoffGoal == "Observed goal"
+				},
+			},
+			{
+				name: "goal",
+				run: func() error {
+					_, err := ws.SetThreadGoal(ctx, "th-settings", &config.SavedGoal{Objective: "Observed goal", Status: "active"})
+					return err
+				},
+				want: func(th core.Thread) bool { return th.Goal != nil && th.Goal.Objective == "Observed goal" },
+			},
+			{
+				name: "unread",
+				run: func() error {
+					_, err := ws.SetThreadUnread(ctx, "th-settings", false)
+					return err
+				},
+				want: func(th core.Thread) bool { return !th.Unread },
+			},
+			{
+				name: "pin",
+				run: func() error {
+					_, err := ws.SetThreadPinned(ctx, "th-settings", false)
+					return err
+				},
+				want: func(th core.Thread) bool { return !th.Pinned },
+			},
+		} {
+			t.Run("commit-then-publish-"+tc.name, func(t *testing.T) {
+				var observed bool
+				f.setObserver(func(ev core.Event) {
+					if ev.Kind != "thread.updated" || observed {
+						return
+					}
+					observed = true
+					th, err := ws.ThreadByID("th-settings")
+					if err != nil {
+						t.Errorf("observer read: %v", err)
+						return
+					}
+					if !tc.want(th) {
+						t.Errorf("observer saw uncommitted state: %+v", th)
+					}
+				})
+				err := tc.run()
+				f.setObserver(nil)
+				if err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				if th, err := ws.ThreadByID("th-settings"); err != nil || !tc.want(th) {
+					t.Fatalf("%s pull = %+v, %v", tc.name, th, err)
+				}
+			})
+		}
+
+		// Missing threads reject every semantic settings mutation without
+		// publishing events or changing revisions/state.
+		beforeErrThread, err := ws.ThreadByID("th-settings")
+		if err != nil {
+			t.Fatalf("pull before missing-thread errors: %v", err)
+		}
+		beforeErrRev := ws.ThreadRevision("th-settings")
+		beforeErrIndexRev := ws.IndexRevision()
+		var errorEvents int
+		observed := f.setObserver(func(core.Event) { errorEvents++ })
+		for _, tc := range []struct {
+			name string
+			run  func() error
+		}{
+			{"RenameThread", func() error { _, err := ws.RenameThread(ctx, "missing", "x"); return err }},
+			{"SetThreadGeneratedTitle", func() error {
+				_, err := ws.SetThreadGeneratedTitle(ctx, "missing", "x")
+				return err
+			}},
+			{"SetThreadModel", func() error {
+				_, err := ws.SetThreadModel(ctx, "missing", threadModelSelection{ModelID: "x"})
+				return err
+			}},
+			{"SetThreadServiceTier", func() error {
+				_, err := ws.SetThreadServiceTier(ctx, "missing", "fast")
+				return err
+			}},
+			{"SetThreadContextWindow", func() error {
+				_, err := ws.SetThreadContextWindow(ctx, "missing", "200000")
+				return err
+			}},
+			{"SetThreadPermission", func() error {
+				_, err := ws.SetThreadPermission(ctx, "missing", "ask")
+				return err
+			}},
+			{"SetThreadSession", func() error {
+				_, err := ws.SetThreadSession(ctx, "missing", "session", false)
+				return err
+			}},
+			{"SetThreadHandoff", func() error {
+				_, err := ws.SetThreadHandoff(ctx, "missing", threadHandoff{Source: "src"})
+				return err
+			}},
+			{"SetThreadGoal", func() error {
+				_, err := ws.SetThreadGoal(ctx, "missing", nil)
+				return err
+			}},
+			{"SetThreadUnread", func() error { _, err := ws.SetThreadUnread(ctx, "missing", true); return err }},
+			{"SetThreadPinned", func() error { _, err := ws.SetThreadPinned(ctx, "missing", true); return err }},
+			{"ApplyThreadSessionConfig", func() error {
+				_, err := ws.ApplyThreadSessionConfig(ctx, "missing", agent.SessionConfig{})
+				return err
+			}},
+		} {
+			if err := tc.run(); !errors.Is(err, core.ErrThreadNotFound) {
+				t.Fatalf("%s missing thread error = %v", tc.name, err)
+			}
+		}
+		f.setObserver(nil)
+		if observed && errorEvents != 0 {
+			t.Fatalf("failed semantic mutations published %d events", errorEvents)
+		}
+		if ws.ThreadRevision("th-settings") != beforeErrRev || ws.IndexRevision() != beforeErrIndexRev {
+			t.Fatal("failed semantic mutations changed revisions")
+		}
+		afterErrThread, err := ws.ThreadByID("th-settings")
+		if err != nil {
+			t.Fatalf("pull after missing-thread errors: %v", err)
+		}
+		requireThreadCanonicalUnchanged(t, "thread after missing-thread errors", beforeErrThread, afterErrThread)
 	})
 }
 
@@ -1041,8 +1433,9 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	if err := composite.ReplaceThreadTranscript("demo-thread", []core.Message{{ID: "demo-msg", Role: "user", Text: "demo edited"}}); err != nil {
 		t.Fatalf("demo ReplaceThreadTranscript: %v", err)
 	}
-	if err := composite.ReplaceThreadQueue("demo-thread", []core.Message{{ID: "demo-q", Role: "user", Text: "demo queue"}}); err != nil {
-		t.Fatalf("demo ReplaceThreadQueue: %v", err)
+	demoQueued, err := composite.AddQueuedMessage(ctx, "demo-thread", core.SendMessageInput{Text: "demo queue"})
+	if err != nil {
+		t.Fatalf("demo AddQueuedMessage: %v", err)
 	}
 	demoRepo, err := composite.UpsertRepo(ctx, core.Repo{ID: "demo-repo", Name: "Demo Repo Renamed", Path: "/demo"})
 	if err != nil || demoRepo.Name != "Demo Repo Renamed" {
@@ -1051,12 +1444,13 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	gotDemo, err := composite.ThreadByID("demo-thread")
 	if err != nil || gotDemo.CustomTitle != "Demo Custom 2" || gotDemo.ModelID != "demo-model" ||
 		len(gotDemo.Messages) != 1 || gotDemo.Messages[0].Text != "demo edited" ||
-		len(gotDemo.QueuedMessages) != 1 || gotDemo.QueuedMessages[0].ID != "demo-q" {
+		len(gotDemo.QueuedMessages) != 1 || gotDemo.QueuedMessages[0].ID != demoQueued.ID ||
+		gotDemo.QueuedMessages[0].Text != "demo queue" {
 		t.Fatalf("demo thread through composite = %+v, %v", gotDemo, err)
 	}
 
 	demoTokens := []string{
-		"demo-repo", "demo-thread", "demo-msg", "demo-q", "demo-model", "demo-session",
+		"demo-repo", "demo-thread", "demo-msg", demoQueued.ID, "demo-model", "demo-session",
 		"Demo Repo", "Demo Thread", "Demo Custom", "Demo Model", "Demo goal",
 		"demo secret", "demo edited", "demo queue",
 	}

@@ -532,24 +532,28 @@ func TestEngineUpdateQueueSendGuards(t *testing.T) {
 			ID:          "m-1",
 			Role:        "assistant",
 			IsStreaming: true,
-			Questions:   []Questionnaire{{ID: "q-card", Items: []agent.QuestionItem{{Prompt: "Continue?"}}}},
 		}},
 	})
-	eng.removingWorktrees = map[string]bool{wtPath: true}
 	eng.mu.Unlock()
-	if err := eng.ReplaceThreadQueue("th-q", []Message{{ID: "q-1", Role: "user", Text: "next"}}); err != nil {
-		t.Fatalf("ReplaceThreadQueue: %v", err)
+	queued, err := eng.AddQueuedMessage(t.Context(), "th-q", SendMessageInput{Text: "next"})
+	if err != nil {
+		t.Fatalf("AddQueuedMessage: %v", err)
 	}
 
-	if _, err := eng.UpdateQueue(t.Context(), "th-q", "q-1", "send"); err != ErrWorktreeBusy {
+	eng.mu.Lock()
+	eng.removingWorktrees = map[string]bool{wtPath: true}
+	eng.mu.Unlock()
+	if _, err := eng.UpdateQueue(t.Context(), "th-q", queued.ID, "send"); err != ErrWorktreeBusy {
 		t.Fatalf("expected ErrWorktreeBusy, got %v", err)
 	}
 
 	eng.mu.Lock()
 	delete(eng.removingWorktrees, wtPath)
+	last := &eng.findThreadLocked("th-q").Messages[0]
+	last.Questions = []Questionnaire{{ID: "q-card", Items: []agent.QuestionItem{{Prompt: "Continue?"}}}}
 	eng.mu.Unlock()
 
-	if _, err := eng.UpdateQueue(t.Context(), "th-q", "q-1", "send"); err != ErrQuestionPending {
+	if _, err := eng.UpdateQueue(t.Context(), "th-q", queued.ID, "send"); err != ErrQuestionPending {
 		t.Fatalf("expected ErrQuestionPending, got %v", err)
 	}
 }

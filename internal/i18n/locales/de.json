@@ -859,6 +859,7 @@
   "chat.queueEdit": "Nachricht bearbeiten",
   "chat.queueRemove": "Aus Warteschlange entfernen",
   "toast.queueActionFailed": "Warteschlangenaktion fehlgeschlagen",
+  "toast.threadUpdateFailed": "Änderungen am Thread konnten nicht gespeichert werden.",
   "toast.queuedMessage": "Eingereiht (#{pos})",
   "toast.steeredMessage": "Aktuellen Lauf unterbrochen und gesendet",
   "app.menu.checkAgentUpdates": "Nach Agent-Updates suchen…",

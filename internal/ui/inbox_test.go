@@ -9,6 +9,8 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestInboxLiveUpdates(t *testing.T) {
@@ -377,9 +379,16 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	a.NotifyApproval, a.NotifyComplete = false, false
 
 	past := time.Now().Add(-time.Hour)
-	th := a.activeThread()
-	th.IsDemo, th.Workspace, th.Status = false, WorkspaceQuick, StatusReady
-	th.Title = "Synthetic activity thread"
+	th := &Thread{
+		ID: "th-inbox-activity", Title: "Synthetic activity thread", Provider: ProviderClaude,
+		Workspace: WorkspaceQuick, Status: StatusReady,
+	}
+	setTestThreads(a, th)
+	th = a.threadByID(th.ID)
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	tt = ui.NewTester(a.View, 1320, 840)
+	tt.SetLocale("en")
 
 	done := make(chan struct{})
 	a.Runner = &captureRunner{finished: done}

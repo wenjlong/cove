@@ -258,13 +258,25 @@ func (a *App) tabKey(p *ChatPane) string {
 }
 
 func (a *App) activePreviewFile() *DiffFile {
-	if a.PreviewFile == nil || a.PreviewFile.PanelDiff == nil {
+	if a == nil {
 		return nil
 	}
 	if a.PreviewThreadID != "" && a.PreviewThreadID != a.ActiveThreadID {
 		return nil
 	}
-	return a.PreviewFile
+	var preview *DiffFile
+	if a.ActiveThreadID != "" {
+		if sc := a.sidecarStore().lookupThread(a.ActiveThreadID); sc != nil && sc.PreviewFile != nil {
+			preview = sc.PreviewFile
+		}
+	}
+	if preview == nil {
+		preview = a.PreviewFile
+	}
+	if preview == nil || preview.PanelDiff == nil {
+		return nil
+	}
+	return preview
 }
 
 func (a *App) invalidatePreviewRequest() {
@@ -276,16 +288,37 @@ func (a *App) invalidatePreviewRequest() {
 }
 
 func (a *App) setPreviewFile(threadID string, df *DiffFile) {
+	if a == nil {
+		return
+	}
 	a.closePRPanel()
 	a.invalidatePreviewRequest()
+	if threadID != "" {
+		if sc := a.sidecarStore().thread(threadID); sc != nil {
+			sc.PreviewFile = df
+		}
+	}
 	a.PreviewFile = df
 	a.PreviewThreadID = threadID
 	a.previewRev++
 }
 
 func (a *App) clearPreviewFile() {
+	if a == nil {
+		return
+	}
 	a.closePRPanel()
 	a.invalidatePreviewRequest()
+	if a.PreviewThreadID != "" {
+		if sc := a.sidecarStore().lookupThread(a.PreviewThreadID); sc != nil {
+			sc.PreviewFile = nil
+		}
+	}
+	if a.ActiveThreadID != "" {
+		if sc := a.sidecarStore().lookupThread(a.ActiveThreadID); sc != nil {
+			sc.PreviewFile = nil
+		}
+	}
 	a.PreviewFile = nil
 	a.PreviewThreadID = ""
 }
@@ -373,13 +406,22 @@ func mdPreviewKey(th *Thread, cur *DiffFile) string {
 	return tid + ":" + cleanRelPath(cur.Path)
 }
 
+func mdPreviewPath(cur *DiffFile) string {
+	if cur == nil {
+		return ""
+	}
+	return cleanRelPath(cur.Path)
+}
+
 func (a *App) isShowingMarkdownPreview(th *Thread, cur *DiffFile) bool {
 	if !canPreviewMarkdown(cur) {
 		return false
 	}
-	if a.mdPreviewOverride != nil {
-		if v, ok := a.mdPreviewOverride[mdPreviewKey(th, cur)]; ok {
-			return v
+	if th != nil && th.ID != "" {
+		if sc := a.sidecarStore().lookupThread(th.ID); sc != nil && sc.MDPreviewMode != nil {
+			if v, ok := sc.MDPreviewMode[mdPreviewPath(cur)]; ok {
+				return v
+			}
 		}
 	}
 	return defaultMarkdownPreview(th, cur)
@@ -389,10 +431,21 @@ func (a *App) setMarkdownPreview(th *Thread, cur *DiffFile, preview bool) {
 	if !canPreviewMarkdown(cur) {
 		return
 	}
-	if a.mdPreviewOverride == nil {
-		a.mdPreviewOverride = map[string]bool{}
+	threadID := ""
+	if th != nil {
+		threadID = th.ID
 	}
-	a.mdPreviewOverride[mdPreviewKey(th, cur)] = preview
+	if threadID == "" {
+		return
+	}
+	sc := a.sidecarStore().thread(threadID)
+	if sc == nil {
+		return
+	}
+	if sc.MDPreviewMode == nil {
+		sc.MDPreviewMode = map[string]bool{}
+	}
+	sc.MDPreviewMode[mdPreviewPath(cur)] = preview
 	a.markDiff()
 }
 

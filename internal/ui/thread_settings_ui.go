@@ -196,4 +196,5 @@ func (t *Thread) resetAgentSessionEphemeral() {
 	t.AgentTermErr = ""
 	t.tuiUsed = false
 	t.tuiStartedAt = time.Time{}
+	t.syncEphemeralSidecar()
 }

@@ -205,7 +205,6 @@ type App struct {
 	previewRev            uint64
 	previewRequestSeq     uint64
 	cancelTurnPreview     context.CancelFunc
-	mdPreviewOverride     map[string]bool
 	review                reviewPanelState
 	handoff               *handoffForm
 	handoffOpen           *ui.Signal[bool]
@@ -383,6 +382,7 @@ func NewApp() *App {
 		sc := a.sidecars.thread(th.ID)
 		sc.view = th
 		sc.revision = a.ws.ThreadRevision(th.ID)
+		sc.syncFromView(th)
 	}
 	a.reconciledIndexRevision = a.ws.IndexRevision()
 	a.knownRepoIDs = make(map[string]bool, len(repos))
@@ -1406,6 +1406,7 @@ func (a *App) closeLocked() {
 			t.Term.Close()
 			t.Term = nil
 		}
+		t.syncEphemeralSidecar()
 		if rel := t.closeAgentTUI(); rel != nil {
 			tuiReleases = append(tuiReleases, rel)
 		}
@@ -2164,6 +2165,7 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 				cur.termOpening = false
 				if err != nil {
 					cur.TermErr = err.Error()
+					cur.syncEphemeralSidecar()
 					a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
 					a.markChat()
 					return
@@ -2174,6 +2176,7 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 				}
 				cur.Term = term
 				cur.TermErr = ""
+				cur.syncEphemeralSidecar()
 				a.markChat()
 			})
 		}()
@@ -2182,11 +2185,13 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	term, err := openFn(workDir, termEnv)
 	if err != nil {
 		t.TermErr = err.Error()
+		t.syncEphemeralSidecar()
 		a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
 		return
 	}
 	t.Term = term
 	t.TermErr = ""
+	t.syncEphemeralSidecar()
 }
 
 func (a *App) addQuoteRefToTab(tab *ChatTab, ref string) {
@@ -3526,11 +3531,11 @@ func (a *App) cleanupThreadState(threadID, worktreePath string) {
 	if a.PreviewThreadID == threadID {
 		a.clearPreviewFile()
 	}
-	prefix := threadID + ":"
-	for k := range a.mdPreviewOverride {
-		if strings.HasPrefix(k, prefix) {
-			delete(a.mdPreviewOverride, k)
-		}
+	if sc := a.sidecarStore().lookupThread(threadID); sc != nil {
+		sc.PreviewFile = nil
+		sc.MDPreviewMode = nil
+		sc.Files = nil
+		sc.TerminalLogs = nil
 	}
 	if worktreePath != "" {
 		for k := range a.modelCatalogs {
@@ -3556,12 +3561,6 @@ func (a *App) deleteSessionOnly(id string) {
 		// Terminate any pooled persistent ACP worker for this session off the UI thread.
 		go closer.CloseThread(t.ID)
 	}
-	if t.Term != nil {
-		t.Term.Close()
-		t.Term = nil
-	}
-	t.closeAgentTUI()
-	a.cleanupThreadState(id, t.WorktreePath)
 	a.deleteThreadsCanonical(id)
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
@@ -3593,12 +3592,6 @@ func (a *App) forgetWorktree(id string) {
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			go closer.CloseThread(th.ID)
 		}
-		if th.Term != nil {
-			th.Term.Close()
-			th.Term = nil
-		}
-		th.closeAgentTUI()
-		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.deleteWorktreeSidecar(targetKey)
@@ -3630,12 +3623,6 @@ func (a *App) removeRepo(repoID string) {
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			go closer.CloseThread(th.ID)
 		}
-		if th.Term != nil {
-			th.Term.Close()
-			th.Term = nil
-		}
-		th.closeAgentTUI()
-		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
 	if len(removedIDs) > 0 {

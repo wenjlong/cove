@@ -19,6 +19,7 @@ func (th *Thread) cancelPendingTUISync() {
 		th.cancelTUISync()
 		th.cancelTUISync = nil
 	}
+	th.syncEphemeralSidecar()
 }
 
 func (a *App) closeThreadAgentWorker(threadID string) {
@@ -55,6 +56,7 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 	th.cancelPendingTUISync()
 	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	th.cancelTUISync = cancel
+	th.syncEphemeralSidecar()
 	seq := th.tuiSyncSeq
 
 	provider := agent.Provider(th.Provider)
@@ -83,6 +85,7 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 				return
 			}
 			th.cancelTUISync = nil
+			th.syncEphemeralSidecar()
 			if busy, _ := threadActiveRun(th); busy {
 				return
 			}
@@ -158,6 +161,7 @@ func (a *App) applySyncedTranscript(th *Thread, tr agent.SessionTranscript, scro
 	if clearRecovery && strings.TrimSpace(th.SessionID) != "" {
 		th.tuiUsed = false
 		th.tuiStartedAt = time.Time{}
+		th.syncEphemeralSidecar()
 	}
 	if changed && (scrollToBottom || !hadMessages) {
 		for _, p := range a.Panes {

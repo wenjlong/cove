@@ -373,10 +373,16 @@ func (a *App) prepareEngineThreadForTurn(t *Thread) *core.Engine {
 }
 
 func (a *App) prepareEngineThreadForTurnWithStatus(t *Thread, includeStatus bool) *core.Engine {
+	if t == nil {
+		return nil
+	}
 	eng, err := a.ensureEngineThread(t)
 	if err != nil || eng == nil {
 		return nil
 	}
+	// Starting a new Chat turn supersedes any in-flight TUI capture sync on
+	// the same thread; cancel its ephemeral Sidecar cancellation token now.
+	t.cancelPendingTUISync()
 	ws := a.workspaceMutator()
 	cur, err := a.workspaceReader().ThreadByID(t.ID)
 	if err != nil {

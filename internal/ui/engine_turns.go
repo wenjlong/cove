@@ -640,6 +640,7 @@ func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 		}
 		if th.RunHandle != nil {
 			th.sessionRelease = th.RunHandle.Done()
+			th.syncEphemeralSidecar()
 			th.RunHandle.Cancel()
 			th.tasks = nil
 			th.finishGoalTurn()

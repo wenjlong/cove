@@ -197,6 +197,39 @@ func (e *Engine) SetThreadBranch(ctx context.Context, threadID, branch string) (
 	return snapshot, nil
 }
 
+// SetThreadWorktree records the checkout directory associated with a thread.
+func (e *Engine) SetThreadWorktree(ctx context.Context, threadID, worktreePath string) (Thread, error) {
+	worktreePath = strings.TrimSpace(worktreePath)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		if th.WorktreePath == worktreePath {
+			return false, nil
+		}
+		th.WorktreePath = worktreePath
+		return true, nil
+	})
+}
+
+// SetThreadImportedDir records the directory of an imported local session.
+// An empty directory clears the imported binding.
+func (e *Engine) SetThreadImportedDir(ctx context.Context, threadID, dir string) (Thread, error) {
+	dir = strings.TrimSpace(dir)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		if dir == "" {
+			if th.ImportedDir == nil {
+				return false, nil
+			}
+			th.ImportedDir = nil
+			return true, nil
+		}
+		if th.ImportedDir != nil && *th.ImportedDir == dir {
+			return false, nil
+		}
+		next := dir
+		th.ImportedDir = &next
+		return true, nil
+	})
+}
+
 // SetThreadPullRequest records discovered pull request metadata for a thread.
 func (e *Engine) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (Thread, error) {
 	if err := semanticContextErr(ctx); err != nil {

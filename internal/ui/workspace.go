@@ -40,7 +40,6 @@ type workspaceMutator interface {
 	RemoveRepo(ctx context.Context, repoID string) error
 
 	RegisterThread(ctx context.Context, in core.Thread) (core.Thread, error)
-	UpdateThread(ctx context.Context, threadID string, in core.UpdateThreadInput) (core.Thread, error)
 	RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error)
 	SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (core.Thread, error)
 	SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error)
@@ -53,6 +52,8 @@ type workspaceMutator interface {
 	SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error)
 	SetThreadPinned(ctx context.Context, threadID string, pinned bool) (core.Thread, error)
 	SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error)
+	SetThreadWorktree(ctx context.Context, threadID, worktreePath string) (core.Thread, error)
+	SetThreadImportedDir(ctx context.Context, threadID, dir string) (core.Thread, error)
 	SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error)
 	SetThreadReviewNotes(ctx context.Context, threadID string, notes []config.SavedReviewNote) (core.Thread, error)
 	SetThreadDiffs(ctx context.Context, threadID string, diffs []core.DiffFile) (core.Thread, error)
@@ -63,9 +64,6 @@ type workspaceMutator interface {
 	ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (core.Thread, error)
 	UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool
 	SetThreadCacheGeneration(threadID, generation string)
-	PatchThread(threadID string, in core.ThreadPatch) (core.Thread, error)
-	ReplaceThreadTranscript(threadID string, msgs []core.Message) error
-	PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error
 	AnnounceThreadCreated(threadID string)
 	TouchThread(threadID string)
 	DeleteThread(ctx context.Context, threadID string, removeWorktree, discardIgnored bool) error
@@ -324,17 +322,6 @@ func (w *engineWorkspaceAdapter) RegisterThread(_ context.Context, in core.Threa
 	return w.canonicalThread(in.ID)
 }
 
-func (w *engineWorkspaceAdapter) UpdateThread(ctx context.Context, threadID string, in core.UpdateThreadInput) (core.Thread, error) {
-	eng, err := w.active()
-	if err != nil {
-		return core.Thread{}, err
-	}
-	if _, err := eng.UpdateThread(normalizeWorkspaceContext(ctx), threadID, in); err != nil {
-		return core.Thread{}, err
-	}
-	return w.canonicalThread(threadID)
-}
-
 func (w *engineWorkspaceAdapter) RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error) {
 	eng, err := w.active()
 	if err != nil {
@@ -482,6 +469,28 @@ func (w *engineWorkspaceAdapter) SetThreadBranch(ctx context.Context, threadID, 
 	return w.canonicalThread(threadID)
 }
 
+func (w *engineWorkspaceAdapter) SetThreadWorktree(ctx context.Context, threadID, worktreePath string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadWorktree(normalizeWorkspaceContext(ctx), threadID, worktreePath); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadImportedDir(ctx context.Context, threadID, dir string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadImportedDir(normalizeWorkspaceContext(ctx), threadID, dir); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
 func (w *engineWorkspaceAdapter) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error) {
 	eng, err := w.active()
 	if err != nil {
@@ -571,33 +580,6 @@ func (w *engineWorkspaceAdapter) SetThreadCacheGeneration(threadID, generation s
 	if eng, err := w.active(); err == nil {
 		eng.SetThreadCacheGeneration(threadID, generation)
 	}
-}
-
-func (w *engineWorkspaceAdapter) PatchThread(threadID string, in core.ThreadPatch) (core.Thread, error) {
-	eng, err := w.active()
-	if err != nil {
-		return core.Thread{}, err
-	}
-	if _, err := eng.PatchThread(threadID, in); err != nil {
-		return core.Thread{}, err
-	}
-	return w.canonicalThread(threadID)
-}
-
-func (w *engineWorkspaceAdapter) ReplaceThreadTranscript(threadID string, msgs []core.Message) error {
-	eng, err := w.active()
-	if err != nil {
-		return err
-	}
-	return eng.ReplaceThreadTranscript(threadID, msgs)
-}
-
-func (w *engineWorkspaceAdapter) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
-	eng, err := w.active()
-	if err != nil {
-		return err
-	}
-	return eng.PatchMessagePresentation(threadID, messageID, in)
 }
 
 func (w *engineWorkspaceAdapter) AnnounceThreadCreated(threadID string) {

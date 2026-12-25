@@ -420,14 +420,17 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				sessionID := "session-abc"
 				forkPending := true
 				cacheGen := "thread-gen-"
-				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
-					ContextWindowID: &ctxWindow,
-					SessionID:       &sessionID,
-					ForkPending:     &forkPending,
-					Goal:            goal,
-					ImportedDir:     &imported,
-				}); err != nil {
-					t.Fatalf("PatchThread metadata: %v", err)
+				if _, err := env.engine.SetThreadSession(ctx, th.ID, sessionID, forkPending); err != nil {
+					t.Fatalf("SetThreadSession metadata: %v", err)
+				}
+				if _, err := env.engine.SetThreadGoal(ctx, th.ID, goal); err != nil {
+					t.Fatalf("SetThreadGoal metadata: %v", err)
+				}
+				if _, err := env.engine.SetThreadContextWindow(ctx, th.ID, ctxWindow); err != nil {
+					t.Fatalf("SetThreadContextWindow metadata: %v", err)
+				}
+				if _, err := env.engine.SetThreadImportedDir(ctx, th.ID, imported); err != nil {
+					t.Fatalf("SetThreadImportedDir metadata: %v", err)
 				}
 				env.engine.SetThreadCacheGeneration(th.ID, cacheGen)
 
@@ -490,13 +493,11 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					t.Fatal("expected ForkPending to clear after forked turn started")
 				}
 
-				clearImported := true
-				notForked := false
-				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
-					ClearImportedDir: clearImported,
-					ForkPending:      &notForked,
-				}); err != nil {
-					t.Fatalf("PatchThread turn 2 metadata: %v", err)
+				if _, err := env.engine.SetThreadImportedDir(ctx, th.ID, ""); err != nil {
+					t.Fatalf("SetThreadImportedDir clear: %v", err)
+				}
+				if _, err := env.engine.SetThreadSession(ctx, th.ID, afterFork.SessionID, false); err != nil {
+					t.Fatalf("SetThreadSession turn 2 metadata: %v", err)
 				}
 				pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 				noteBytes := []byte("hello attachment\n")
@@ -1680,8 +1681,8 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				}
 				msgID := snap.Messages[len(snap.Messages)-1].ID
 				ci := []config.SavedCI{{Head: "0123456789012345678901234567890123456789", Branch: "feat/ci", Started: 1}}
-				if err := env.engine.PatchMessagePresentation(th.ID, msgID, core.MessagePatch{CI: &ci}); err != nil {
-					t.Fatalf("PatchMessagePresentation: %v", err)
+				if _, err := env.engine.RecordMessageCIWatch(ctx, th.ID, msgID, ci[0]); err != nil {
+					t.Fatalf("RecordMessageCIWatch: %v", err)
 				}
 				unread := false
 				if _, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{Unread: &unread}); err != nil {

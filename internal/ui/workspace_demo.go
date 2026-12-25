@@ -597,45 +597,6 @@ func (w *demoWorkspaceAdapter) RegisterThread(_ context.Context, in core.Thread)
 	return cloneCoreThreadView(in), nil
 }
 
-func (w *demoWorkspaceAdapter) UpdateThread(_ context.Context, threadID string, in core.UpdateThreadInput) (core.Thread, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	th, ok := w.threads[threadID]
-	if !ok {
-		return core.Thread{}, core.ErrThreadNotFound
-	}
-	if in.Unread != nil {
-		th.Unread = *in.Unread
-	}
-	if in.Pinned != nil {
-		th.Pinned = *in.Pinned
-	}
-	if in.CustomTitle != nil {
-		th.CustomTitle = strings.TrimSpace(*in.CustomTitle)
-	}
-	if in.PermissionMode != nil {
-		th.PermissionMode = agent.NormalizePermissionMode(core.NormalizeProvider(th.Provider), core.ParsePermissionMode(*in.PermissionMode))
-	}
-	if in.ModelID != "" || in.ModelLabel != "" || in.Effort != "" || in.ServiceTier != nil {
-		if th.ModelID != strings.TrimSpace(in.ModelID) {
-			th.ServiceTier = ""
-		}
-		th.ModelID = strings.TrimSpace(in.ModelID)
-		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
-			th.Model = lbl
-		} else if th.ModelID != "" {
-			th.Model = th.ModelID
-		}
-		th.Effort = strings.TrimSpace(in.Effort)
-	}
-	if in.ServiceTier != nil {
-		th.ServiceTier = strings.TrimSpace(*in.ServiceTier)
-	}
-	w.threads[threadID] = th
-	w.bumpThreadRevision(threadID)
-	return cloneCoreThreadView(th), nil
-}
-
 func (w *demoWorkspaceAdapter) renameThreadLocked(th *core.Thread, customTitle string) (core.Thread, bool) {
 	title := strings.TrimSpace(customTitle)
 	if th.CustomTitle == title {
@@ -1102,6 +1063,54 @@ func (w *demoWorkspaceAdapter) SetThreadBranch(ctx context.Context, threadID, br
 	return cloneCoreThreadView(th), nil
 }
 
+func (w *demoWorkspaceAdapter) SetThreadWorktree(ctx context.Context, threadID, worktreePath string) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	worktreePath = strings.TrimSpace(worktreePath)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.WorktreePath == worktreePath {
+		return cloneCoreThreadView(th), nil
+	}
+	th.WorktreePath = worktreePath
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadImportedDir(ctx context.Context, threadID, dir string) (core.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Thread{}, err
+	}
+	dir = strings.TrimSpace(dir)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if dir == "" {
+		if th.ImportedDir == nil {
+			return cloneCoreThreadView(th), nil
+		}
+		th.ImportedDir = nil
+	} else {
+		if th.ImportedDir != nil && *th.ImportedDir == dir {
+			return cloneCoreThreadView(th), nil
+		}
+		next := dir
+		th.ImportedDir = &next
+	}
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
 func (w *demoWorkspaceAdapter) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return core.Thread{}, err
@@ -1351,166 +1360,6 @@ func (w *demoWorkspaceAdapter) SetThreadCacheGeneration(threadID, generation str
 	th.CacheGeneration = strings.TrimSpace(generation)
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
-}
-
-func (w *demoWorkspaceAdapter) PatchThread(threadID string, in core.ThreadPatch) (core.Thread, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	th, ok := w.threads[threadID]
-	if !ok {
-		return core.Thread{}, core.ErrThreadNotFound
-	}
-	if in.Title != nil {
-		th.Title = *in.Title
-	}
-	if in.Branch != nil {
-		th.Branch = *in.Branch
-	}
-	if in.BaseBranch != nil {
-		th.BaseBranch = *in.BaseBranch
-	}
-	if in.WorktreePath != nil {
-		th.WorktreePath = *in.WorktreePath
-	}
-	if in.Provider != nil {
-		th.Provider = string(core.NormalizeProvider(*in.Provider))
-	}
-	if in.SessionID != nil {
-		th.SessionID = *in.SessionID
-	}
-	if in.ForkPending != nil {
-		th.ForkPending = *in.ForkPending
-	}
-	if in.TUIStartedAt != nil {
-		th.TUIStartedAt = *in.TUIStartedAt
-	}
-	if in.ContextWindowID != nil {
-		th.ContextWindowID = *in.ContextWindowID
-	}
-	if in.ContextUsed != nil {
-		th.ContextUsed = *in.ContextUsed
-	}
-	if in.ContextWindow != nil {
-		th.ContextWindow = *in.ContextWindow
-	}
-	if in.ServiceTiers != nil {
-		th.ServiceTiers = append([]agent.ServiceTier(nil), (*in.ServiceTiers)...)
-	}
-	if in.CurrentTier != nil {
-		th.CurrentTier = *in.CurrentTier
-	}
-	if in.ClearGoal {
-		th.Goal = nil
-	} else if in.Goal != nil {
-		cp := *in.Goal
-		th.Goal = &cp
-	}
-	if in.HandoffSource != nil {
-		th.HandoffSource = *in.HandoffSource
-	}
-	if in.HandoffGoal != nil {
-		th.HandoffGoal = *in.HandoffGoal
-	}
-	if in.ClearImportedDir {
-		th.ImportedDir = nil
-	} else if in.ImportedDir != nil {
-		dir := *in.ImportedDir
-		th.ImportedDir = &dir
-	}
-	if in.ExternalSource != nil {
-		th.ExternalSource = *in.ExternalSource
-	}
-	if in.ExternalID != nil {
-		th.ExternalID = *in.ExternalID
-	}
-	if in.ExternalUpdatedAt != nil {
-		th.ExternalUpdatedAt = *in.ExternalUpdatedAt
-	}
-	if in.ExternalMsgCount != nil {
-		th.ExternalMsgCount = *in.ExternalMsgCount
-	}
-	if in.PRNumber != nil {
-		th.PRNumber = *in.PRNumber
-	}
-	if in.PRURL != nil {
-		th.PRURL = *in.PRURL
-	}
-	if in.ReviewNotes != nil {
-		th.ReviewNotes = append([]config.SavedReviewNote(nil), (*in.ReviewNotes)...)
-	}
-	if in.Status != nil {
-		th.Status = strings.TrimSpace(*in.Status)
-		if th.Status == "" {
-			th.Status = "ready"
-		}
-	}
-	w.threads[threadID] = th
-	w.bumpThreadRevision(threadID)
-	return cloneCoreThreadView(th), nil
-}
-
-func (w *demoWorkspaceAdapter) ReplaceThreadTranscript(threadID string, msgs []core.Message) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	th, ok := w.threads[threadID]
-	if !ok {
-		return core.ErrThreadNotFound
-	}
-	oldByID := make(map[string]core.Message, len(th.Messages))
-	for _, m := range th.Messages {
-		if m.ID != "" {
-			oldByID[m.ID] = m
-		}
-	}
-	th.Messages = make([]core.Message, len(msgs))
-	for i := range msgs {
-		th.Messages[i] = msgs[i]
-	}
-	for _, m := range th.Messages {
-		if old, ok := oldByID[m.ID]; ok && core.MessagesEqual(old, m) {
-			continue
-		}
-		w.bumpMessageRevisionLocked(threadID, m.ID)
-	}
-	w.threads[threadID] = th
-	w.bumpThreadRevision(threadID)
-	return nil
-}
-
-func (w *demoWorkspaceAdapter) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	th, ok := w.threads[threadID]
-	if !ok {
-		return core.ErrThreadNotFound
-	}
-	for i := range th.Messages {
-		m := &th.Messages[i]
-		if m.ID != messageID {
-			continue
-		}
-		if in.ChangedFiles != nil {
-			m.ChangedFiles = append([]core.DiffFile(nil), (*in.ChangedFiles)...)
-		}
-		if in.CI != nil {
-			m.CI = append([]config.SavedCI(nil), (*in.CI)...)
-		}
-		if in.CreatedPR != nil {
-			pr := *in.CreatedPR
-			m.CreatedPR = &pr
-		}
-		if in.Approvals != nil {
-			m.Approvals = append([]config.SavedApproval(nil), (*in.Approvals)...)
-		}
-		if in.SavedQuestions != nil {
-			m.SavedQuestions = append([]byte(nil), (*in.SavedQuestions)...)
-		}
-		w.bumpMessageRevisionLocked(threadID, messageID)
-		w.threads[threadID] = th
-		w.bumpThreadRevision(threadID)
-		return nil
-	}
-	return errors.New("message not found")
 }
 
 func (w *demoWorkspaceAdapter) AnnounceThreadCreated(string) {}

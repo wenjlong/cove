@@ -944,12 +944,14 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
 				return
 			}
-			th.Branch = finalBranch
-			th.WorktreePath = finalWt
-			th.Title = th.shortBranch()
 			if !th.IsDemo {
-				branch, wt, title := th.Branch, th.WorktreePath, th.Title
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Branch: &branch, WorktreePath: &wt, Title: &title})
+				a.setThreadBranchCanonical(th, finalBranch)
+				a.setThreadWorktreeCanonical(th, finalWt)
+				a.setThreadGeneratedTitleUI(th, th.shortBranch())
+			} else {
+				th.Branch = finalBranch
+				th.WorktreePath = finalWt
+				th.Title = th.shortBranch()
 			}
 			a.savePreferences()
 			a.refreshThreadDiffsAsync(th, nil, false)
@@ -994,17 +996,20 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
 				return
 			}
-			th.Branch = finalBranch
-			th.WorktreePath = finalWt
+			if !th.IsDemo {
+				a.setThreadBranchCanonical(th, finalBranch)
+				a.setThreadWorktreeCanonical(th, finalWt)
+			} else {
+				th.Branch = finalBranch
+				th.WorktreePath = finalWt
+			}
 			placeholder.ThinkingLive = false
 			th.Messages = nil
 			th.runningMessage = nil
 			th.RunHandle = nil
 			th.Status = StatusReady
-			// The thread may already be registered with placeholder UI messages
-			// while the worktree was being created; clear canonical transcript
-			// and queue now that the Engine turn owns them.
-			a.persistEngineThreadTranscript(th)
+			// The Engine turn owns the canonical transcript and queue once it
+			// starts; placeholder UI messages are never registered canonically.
 			a.engineClearQueue(th)
 			if !a.startEngineNewThreadTurn(nil, th, queued) {
 				errText := i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable")

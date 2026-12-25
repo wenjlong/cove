@@ -345,6 +345,9 @@ func TestTUIToChatSyncCancelledByNewChatTurn(t *testing.T) {
 
 	// User starts a new Chat turn before the async TUI sync completes.
 	app.sendOrQueuePrompt(tab, th, "Live chat message", nil, nil)
+	frameUntil(t, tester, "in-flight TUI sync cancelled by new Chat turn", func() bool {
+		return th.cancelTUISync == nil
+	})
 	close(release)
 	cancelled := <-cancelledCh
 	tester.Frame()

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"cove/internal/config"
-	"cove/internal/core"
 	"cove/internal/git"
 	"github.com/egoist/mygo/ui"
 )
@@ -16,18 +15,21 @@ func setupSharedPR(t *testing.T) (*App, *ui.Tester, string) {
 	a, tester := setupPRApp(t, "en", 1)
 	dir := t.TempDir()
 	initSynthGitRepo(t, dir, "fix/widgets")
+	setTestThreads(a,
+		&Thread{ID: "widgets", RepoID: "repo", WorktreePath: dir, Branch: "fix/widgets", Title: "Validate widgets", IsDemo: true, Provider: ProviderCodex, Status: StatusReady,
+			Messages: []*Message{{ID: "reply", Text: "Widget update"}}},
+		&Thread{ID: "unrelated", RepoID: "repo", WorktreePath: dir, Branch: "other", Title: "Other work", IsDemo: true, Provider: ProviderClaude, Status: StatusReady,
+			Messages: []*Message{{ID: "other-reply", Text: "Widget update"}}},
+	)
+	a.resetChatPanes()
 	ws := a.workspaceMutator()
 	ctx := context.Background()
 	for _, th := range a.threads() {
-		worktree := dir
-		if _, err := ws.PatchThread(th.ID, core.ThreadPatch{WorktreePath: &worktree}); err != nil {
-			t.Fatalf("PatchThread worktree: %v", err)
+		if _, err := ws.SetThreadWorktree(ctx, th.ID, dir); err != nil {
+			t.Fatalf("SetThreadWorktree: %v", err)
 		}
 		if _, err := ws.SetThreadBranch(ctx, th.ID, "fix/widgets"); err != nil {
 			t.Fatalf("SetThreadBranch: %v", err)
-		}
-		if err := ws.ReplaceThreadTranscript(th.ID, []core.Message{{ID: "reply-" + th.ID, Role: "assistant", Text: "Widget update"}}); err != nil {
-			t.Fatalf("ReplaceThreadTranscript: %v", err)
 		}
 		a.renderThreadFromEngine(th.ID)
 	}

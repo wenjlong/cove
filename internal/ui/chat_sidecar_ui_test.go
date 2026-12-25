@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -141,23 +142,16 @@ func TestChatTranscriptAndComposerRenderFromCanonicalReadsAndSidecars(t *testing
 			changedSCRev := store.message(th.ID, "msg-a1").revision
 			msgSliceBefore := view.Messages
 
-			// Replace only msg-a1's canonical text while leaving msg-u1 unchanged.
-			canonical, err := app.workspaceReader().ThreadByID(th.ID)
-			if err != nil {
-				t.Fatalf("ThreadByID: %v", err)
-			}
-			next := append([]core.Message(nil), canonical.Messages...)
-			for i := range next {
-				if next[i].ID == "msg-a1" {
-					next[i].Text = long + "\n\nStreamed addition"
-				}
-			}
-			if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, next); err != nil {
-				t.Fatalf("ReplaceThreadTranscript: %v", err)
+			// Change only msg-a1's canonical presentation metadata while leaving
+			// msg-u1 unchanged.
+			changedFiles := []core.DiffFile{{ID: "a.go", Name: "a.go", Path: "a.go", ChangeKind: "M", Added: 1}}
+			if _, err := app.workspaceMutator().SetMessageChangedFiles(context.Background(), th.ID, "msg-a1", changedFiles); err != nil {
+				t.Fatalf("SetMessageChangedFiles: %v", err)
 			}
 			frameUntil(t, tester, "streamed transcript addition rendered", func() bool {
 				cur := app.threadByID(th.ID)
-				return len(cur.Messages) == 4 && strings.Contains(cur.Messages[1].Text, "Streamed addition")
+				return len(cur.Messages) == 4 && cur.Messages[1].InlineDiff != nil &&
+					len(cur.Messages[1].InlineDiff.Files) == 1
 			})
 			view = app.threadByID(th.ID)
 			if view.Messages[0] != unchangedViewMsg {
@@ -402,8 +396,8 @@ func TestChatFailedMutationRestoresCommittedCanonicalTranscript(t *testing.T) {
 	frameUntil(t, tester, "thread rendered", func() bool { return tester.HasText("Committed reply") })
 	tab := app.activeTab()
 
-	// Start a streaming Engine turn so ReplaceThreadTranscript is rejected by
-	// the canonical Engine while the UI attempts a speculative edit.
+	// Start a streaming Engine turn so semantic message mutations are rejected
+	// by the canonical Engine while the UI attempts a speculative edit.
 	tab.ComposerInput = "start turn"
 	app.Sync()
 	tester.Frame()
@@ -414,13 +408,10 @@ func TestChatFailedMutationRestoresCommittedCanonicalTranscript(t *testing.T) {
 		return len(cur.Messages) == 4 && cur.Messages[3].ThinkingLive
 	})
 	view := app.threadByID(th.ID)
-	view.Messages[0].Text = "speculative edit"
 	app.pendingToast = ""
-	if app.persistEngineThreadTranscript(view) {
-		t.Fatal("active-run transcript replacement unexpectedly succeeded")
-	}
+	app.deleteThreadMessage(view, view.Messages[0])
 	tester.Frame()
-	if !tester.HasText("thread has an active run") && app.pendingToast == "" {
+	if app.pendingToast == "" && !tester.HasText("thread is busy") && !tester.HasText("busy") {
 		t.Fatal("failed mutation did not surface feedback")
 	}
 	if got := app.threadByID(th.ID).Messages[0].Text; got != "Committed prompt" {
@@ -444,12 +435,13 @@ func TestChatSidecarsStayOutOfCanonicalPersistence(t *testing.T) {
 	app.selectThread(th.ID)
 	frameUntil(t, tester, "persisted thread rendered", func() bool { return tester.HasText("Reply") })
 	app.activeTab().ComposerInput = "ephemeral draft"
-	app.threadByID(th.ID).Messages[1].Text = "canonical reply updated"
+	if _, err := app.workspaceMutator().SetMessageApprovals(context.Background(), th.ID, "persist-2", []config.SavedApproval{
+		{ToolID: "tool-1", Headline: "Approve synthetic", Decision: "approved"},
+	}); err != nil {
+		t.Fatalf("SetMessageApprovals: %v", err)
+	}
 	app.Sync()
 	tester.Frame()
-	if !app.persistEngineThreadTranscript(app.threadByID(th.ID)) {
-		t.Fatal("persist transcript")
-	}
 	app.sidecarStore().message(th.ID, "persist-2").WorkOpen = true
 	app.savePreferences()
 
@@ -460,7 +452,7 @@ func TestChatSidecarsStayOutOfCanonicalPersistence(t *testing.T) {
 	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 2 {
 		t.Fatalf("persisted threads = %+v", loaded.Threads)
 	}
-	if loaded.Threads[0].Messages[1].Text != "canonical reply updated" {
+	if len(loaded.Threads[0].Messages[1].Approvals) != 1 || loaded.Threads[0].Messages[1].Approvals[0].Headline != "Approve synthetic" {
 		t.Fatalf("canonical update not persisted: %+v", loaded.Threads[0].Messages)
 	}
 	raw, err := config.LoadThreadMessages(prefsPath, th.ID)

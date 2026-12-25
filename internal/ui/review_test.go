@@ -112,6 +112,7 @@ func TestReviewPanelBatchesAcrossFiles(t *testing.T) {
 				t.Fatalf("resolved the wrong comment: %+v", thread.ReviewNotes)
 			}
 			thread.IsDemo = false
+			app.seedThreadViewForTest(thread)
 			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 			app.savePreferences()
 			app.persistWG.Wait()

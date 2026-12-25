@@ -23,7 +23,7 @@ func (a *App) ensureSeamThread(t *Thread) error {
 		if ws.demo == nil {
 			return errWorkspaceUnavailable
 		}
-		_, err := ws.demo.RegisterThread(context.Background(), engineThreadRecord(a, t))
+		_, err := ws.demo.RegisterThread(context.Background(), initialThreadRecord(a, t, true))
 		return err
 	}
 	_, err := a.ensureEngineThread(t)
@@ -120,6 +120,46 @@ func (a *App) setThreadBranchCanonical(t *Thread, branch string) bool {
 	}
 	a.applyThreadMetadataToView(t, updated)
 	return true
+}
+
+func (a *App) setThreadWorktreeCanonical(t *Thread, worktreePath string) bool {
+	updated, ok := a.mutateThreadThroughSeam(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
+		return ws.SetThreadWorktree(ctx, id, worktreePath)
+	})
+	if !ok {
+		return false
+	}
+	if t != nil {
+		t.WorktreePath = updated.WorktreePath
+	}
+	if cur := a.threadByID(t.ID); cur != nil && cur != t {
+		cur.WorktreePath = updated.WorktreePath
+	}
+	return true
+}
+
+func (a *App) setThreadImportedDirCanonical(t *Thread, dir string) bool {
+	updated, ok := a.mutateThreadThroughSeam(t, func(ctx context.Context, ws workspaceMutator, id string) (core.Thread, error) {
+		return ws.SetThreadImportedDir(ctx, id, dir)
+	})
+	if !ok {
+		return false
+	}
+	if t != nil {
+		t.ImportedDir = cloneStringPtr(updated.ImportedDir)
+	}
+	if cur := a.threadByID(t.ID); cur != nil && cur != t {
+		cur.ImportedDir = cloneStringPtr(updated.ImportedDir)
+	}
+	return true
+}
+
+func cloneStringPtr(in *string) *string {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
 }
 
 func (a *App) setThreadPullRequestCanonical(t *Thread, url, number string) bool {

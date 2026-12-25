@@ -627,31 +627,25 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			t.Fatal("index revision changed after thread edits")
 		}
 
-		// Replacing a transcript commits the new transcript and advances only
+		// Message deletion commits the updated transcript and advances only
 		// the per-thread revision.
 		beforeA = ws.ThreadRevision("thread-a")
-		transcript := []core.Message{
-			{ID: "msg-a2", Role: "assistant", Text: "edited reply"},
-			{ID: "msg-a3", Role: "user", Text: "follow-up"},
-		}
-		if err := ws.ReplaceThreadTranscript("thread-a", transcript); err != nil {
-			t.Fatalf("ReplaceThreadTranscript: %v", err)
+		deletedThread, err := ws.DeleteMessage(ctx, "thread-a", "msg-a2")
+		if err != nil {
+			t.Fatalf("DeleteMessage: %v", err)
 		}
 		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after ReplaceThreadTranscript")
+			t.Fatal("thread revision did not change after DeleteMessage")
 		}
 		if ws.IndexRevision() != indexBeforeThreadEdits {
-			t.Fatal("index revision changed after ReplaceThreadTranscript")
+			t.Fatal("index revision changed after DeleteMessage")
+		}
+		if !slices.Equal(workspaceMessageIDs(deletedThread.Messages), []string{"msg-a1"}) {
+			t.Fatalf("transcript after delete = %+v", workspaceMessageIDs(deletedThread.Messages))
 		}
 		pulled, err = ws.ThreadByID("thread-a")
-		if err != nil || !slices.Equal(workspaceMessageIDs(pulled.Messages), []string{"msg-a2", "msg-a3"}) ||
-			pulled.Messages[0].Text != "edited reply" || pulled.Messages[1].Text != "follow-up" {
-			t.Fatalf("transcript after replace = %+v, %v", pulled.Messages, err)
-		}
-		transcript[0].Text = "caller mutation"
-		transcript = append(transcript, core.Message{ID: "msg-spoof"})
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil || len(pulled.Messages) != 2 || pulled.Messages[0].Text != "edited reply" {
-			t.Fatalf("ReplaceThreadTranscript aliased input: %+v, %v", pulled, err)
+		if err != nil || !slices.Equal(workspaceMessageIDs(pulled.Messages), []string{"msg-a1"}) {
+			t.Fatalf("transcript after delete pull = %+v, %v", pulled.Messages, err)
 		}
 
 		// Error cases return typed errors, leave committed state and revisions
@@ -670,8 +664,11 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		if _, err := ws.ThreadByID("missing"); !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("missing thread error = %v", err)
 		}
-		if _, err := ws.UpdateThread(ctx, "missing", core.UpdateThreadInput{}); !errors.Is(err, core.ErrThreadNotFound) {
-			t.Fatalf("update missing thread error = %v", err)
+		if _, err := ws.SetThreadWorktree(ctx, "missing", "/tmp/missing"); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("set worktree missing thread error = %v", err)
+		}
+		if _, err := ws.SetThreadImportedDir(ctx, "missing", "/tmp/missing"); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("set imported dir missing thread error = %v", err)
 		}
 		if _, err := ws.RenameThread(ctx, "missing", "x"); !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("rename missing thread error = %v", err)
@@ -706,8 +703,8 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		if err := ws.RemoveRepo(ctx, "missing"); !errors.Is(err, core.ErrRepoNotFound) {
 			t.Fatalf("remove missing repo error = %v", err)
 		}
-		if err := ws.ReplaceThreadTranscript("missing", nil); !errors.Is(err, core.ErrThreadNotFound) {
-			t.Fatalf("replace missing transcript error = %v", err)
+		if _, err := ws.DeleteMessage(ctx, "missing", "msg"); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("delete missing message error = %v", err)
 		}
 		if _, err := ws.AddQueuedMessage(ctx, "missing", core.SendMessageInput{Text: "x"}); !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("add queue missing thread error = %v", err)
@@ -1227,18 +1224,18 @@ func TestWorkspaceAdapterContractDeletionAndSidecarPruning(t *testing.T) {
 		store.message("th-a", "msg-gone").ComposerDraft = "prune orphan message"
 		store.message("th-b", "msg-b1").ComposerDraft = "prune with thread"
 
-		// Transcript replacement signals message-sidecar pruning through
-		// reconcile while preserving surviving drafts and thread sidecars.
+		// Message deletion signals message-sidecar pruning through reconcile
+		// while preserving surviving drafts and thread sidecars.
 		indexBeforeTranscript := ws.IndexRevision()
 		revA := ws.ThreadRevision("th-a")
-		if err := ws.ReplaceThreadTranscript("th-a", []core.Message{{ID: "msg-a1", Role: "user", Text: "first"}}); err != nil {
-			t.Fatalf("ReplaceThreadTranscript th-a: %v", err)
+		if _, err := ws.DeleteMessage(ctx, "th-a", "msg-a2"); err != nil {
+			t.Fatalf("DeleteMessage th-a: %v", err)
 		}
 		if ws.ThreadRevision("th-a") <= revA {
-			t.Fatal("thread revision did not increase after transcript replacement")
+			t.Fatal("thread revision did not increase after message deletion")
 		}
 		if ws.IndexRevision() != indexBeforeTranscript {
-			t.Fatal("index revision changed after transcript replacement")
+			t.Fatal("index revision changed after message deletion")
 		}
 		result := store.reconcile(ws)
 		if len(result.Threads) != 0 || len(result.Repos) != 0 {
@@ -1445,8 +1442,8 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	if _, err := composite.SetThreadGoal(ctx, "demo-thread", &config.SavedGoal{Objective: "Demo goal", Status: "active"}); err != nil {
 		t.Fatalf("demo SetThreadGoal: %v", err)
 	}
-	if err := composite.ReplaceThreadTranscript("demo-thread", []core.Message{{ID: "demo-msg", Role: "user", Text: "demo edited"}}); err != nil {
-		t.Fatalf("demo ReplaceThreadTranscript: %v", err)
+	if _, err := composite.EditMessage(ctx, "demo-thread", "demo-msg", core.EditMessageInput{Text: "demo edited"}); err != nil {
+		t.Fatalf("demo EditMessage: %v", err)
 	}
 	demoQueued, err := composite.AddQueuedMessage(ctx, "demo-thread", core.SendMessageInput{Text: "demo queue"})
 	if err != nil {
@@ -1458,7 +1455,7 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	}
 	gotDemo, err := composite.ThreadByID("demo-thread")
 	if err != nil || gotDemo.CustomTitle != "Demo Custom 2" || gotDemo.ModelID != "demo-model" ||
-		len(gotDemo.Messages) != 1 || gotDemo.Messages[0].Text != "demo edited" ||
+		len(gotDemo.Messages) == 0 || gotDemo.Messages[0].Text != "demo edited" ||
 		len(gotDemo.QueuedMessages) != 1 || gotDemo.QueuedMessages[0].ID != demoQueued.ID ||
 		gotDemo.QueuedMessages[0].Text != "demo queue" {
 		t.Fatalf("demo thread through composite = %+v, %v", gotDemo, err)
@@ -1721,7 +1718,10 @@ func TestSidecarStorePrunesVanishedWorkspaceIDs(t *testing.T) {
 	demo := newDemoWorkspaceAdapter()
 	demo.seedRepo(core.Repo{ID: "repo-1", Name: "One"})
 	demo.seedRepo(core.Repo{ID: "repo-2", Name: "Two"})
-	demo.seedThread(core.Thread{ID: "th-1", RepoID: "repo-1", Title: "One", Status: "ready"})
+	demo.seedThread(core.Thread{
+		ID: "th-1", RepoID: "repo-1", Title: "One", Status: "ready",
+		Messages: []core.Message{{ID: "msg-1", Role: "assistant"}},
+	})
 	demo.seedThread(core.Thread{ID: "th-2", RepoID: "repo-2", Title: "Two", Status: "ready"})
 	store := newSidecarStore()
 	store.repo("repo-1")
@@ -1737,9 +1737,6 @@ func TestSidecarStorePrunesVanishedWorkspaceIDs(t *testing.T) {
 	}
 	if err := demo.RemoveRepo(context.Background(), "repo-2"); err != nil {
 		t.Fatalf("RemoveRepo: %v", err)
-	}
-	if err := demo.ReplaceThreadTranscript("th-1", []core.Message{{ID: "msg-1", Role: "assistant"}}); err != nil {
-		t.Fatalf("ReplaceThreadTranscript: %v", err)
 	}
 	result := store.reconcile(demo)
 	if len(result.Threads) != 1 || result.Threads[0] != "th-2" {

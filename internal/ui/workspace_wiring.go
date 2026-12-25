@@ -72,28 +72,32 @@ func demoWorkspaceFromViews(repos []Repo, threads []*Thread) *demoWorkspaceAdapt
 		if !repo.IsDemo {
 			continue
 		}
-		demo.seedRepo(engineRepoRecord(repo))
+		demo.seedRepo(core.Repo{
+			ID:             repo.ID,
+			Name:           repo.Name,
+			Path:           repo.Path,
+			BaseBranch:     repo.BaseBranch,
+			CurrentBranch:  repo.CurrentBranch,
+			DetachedHead:   repo.DetachedHead,
+			Branches:       slices.Clone(repo.Branches),
+			NonGit:         repo.NonGit,
+			SubRepos:       slices.Clone(repo.SubRepos),
+			RemoteHost:     repo.RemoteHost,
+			RemoteSlug:     repo.RemoteSlug,
+			AvatarPath:     repo.AvatarPath,
+			Pinned:         repo.Pinned,
+			ExternalSource: repo.ExternalSource,
+			ExternalID:     repo.ExternalID,
+		})
 		repoNameByID[repo.ID] = repo.Name
 	}
 	for _, th := range threads {
 		if th == nil || !th.IsDemo {
 			continue
 		}
-		record := engineThreadRecord(nil, th)
+		record := initialThreadRecord(nil, th, true)
 		if record.RepoName == "" {
 			record.RepoName = repoNameByID[th.RepoID]
-		}
-		if len(th.Files) > 0 {
-			record.Diffs = make([]core.DiffFile, 0, len(th.Files))
-			for _, f := range th.Files {
-				if f == nil {
-					continue
-				}
-				record.Diffs = append(record.Diffs, core.DiffFile{
-					ID: f.Path, Name: f.Name, Path: f.Path, ChangeKind: f.ChangeKind,
-					Added: f.Added, Deleted: f.Deleted,
-				})
-			}
 		}
 		record.ReviewNotes = slices.Clone(th.ReviewNotes)
 		demo.seedThread(record)

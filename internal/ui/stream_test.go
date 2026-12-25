@@ -14,7 +14,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
-	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -215,10 +214,8 @@ func TestClicksDuringSessionMetadataUpdates(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()
 	th.Title = th.Branch
-	if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, []core.Message{{ID: "mock-response", Role: "assistant"}}); err != nil {
-		t.Fatalf("ReplaceThreadTranscript: %v", err)
-	}
-	app.renderThreadFromEngine(th.ID)
+	th.Messages = []*Message{{ID: "mock-response"}}
+	persistTestThread(t, app, th)
 	msg := th.Messages[0]
 	msg.ThinkingLive = true
 	th.Status = StatusRunning
@@ -1108,10 +1105,7 @@ func TestParallelApprovalKeepsRequests(t *testing.T) {
 	th := a.activeThread()
 	msg := &Message{ID: "synthetic-parallel-approval"}
 	th.Messages = []*Message{msg}
-	if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, []core.Message{{ID: msg.ID, Role: "assistant"}}); err != nil {
-		t.Fatalf("ReplaceThreadTranscript: %v", err)
-	}
-	a.markThreadViewSynced(th.ID)
+	persistTestThread(t, a, th)
 	var decisions []string
 	th.RunHandle = agent.NewInteractiveRunHandle(func() {}, make(chan struct{}), func(id string, _ agent.ApprovalDecision) bool {
 		decisions = append(decisions, id)
@@ -1168,7 +1162,6 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 			},
 		}},
 	})
-	persistTestThread(t, a, a.threads()[0])
 	a.savePreferences()
 	prefs, err := config.Load(path)
 	if err != nil {
@@ -1352,17 +1345,20 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 
 	a, tester := newHeadlessApp(false, "zh-Hans")
 	a.PrefsPath = path
-	for _, r := range a.repos() {
-		promoteTestRepoPath(t, a, r.ID, dir)
+	a.clearDemoData()
+	a.ensureEngine()
+	setTestRepos(t, a, Repo{ID: "sem-repo", Name: "Semantic", Path: dir, BaseBranch: "main"})
+	th := &Thread{
+		ID: "th-semantic", RepoID: "sem-repo", Title: "Semantic tools", Branch: "feat/sem",
+		WorktreePath: dir, Workspace: WorkspaceWorktree, Provider: ProviderClaude, Status: StatusReady,
+		Messages: []*Message{
+			{ID: "m-sem-u", IsUser: true, Text: "Semanticize tool calls across providers"},
+			{ID: "m-sem", WorkDuration: "6s", WorkOpen: true},
+		},
 	}
-	th := a.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = dir
-	msg := &Message{ID: "m-sem", WorkDuration: "6s", WorkOpen: true}
-	th.Messages = []*Message{
-		{ID: "m-sem-u", IsUser: true, Text: "Semanticize tool calls across providers"},
-		msg,
-	}
+	setTestThreads(a, th)
+	a.selectThread(th.ID)
+	msg := th.Messages[1]
 
 	exitZero := 0
 	emit := func(ev agent.Event) { a.applyDesktopEventForTest(th, msg, ev, nil, false) }

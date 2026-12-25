@@ -124,8 +124,8 @@ func TestWorkspaceUIMessageEditPrunesOrphanedMessageSidecar(t *testing.T) {
 	app.sidecarStore().message(th.ID, "msg-remove").ComposerDraft = "orphan draft"
 	tester.Frame()
 
-	if err := ws.ReplaceThreadTranscript(th.ID, []core.Message{{ID: "msg-keep", Role: "user", Text: "keep"}}); err != nil {
-		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	if _, err := ws.DeleteMessage(ctx, th.ID, "msg-remove"); err != nil {
+		t.Fatalf("DeleteMessage: %v", err)
 	}
 	frameUntil(t, tester, "orphaned message sidecar pruned", func() bool {
 		_, gone := app.sidecarStore().messages[th.ID]["msg-remove"]

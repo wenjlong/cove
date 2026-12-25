@@ -88,6 +88,14 @@ func normalizeWorkspaceContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+// validateWorkspaceRepo rejects canonical repository records without an ID.
+func validateWorkspaceRepo(in core.Repo) error {
+	if in.ID == "" {
+		return errors.New("repo id is required")
+	}
+	return nil
+}
+
 // engineWorkspaceAdapter adapts *core.Engine to the UI workspace seam.
 type engineWorkspaceAdapter struct {
 	mu     sync.RWMutex
@@ -197,6 +205,9 @@ func (w *engineWorkspaceAdapter) ThreadRevision(threadID string) uint64 {
 }
 
 func (w *engineWorkspaceAdapter) UpsertRepo(_ context.Context, in core.Repo) (core.Repo, error) {
+	if err := validateWorkspaceRepo(in); err != nil {
+		return core.Repo{}, err
+	}
 	eng, err := w.active()
 	if err != nil {
 		return core.Repo{}, err

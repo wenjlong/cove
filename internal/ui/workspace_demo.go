@@ -380,19 +380,11 @@ func (w *demoWorkspaceAdapter) RemoveRepo(_ context.Context, repoID string) erro
 	delete(w.repoRevisions, repoID)
 	for _, id := range w.threadOrder {
 		if th, ok := w.threads[id]; ok && th.RepoID == repoID {
-			delete(w.threads, id)
-			delete(w.threadRevs, id)
 			w.bumpThreadRevision(id)
+			delete(w.threads, id)
 		}
 	}
 	w.indexRevision.Add(1)
-	return nil
-}
-
-func validateWorkspaceRepo(in core.Repo) error {
-	if in.ID == "" {
-		return errors.New("repo id is required")
-	}
 	return nil
 }
 
@@ -702,7 +694,7 @@ func (w *demoWorkspaceAdapter) DeleteThread(_ context.Context, threadID string, 
 		return core.ErrThreadNotFound
 	}
 	delete(w.threads, threadID)
-	delete(w.threadRevs, threadID)
+	w.bumpThreadRevision(threadID)
 	for i, id := range w.threadOrder {
 		if id == threadID {
 			w.threadOrder = append(w.threadOrder[:i], w.threadOrder[i+1:]...)

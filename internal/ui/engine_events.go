@@ -105,7 +105,9 @@ func (a *App) onEngineEvent(ev core.Event) {
 			a.postOnUI(func() {
 				a.renderThreadFromEngine(ap.ThreadID)
 				if th := a.threadByID(ap.ThreadID); th != nil && !th.IsDemo {
-					renderEngineApprovalResolved(th, ap)
+					if renderEngineApprovalResolved(th, ap) {
+						a.persistResolvedApprovalHistory(th)
+					}
 				}
 				a.markChat()
 				a.markSidebar()

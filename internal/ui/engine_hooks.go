@@ -324,9 +324,13 @@ func (a *App) onEngineToolFinished(threadID, messageID string, tool core.ToolCal
 			return
 		}
 		if pr := extractCreatedPR(command, output); pr != nil {
-			msg.CreatedPR = pr
-			if a.canSyncSignals() {
-				bumpSig(th.sessionRev)
+			if a.setMessageCreatedPRCanonical(th, msg, pr) {
+				if cur := threadMessageByID(th, msg.ID); cur != nil {
+					msg = cur
+				}
+				if a.canSyncSignals() {
+					bumpSig(th.sessionRev)
+				}
 			}
 			a.watchCI(th, msg, pr, "", "")
 		} else if r := a.repoByID(th.RepoID); r != nil {

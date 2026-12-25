@@ -42,7 +42,7 @@ func cloneNotificationMessage(m Message) Message {
 		}
 	}
 	cp.Questions = append([]Questionnaire(nil), m.Questions...)
-	cp.ChangedFiles = append([]DiffFile(nil), m.ChangedFiles...)
+	cp.ChangedFiles = CloneDiffFiles(m.ChangedFiles)
 	cp.CI = append([]config.SavedCI(nil), m.CI...)
 	cp.Images = append([]MessageImage(nil), m.Images...)
 	cp.ImageFiles = append([]string(nil), m.ImageFiles...)

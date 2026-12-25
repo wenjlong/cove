@@ -14,6 +14,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -214,8 +215,13 @@ func TestClicksDuringSessionMetadataUpdates(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()
 	th.Title = th.Branch
-	msg := &Message{ID: "mock-response", ThinkingLive: true}
-	th.Messages, th.Status = []*Message{msg}, StatusRunning
+	if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, []core.Message{{ID: "mock-response", Role: "assistant"}}); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	app.renderThreadFromEngine(th.ID)
+	msg := th.Messages[0]
+	msg.ThinkingLive = true
+	th.Status = StatusRunning
 	app.Sync()
 	tester.Advance(300 * time.Millisecond)
 	other := app.threadByID(app.focusedPane().Tabs[1].ThreadID)
@@ -249,7 +255,10 @@ func TestSidebarClickDuringPRRefresh(t *testing.T) {
 	app, tester := setupPRApp(t, "en", 1)
 	th := app.activeThread()
 	reply := th.Messages[0]
-	reply.CI = []config.SavedCI{{Branch: th.Branch, Head: mockPullRequest().HeadRefOID, URL: mockPRURL}}
+	if _, err := app.workspaceMutator().RecordMessageCIWatch(context.Background(), th.ID, reply.ID, config.SavedCI{Branch: th.Branch, Head: mockPullRequest().HeadRefOID, URL: mockPRURL}); err != nil {
+		t.Fatalf("RecordMessageCIWatch: %v", err)
+	}
+	app.renderThreadFromEngine(th.ID)
 	other := app.threads()[1]
 	tester.Advance(300 * time.Millisecond)
 	clickDuringOutput(t, tester, other.Title, func() {
@@ -1099,6 +1108,10 @@ func TestParallelApprovalKeepsRequests(t *testing.T) {
 	th := a.activeThread()
 	msg := &Message{ID: "synthetic-parallel-approval"}
 	th.Messages = []*Message{msg}
+	if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, []core.Message{{ID: msg.ID, Role: "assistant"}}); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	a.markThreadViewSynced(th.ID)
 	var decisions []string
 	th.RunHandle = agent.NewInteractiveRunHandle(func() {}, make(chan struct{}), func(id string, _ agent.ApprovalDecision) bool {
 		decisions = append(decisions, id)

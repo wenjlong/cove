@@ -129,8 +129,9 @@ func TestDesktopToolFinishedHookRendersPRBadgeSidecarOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(canonical.Messages) != 1 || canonical.Messages[0].CreatedPR != nil {
-		t.Fatalf("desktop PR hook mutated canonical transcript: %+v", canonical.Messages)
+	if len(canonical.Messages) != 1 || canonical.Messages[0].CreatedPR == nil ||
+		canonical.Messages[0].CreatedPR.Number != "12" || canonical.Messages[0].CreatedPR.Title != "Hook PR" {
+		t.Fatalf("PR discovery did not persist canonical badge: %+v", canonical.Messages)
 	}
 }
 

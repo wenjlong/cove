@@ -9,6 +9,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo/ui"
@@ -71,6 +72,10 @@ func TestSidebarClickDuringBackgroundOutput(t *testing.T) {
 	th := app.activeThread()
 	msg := &Message{ID: "mock-response", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
 	th.Messages = []*Message{msg}
+	if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, []core.Message{{ID: msg.ID, Role: "assistant"}}); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	app.markThreadViewSynced(th.ID)
 	run := app.attachBackgroundRun(th, msg)
 	app.Sync()
 	tester.Advance(300 * time.Millisecond)

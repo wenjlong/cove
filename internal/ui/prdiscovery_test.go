@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/git"
 	"github.com/egoist/mygo/ui"
 )
@@ -14,9 +16,20 @@ func setupSharedPR(t *testing.T) (*App, *ui.Tester, string) {
 	a, tester := setupPRApp(t, "en", 1)
 	dir := t.TempDir()
 	initSynthGitRepo(t, dir, "fix/widgets")
+	ws := a.workspaceMutator()
+	ctx := context.Background()
 	for _, th := range a.threads() {
-		th.WorktreePath, th.Branch = dir, "fix/widgets"
-		th.Messages = []*Message{{ID: "reply-" + th.ID, Text: "Widget update"}}
+		worktree := dir
+		if _, err := ws.PatchThread(th.ID, core.ThreadPatch{WorktreePath: &worktree}); err != nil {
+			t.Fatalf("PatchThread worktree: %v", err)
+		}
+		if _, err := ws.SetThreadBranch(ctx, th.ID, "fix/widgets"); err != nil {
+			t.Fatalf("SetThreadBranch: %v", err)
+		}
+		if err := ws.ReplaceThreadTranscript(th.ID, []core.Message{{ID: "reply-" + th.ID, Role: "assistant", Text: "Widget update"}}); err != nil {
+			t.Fatalf("ReplaceThreadTranscript: %v", err)
+		}
+		a.renderThreadFromEngine(th.ID)
 	}
 	a.Sync()
 	tester.Frame()
@@ -52,7 +65,10 @@ func TestPRDiscoverySharedCheckout(t *testing.T) {
 	if !tester.HasText("Unit tests") {
 		t.Fatal("sibling session cannot open shared PR")
 	}
-	first.Messages[0].CreatedPR = &PRBadge{Number: "42", URL: mockPRURL}
+	if _, err := a.workspaceMutator().SetMessageCreatedPR(context.Background(), first.ID, first.Messages[0].ID, &config.SavedPRBadge{Number: "42", URL: mockPRURL}); err != nil {
+		t.Fatalf("SetMessageCreatedPR: %v", err)
+	}
+	a.renderThreadFromEngine(first.ID)
 	runSyntheticGit(t, dir, "switch", "-c", "fix/replacement")
 	a.pollPRs()
 	frameUntil(t, tester, "changed branch", func() bool { return first.Branch == "fix/replacement" && calls.Load() == 2 })

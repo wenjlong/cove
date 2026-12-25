@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -51,12 +50,9 @@ func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
 		}
 		found = true
 		if th.Branch != branch {
-			th.Branch = branch
-			if !th.IsDemo {
-				v := branch
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Branch: &v})
+			if a.setThreadBranchCanonical(th, branch) {
+				changed = true
 			}
-			changed = true
 		}
 	}
 	if found && changed {
@@ -66,17 +62,17 @@ func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
 }
 
 // persistEngineWorktreePR mirrors the resolved shared-checkout PR badge onto
-// every Engine-owned thread in that worktree so remote views match desktop.
+// every thread in that worktree so remote views and reloaded state match.
 func (a *App) persistEngineWorktreePR(key string) {
 	for _, th := range a.threads() {
-		if th == nil || th.IsDemo || threadWorktreeKey(th) != key {
+		if th == nil || threadWorktreeKey(th) != key {
 			continue
 		}
 		url, number := "", ""
 		if badge := a.currentPR(th); badge != nil {
 			url, number = badge.URL, badge.Number
 		}
-		a.persistEngineThreadPatch(th, core.ThreadPatch{PRURL: &url, PRNumber: &number})
+		a.setThreadPullRequestCanonical(th, url, number)
 	}
 }
 

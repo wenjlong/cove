@@ -46,10 +46,18 @@ func (o *workspaceContractObserver) set(fn func(core.Event)) {
 
 type workspaceContractFixture struct {
 	ws          workspaceContract
+	engine      *core.Engine
+	prefsPath   string
 	setObserver func(fn func(core.Event)) bool
 }
 
-func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) *core.Engine {
+func (f *workspaceContractFixture) setRunner(r agent.Runner) {
+	if f != nil && f.engine != nil {
+		f.engine.SetRunner(r)
+	}
+}
+
+func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.Engine, string) {
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	eng, err := core.NewEngine(core.Options{
@@ -62,7 +70,7 @@ func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) *core.E
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	return eng
+	return eng, prefsPath
 }
 
 func workspaceContractCases() []struct {
@@ -77,10 +85,12 @@ func workspaceContractCases() []struct {
 			name: "engine",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng := newWorkspaceContractEngine(t, relay.handle)
+				eng, prefsPath := newWorkspaceContractEngine(t, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				return &workspaceContractFixture{
 					ws:          &engineWorkspaceAdapter{engine: eng},
+					engine:      eng,
+					prefsPath:   prefsPath,
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
 				}
 			},
@@ -98,12 +108,14 @@ func workspaceContractCases() []struct {
 			name: "composite",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng := newWorkspaceContractEngine(t, relay.handle)
+				eng, prefsPath := newWorkspaceContractEngine(t, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				composite := newCompositeWorkspace(newDemoWorkspaceAdapter())
 				composite.setEngine(eng)
 				return &workspaceContractFixture{
 					ws:          composite,
+					engine:      eng,
+					prefsPath:   prefsPath,
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
 				}
 			},
@@ -573,67 +585,6 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 			t.Fatalf("ReplaceThreadTranscript aliased input: %+v, %v", pulled, err)
 		}
 
-		// Queue replacement, queue actions, and queue clear are single
-		// canonical operations that preserve the thread and transcript.
-		beforeA = ws.ThreadRevision("thread-a")
-		if err := ws.ReplaceThreadQueue("thread-a", []core.Message{
-			{ID: "q-1", Role: "user", Text: "first"},
-			{ID: "q-2", Role: "user", Text: "second"},
-		}); err != nil {
-			t.Fatalf("ReplaceThreadQueue: %v", err)
-		}
-		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after ReplaceThreadQueue")
-		}
-		if ws.IndexRevision() != indexBeforeThreadEdits {
-			t.Fatal("index revision changed after ReplaceThreadQueue")
-		}
-		pulled, err = ws.ThreadByID("thread-a")
-		if err != nil || !slices.Equal(workspaceMessageIDs(pulled.QueuedMessages), []string{"q-1", "q-2"}) ||
-			pulled.QueuedMessages[0].Text != "first" || pulled.QueuedMessages[1].Text != "second" {
-			t.Fatalf("queued messages after replace = %+v, %v", pulled.QueuedMessages, err)
-		}
-		pulled.QueuedMessages[0].Text = "mutated"
-		pulled.QueuedMessages = append(pulled.QueuedMessages, core.Message{ID: "q-spoof"})
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil ||
-			!slices.Equal(workspaceMessageIDs(pulled.QueuedMessages), []string{"q-1", "q-2"}) ||
-			pulled.QueuedMessages[0].Text != "first" {
-			t.Fatalf("queued messages aliased internal state: %+v, %v", pulled.QueuedMessages, err)
-		}
-
-		beforeA = ws.ThreadRevision("thread-a")
-		if ok, err := ws.UpdateQueue(ctx, "thread-a", "q-1", engineQueueRemove); err != nil || !ok {
-			t.Fatalf("UpdateQueue remove = (%v, %v)", ok, err)
-		}
-		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after UpdateQueue remove")
-		}
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil || !slices.Equal(workspaceMessageIDs(pulled.QueuedMessages), []string{"q-2"}) {
-			t.Fatalf("queued messages after remove = %+v, %v", pulled.QueuedMessages, err)
-		}
-
-		beforeA = ws.ThreadRevision("thread-a")
-		if ok, err := ws.ClearQueue(ctx, "thread-a"); err != nil || !ok {
-			t.Fatalf("ClearQueue = (%v, %v)", ok, err)
-		}
-		if ws.ThreadRevision("thread-a") <= beforeA {
-			t.Fatal("thread revision did not change after ClearQueue")
-		}
-		if ws.IndexRevision() != indexBeforeThreadEdits {
-			t.Fatal("index revision changed after ClearQueue")
-		}
-		if pulled, err := ws.ThreadByID("thread-a"); err != nil || len(pulled.QueuedMessages) != 0 ||
-			!slices.Equal(workspaceMessageIDs(pulled.Messages), []string{"msg-a2", "msg-a3"}) {
-			t.Fatalf("thread after ClearQueue = %+v, %v", pulled, err)
-		}
-		beforeEmptyClear := ws.ThreadRevision("thread-a")
-		if ok, err := ws.ClearQueue(ctx, "thread-a"); err != nil || !ok {
-			t.Fatalf("ClearQueue empty = (%v, %v)", ok, err)
-		}
-		if ws.ThreadRevision("thread-a") != beforeEmptyClear {
-			t.Fatal("thread revision changed after clearing an empty queue")
-		}
-
 		// Error cases return typed errors, leave committed state and revisions
 		// unchanged, and publish no invalidation events.
 		beforeErrIndex := ws.IndexRevision()
@@ -689,11 +640,14 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		if err := ws.ReplaceThreadTranscript("missing", nil); !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("replace missing transcript error = %v", err)
 		}
-		if err := ws.ReplaceThreadQueue("missing", nil); !errors.Is(err, core.ErrThreadNotFound) {
-			t.Fatalf("replace missing queue error = %v", err)
+		if _, err := ws.AddQueuedMessage(ctx, "missing", core.SendMessageInput{Text: "x"}); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("add queue missing thread error = %v", err)
 		}
-		if ok, err := ws.UpdateQueue(ctx, "missing", "q", engineQueueRemove); ok || !errors.Is(err, core.ErrThreadNotFound) {
-			t.Fatalf("update queue missing thread = (%v, %v)", ok, err)
+		if _, err := ws.EditQueuedMessage(ctx, "missing", "q", core.SendMessageInput{Text: "x"}); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("edit queue missing thread error = %v", err)
+		}
+		if ok, err := ws.RemoveQueuedMessage(ctx, "missing", "q"); ok || !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("remove queue missing thread = (%v, %v)", ok, err)
 		}
 		if ok, err := ws.ClearQueue(ctx, "missing"); ok || !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("clear queue missing thread = (%v, %v)", ok, err)
@@ -981,8 +935,9 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	if err := composite.ReplaceThreadTranscript("demo-thread", []core.Message{{ID: "demo-msg", Role: "user", Text: "demo edited"}}); err != nil {
 		t.Fatalf("demo ReplaceThreadTranscript: %v", err)
 	}
-	if err := composite.ReplaceThreadQueue("demo-thread", []core.Message{{ID: "demo-q", Role: "user", Text: "demo queue"}}); err != nil {
-		t.Fatalf("demo ReplaceThreadQueue: %v", err)
+	demoQueued, err := composite.AddQueuedMessage(ctx, "demo-thread", core.SendMessageInput{Text: "demo queue"})
+	if err != nil {
+		t.Fatalf("demo AddQueuedMessage: %v", err)
 	}
 	demoRepo, err := composite.UpsertRepo(ctx, core.Repo{ID: "demo-repo", Name: "Demo Repo Renamed", Path: "/demo"})
 	if err != nil || demoRepo.Name != "Demo Repo Renamed" {
@@ -991,12 +946,13 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	gotDemo, err := composite.ThreadByID("demo-thread")
 	if err != nil || gotDemo.CustomTitle != "Demo Custom 2" || gotDemo.ModelID != "demo-model" ||
 		len(gotDemo.Messages) != 1 || gotDemo.Messages[0].Text != "demo edited" ||
-		len(gotDemo.QueuedMessages) != 1 || gotDemo.QueuedMessages[0].ID != "demo-q" {
+		len(gotDemo.QueuedMessages) != 1 || gotDemo.QueuedMessages[0].ID != demoQueued.ID ||
+		gotDemo.QueuedMessages[0].Text != "demo queue" {
 		t.Fatalf("demo thread through composite = %+v, %v", gotDemo, err)
 	}
 
 	demoTokens := []string{
-		"demo-repo", "demo-thread", "demo-msg", "demo-q", "demo-model", "demo-session",
+		"demo-repo", "demo-thread", "demo-msg", demoQueued.ID, "demo-model", "demo-session",
 		"Demo Repo", "Demo Thread", "Demo Custom", "Demo Model", "Demo goal",
 		"demo secret", "demo edited", "demo queue",
 	}

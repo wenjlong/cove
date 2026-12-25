@@ -271,10 +271,6 @@ func (w *compositeWorkspace) ReplaceThreadTranscript(threadID string, msgs []cor
 	return w.routeThread(threadID).ReplaceThreadTranscript(threadID, msgs)
 }
 
-func (w *compositeWorkspace) ReplaceThreadQueue(threadID string, msgs []core.Message) error {
-	return w.routeThread(threadID).ReplaceThreadQueue(threadID, msgs)
-}
-
 func (w *compositeWorkspace) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
 	return w.routeThread(threadID).PatchMessagePresentation(threadID, messageID, in)
 }
@@ -303,12 +299,32 @@ func (w *compositeWorkspace) ResolveApproval(approvalID, decision string) (core.
 	return w.engine.ResolveApproval(approvalID, decision)
 }
 
-func (w *compositeWorkspace) UpdateQueue(ctx context.Context, threadID, messageID string, action engineQueueOp) (bool, error) {
-	return w.routeThread(threadID).UpdateQueue(ctx, threadID, messageID, action)
+func (w *compositeWorkspace) AddQueuedMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
+	return w.routeThread(threadID).AddQueuedMessage(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) EditQueuedMessage(ctx context.Context, threadID, messageID string, in core.SendMessageInput) (core.Message, error) {
+	return w.routeThread(threadID).EditQueuedMessage(ctx, threadID, messageID, in)
 }
 
 func (w *compositeWorkspace) MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error) {
 	return w.routeThread(threadID).MoveQueuedMessage(ctx, threadID, messageID, index)
+}
+
+func (w *compositeWorkspace) PromoteQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).PromoteQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) SendQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).SendQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) SteerQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).SteerQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) RemoveQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.routeThread(threadID).RemoveQueuedMessage(ctx, threadID, messageID)
 }
 
 func (w *compositeWorkspace) ClearQueue(ctx context.Context, threadID string) (bool, error) {

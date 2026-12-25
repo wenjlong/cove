@@ -100,55 +100,62 @@ func applyEngineThreadHeader(dst *Thread, src core.Thread) *Thread {
 		}
 	}
 
-	{
-		prevQueue := make(map[string]QueuedMessage, len(dst.Queue))
-		for _, q := range dst.Queue {
-			if q.ID != "" {
-				prevQueue[q.ID] = q
-			}
-		}
-		queue := make([]QueuedMessage, 0, len(src.QueuedMessages))
-		for _, q := range src.QueuedMessages {
-			if prev, ok := prevQueue[q.ID]; ok {
-				if prev.Text == "" {
-					prev.Text = q.Text
-				}
-				if prev.PermissionMode == "" && q.PermissionMode != "" {
-					prev.PermissionMode = q.PermissionMode
-				}
-				if len(prev.QuotedRefs) == 0 && len(q.QuotedFiles) > 0 {
-					prev.QuotedRefs = slices.Clone(q.QuotedFiles)
-				}
-				if len(prev.Attachments) == 0 && (len(q.AttachmentFiles) > 0 || len(q.ImageFiles) > 0) {
-					for _, p := range q.ImageFiles {
-						prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
-					}
-					for _, p := range q.AttachmentFiles {
-						prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
-					}
-				}
-				queue = append(queue, prev)
-				continue
-			}
-			qm := QueuedMessage{
-				ID:             q.ID,
-				Text:           q.Text,
-				QuotedRefs:     slices.Clone(q.QuotedFiles),
-				PermissionMode: q.PermissionMode,
-			}
-			for _, p := range q.ImageFiles {
-				qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
-			}
-			for _, p := range q.AttachmentFiles {
-				qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
-			}
-			queue = append(queue, qm)
-		}
-		dst.Queue = queue
-	}
+	applyEngineQueuedMessages(dst, src.QueuedMessages)
 
 	setIfDiff(dst.statusSig, dst.Status)
 	return dst
+}
+
+// applyEngineQueuedMessages projects canonical queued messages onto the
+// transient thread view while preserving matching UI-only sidecar fields.
+func applyEngineQueuedMessages(dst *Thread, queued []core.Message) {
+	if dst == nil {
+		return
+	}
+	prevQueue := make(map[string]QueuedMessage, len(dst.Queue))
+	for _, q := range dst.Queue {
+		if q.ID != "" {
+			prevQueue[q.ID] = q
+		}
+	}
+	queue := make([]QueuedMessage, 0, len(queued))
+	for _, q := range queued {
+		if prev, ok := prevQueue[q.ID]; ok {
+			if prev.Text == "" {
+				prev.Text = q.Text
+			}
+			if prev.PermissionMode == "" && q.PermissionMode != "" {
+				prev.PermissionMode = q.PermissionMode
+			}
+			if len(prev.QuotedRefs) == 0 && len(q.QuotedFiles) > 0 {
+				prev.QuotedRefs = slices.Clone(q.QuotedFiles)
+			}
+			if len(prev.Attachments) == 0 && (len(q.AttachmentFiles) > 0 || len(q.ImageFiles) > 0) {
+				for _, p := range q.ImageFiles {
+					prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
+				}
+				for _, p := range q.AttachmentFiles {
+					prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
+				}
+			}
+			queue = append(queue, prev)
+			continue
+		}
+		qm := QueuedMessage{
+			ID:             q.ID,
+			Text:           q.Text,
+			QuotedRefs:     slices.Clone(q.QuotedFiles),
+			PermissionMode: q.PermissionMode,
+		}
+		for _, p := range q.ImageFiles {
+			qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
+		}
+		for _, p := range q.AttachmentFiles {
+			qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
+		}
+		queue = append(queue, qm)
+	}
+	dst.Queue = queue
 }
 
 // applyEngineThreadView updates dst (or allocates a new UI Thread) from a full

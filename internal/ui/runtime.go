@@ -991,7 +991,6 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			th.WorktreePath = finalWt
 			placeholder.ThinkingLive = false
 			th.Messages = nil
-			th.Queue = nil
 			th.runningMessage = nil
 			th.RunHandle = nil
 			th.Status = StatusReady
@@ -999,7 +998,7 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			// while the worktree was being created; clear canonical transcript
 			// and queue now that the Engine turn owns them.
 			a.persistEngineThreadTranscript(th)
-			a.persistEngineThreadQueue(th)
+			a.engineClearQueue(th)
 			if !a.startEngineNewThreadTurn(nil, th, queued) {
 				errText := i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable")
 				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": errText})
@@ -1587,9 +1586,10 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
-			th.Queue = th.Queue[1:]
-			a.dispatchQueuedMessage(nil, th, next)
-			return
+			if a.engineRemoveQueuedMessage(th, next.ID) {
+				a.dispatchQueuedMessage(nil, th, next)
+				return
+			}
 		}
 		// Tool updates and Markdown choices only become interactive after streaming.
 		// The transcript resolver also filters out echoes of live questions.
@@ -1614,9 +1614,9 @@ func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Even
 	// Claude may announce tasks before turn completion, Codex after it.
 	// Drain exactly one queued prompt when both signals have arrived.
 	if !wasMonitoring && th.monitoringTasks() && len(th.Queue) > 0 && msg.outcome == "" {
-		if a.continueWithTasks(nil, th, th.Queue[0]) {
-			th.Queue = th.Queue[1:]
-			a.publishQueue(th)
+		next := th.Queue[0]
+		if a.continueWithTasks(nil, th, next) && a.engineThread(th) == nil {
+			a.engineRemoveQueuedMessage(th, next.ID)
 		}
 	}
 }

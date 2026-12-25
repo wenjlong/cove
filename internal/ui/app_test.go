@@ -4246,11 +4246,15 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
 	app.Runner = runner
-
+	setTestThreads(app, &Thread{
+		ID: "th-queue-auto", Workspace: WorkspaceQuick, Provider: ProviderClaude,
+		ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	app.ActiveThreadID = "th-queue-auto"
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
 	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Messages = nil
 	tab := app.activeTab()
 
 	// 1. Start Turn 1.
@@ -4358,11 +4362,15 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
 	app.Runner = runner
-
+	setTestThreads(app, &Thread{
+		ID: "th-queue-steer", Workspace: WorkspaceQuick, Provider: ProviderClaude,
+		ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	app.ActiveThreadID = "th-queue-steer"
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
 	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Messages = nil
 	tab := app.activeTab()
 
 	// 1. Start Turn 1.

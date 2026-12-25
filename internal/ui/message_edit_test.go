@@ -1,11 +1,14 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -127,12 +130,24 @@ func TestEditLastMessageSession(t *testing.T) {
 func TestEditLastMessageGuards(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()
-	th, tab := a.activeThread(), a.activeTab()
-	latest := &Message{ID: "u2", IsUser: true, Attachments: []Attachment{{ID: "a", Path: "/mock/a.txt", Name: "a.txt"}}}
-	th.Messages = []*Message{{ID: "u1", IsUser: true, Text: "Earlier"}, latest, {ID: "a2", Text: "Result"}}
-	th.Status = StatusRunning
+	a.clearDemoData()
+	repo := seedThreadWorkspaceRepo(t, a, "repo-edit-guards", "Edit Guard Project")
+	seedThreadWorkspaceThread(t, a, core.Thread{
+		ID: "th-edit-guards", RepoID: repo.ID, RepoName: repo.Name,
+		Title: "Edit guards", WorktreePath: repo.Path, Status: "running",
+		Messages: []core.Message{
+			{ID: "u1", Role: "user", Text: "Earlier"},
+			{ID: "u2", Role: "user", AttachmentFiles: []string{"/mock/a.txt"}},
+			{ID: "a2", Role: "assistant", Text: "Result"},
+		},
+	})
+	a.ActiveThreadID = "th-edit-guards"
+	a.resetChatPanes()
 	a.Sync()
 	tester.Frame()
+	th := a.activeThread()
+	tab := a.activeTab()
+	latest := th.Messages[1]
 	if err := tester.Click(a.t("chat.composerPlaceholder")); err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +159,21 @@ func TestEditLastMessageGuards(t *testing.T) {
 		}
 	}
 	up()
-	th.Status = StatusReady
-	th.Queue = []QueuedMessage{{Text: "Pending"}}
+	if err := a.workspaceMutator().CancelThread(th.ID); err != nil {
+		t.Fatalf("CancelThread: %v", err)
+	}
+	a.renderThreadFromEngine(th.ID)
+	if th.Status != StatusReady {
+		t.Fatalf("thread status after cancel = %v, want ready", th.Status)
+	}
+	if _, err := a.workspaceMutator().AddQueuedMessage(context.Background(), th.ID, core.SendMessageInput{Text: "Pending"}); err != nil {
+		t.Fatalf("AddQueuedMessage: %v", err)
+	}
+	a.syncQueuedMessagesFromWorkspace(th)
 	up()
-	th.Queue = nil
+	if !a.engineClearQueue(th) {
+		t.Fatal("failed to clear queued prompt through workspace seam")
+	}
 	tab.QuotedRefs = []string{"file.go"}
 	up()
 	tab.QuotedRefs = nil
@@ -156,7 +182,16 @@ func TestEditLastMessageGuards(t *testing.T) {
 		t.Fatal("expected attachment-only last prompt")
 	}
 	tester.Type("Revised")
-	th.Messages = append(th.Messages, &Message{ID: "a3", Text: "Later event"})
+	canonical, err := a.workspaceReader().ThreadByID(th.ID)
+	if err != nil {
+		t.Fatalf("ThreadByID: %v", err)
+	}
+	next := append([]core.Message(nil), canonical.Messages...)
+	next = append(next, core.Message{ID: "a3", Role: "assistant", Text: "Later event"})
+	if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, next); err != nil {
+		t.Fatalf("ReplaceThreadTranscript: %v", err)
+	}
+	a.renderThreadFromEngine(th.ID)
 	tester.Key(0, ui.KeyEnter)
 	if tab.ComposerInput != "Revised" || len(th.Messages) != 4 || th.Messages[3].ID != "a3" || th.Messages[1] != latest {
 		t.Fatal("stale edit removed new activity")

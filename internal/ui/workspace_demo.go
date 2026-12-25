@@ -230,6 +230,8 @@ func cloneCoreMessage(m core.Message) core.Message {
 	mc.AttachmentFiles = append([]string(nil), m.AttachmentFiles...)
 	mc.Suggestions = append([]string(nil), m.Suggestions...)
 	mc.SavedQuestions = append([]byte(nil), m.SavedQuestions...)
+	mc.QuotedFiles = append([]string(nil), m.QuotedFiles...)
+	mc.StagedAttachments = append([]core.StagedAttachment(nil), m.StagedAttachments...)
 	mc.Approvals = append([]config.SavedApproval(nil), m.Approvals...)
 	if m.Usage != nil {
 		usage := *m.Usage
@@ -815,19 +817,6 @@ func (w *demoWorkspaceAdapter) ReplaceThreadTranscript(threadID string, msgs []c
 	return nil
 }
 
-func (w *demoWorkspaceAdapter) ReplaceThreadQueue(threadID string, msgs []core.Message) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	th, ok := w.threads[threadID]
-	if !ok {
-		return core.ErrThreadNotFound
-	}
-	th.QueuedMessages = append([]core.Message(nil), msgs...)
-	w.threads[threadID] = th
-	w.bumpThreadRevision(threadID)
-	return nil
-}
-
 func (w *demoWorkspaceAdapter) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -918,7 +907,145 @@ func (w *demoWorkspaceAdapter) SendMessage(_ context.Context, threadID string, i
 
 func (w *demoWorkspaceAdapter) nextDemoMessageID(threadID string) string {
 	th := w.threads[threadID]
-	return "msg-demo-" + strconv.Itoa(len(th.Messages)+len(th.QueuedMessages)+1)
+	used := make(map[string]bool, len(th.Messages)+len(th.QueuedMessages))
+	for _, m := range th.Messages {
+		used[m.ID] = true
+	}
+	for _, m := range th.QueuedMessages {
+		used[m.ID] = true
+	}
+	for n := len(th.Messages) + len(th.QueuedMessages) + 1; ; n++ {
+		id := "msg-demo-" + strconv.Itoa(n)
+		if !used[id] {
+			return id
+		}
+	}
+}
+
+func demoQueuedMessage(id, text string, in core.SendMessageInput, prevAttachments []core.StagedAttachment, replaceAttachments bool) core.Message {
+	attachments := prevAttachments
+	if replaceAttachments {
+		attachments = nil
+		for _, a := range in.LocalAttachments {
+			attachments = append(attachments, a)
+		}
+		for _, a := range in.Attachments {
+			attachments = append(attachments, core.StagedAttachment{Name: a.Name})
+		}
+	}
+	summary := strings.TrimSpace(in.AttachedSummary)
+	if summary == "" && (len(in.LocalAttachments) > 0 || len(in.Attachments) > 0) {
+		names := make([]string, 0, len(in.LocalAttachments)+len(in.Attachments))
+		for _, a := range in.LocalAttachments {
+			if a.Name != "" {
+				names = append(names, a.Name)
+			}
+		}
+		for _, a := range in.Attachments {
+			if a.Name != "" {
+				names = append(names, a.Name)
+			}
+		}
+		summary = strings.Join(names, ", ")
+	}
+	msg := core.Message{
+		ID:              id,
+		Role:            "user",
+		Text:            text,
+		AttachedSummary: summary,
+		PermissionMode:  core.ParsePermissionMode(in.PermissionMode),
+		QuotedFiles:     append([]string(nil), in.QuotedFiles...),
+	}
+	if in.Handoff != nil {
+		msg.HandoffFrom = in.Handoff.From
+		msg.HandoffTo = in.Handoff.To
+	}
+	for _, a := range attachments {
+		if a.IsImage {
+			msg.ImageFiles = append(msg.ImageFiles, a.Path)
+		} else if a.Path != "" {
+			msg.AttachmentFiles = append(msg.AttachmentFiles, a.Path)
+		}
+	}
+	return msg
+}
+
+func (w *demoWorkspaceAdapter) AddQueuedMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Message{}, err
+	}
+	text := strings.TrimSpace(in.Text)
+	if text == "" && len(in.LocalAttachments) == 0 && len(in.Attachments) == 0 {
+		return core.Message{}, errors.New("message text is required")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].HasPendingQuestion() {
+		return core.Message{}, core.ErrQuestionPending
+	}
+	msg := demoQueuedMessage(w.nextDemoMessageID(threadID), text, in, nil, true)
+	th.QueuedMessages = append(th.QueuedMessages, msg)
+	th.Unread = false
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreMessage(msg), nil
+}
+
+func (w *demoWorkspaceAdapter) EditQueuedMessage(ctx context.Context, threadID, messageID string, in core.SendMessageInput) (core.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Message{}, err
+	}
+	if threadID == "" || messageID == "" {
+		return core.Message{}, core.ErrMessageNotFound
+	}
+	text := strings.TrimSpace(in.Text)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	idx := -1
+	for i, msg := range th.QueuedMessages {
+		if msg.ID == messageID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return core.Message{}, core.ErrMessageNotFound
+	}
+	old := th.QueuedMessages[idx]
+	hasNewAttachments := len(in.LocalAttachments) > 0 || len(in.Attachments) > 0
+	if text == "" && !hasNewAttachments && len(old.ImageFiles) == 0 && len(old.AttachmentFiles) == 0 && len(old.StagedAttachments) == 0 {
+		return core.Message{}, errors.New("message text is required")
+	}
+	prevAttachments := make([]core.StagedAttachment, 0, len(old.ImageFiles)+len(old.AttachmentFiles))
+	for _, p := range old.ImageFiles {
+		prevAttachments = append(prevAttachments, core.StagedAttachment{Name: p, Path: p, IsImage: true})
+	}
+	for _, p := range old.AttachmentFiles {
+		prevAttachments = append(prevAttachments, core.StagedAttachment{Name: p, Path: p})
+	}
+	updated := demoQueuedMessage(old.ID, text, in, prevAttachments, hasNewAttachments)
+	if !hasNewAttachments {
+		updated.AttachedSummary = old.AttachedSummary
+	}
+	if updated.AttachedSummary == "" && text == "" {
+		updated.AttachedSummary = old.AttachedSummary
+	}
+	if in.Handoff == nil {
+		updated.HandoffFrom = old.HandoffFrom
+		updated.HandoffTo = old.HandoffTo
+	}
+	th.QueuedMessages[idx] = updated
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return cloneCoreMessage(updated), nil
 }
 
 func (w *demoWorkspaceAdapter) AnswerQuestion(_ context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {
@@ -956,7 +1083,10 @@ func (w *demoWorkspaceAdapter) ResolveApproval(approvalID, decision string) (cor
 	return core.Approval{}, core.ErrApprovalNotFound
 }
 
-func (w *demoWorkspaceAdapter) UpdateQueue(_ context.Context, threadID, messageID string, action engineQueueOp) (bool, error) {
+func (w *demoWorkspaceAdapter) PromoteQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]
@@ -973,28 +1103,87 @@ func (w *demoWorkspaceAdapter) UpdateQueue(_ context.Context, threadID, messageI
 	if idx < 0 {
 		return false, nil
 	}
-	switch action {
-	case engineQueueRemove:
-		th.QueuedMessages = append(th.QueuedMessages[:idx], th.QueuedMessages[idx+1:]...)
-	case engineQueuePromote:
+	if idx > 0 {
 		msg := th.QueuedMessages[idx]
-		th.QueuedMessages = append(th.QueuedMessages[:idx], th.QueuedMessages[idx+1:]...)
-		th.QueuedMessages = append([]core.Message{msg}, th.QueuedMessages...)
-	case engineQueueSend, engineQueueSteer:
-		msg := th.QueuedMessages[idx]
-		th.QueuedMessages = append(th.QueuedMessages[:idx], th.QueuedMessages[idx+1:]...)
-		th.Messages = append(th.Messages, msg)
-		w.bumpMessageRevisionLocked(threadID, msg.ID)
-		th.Status = "running"
-	default:
-		return false, nil
+		th.QueuedMessages = append([]core.Message{msg}, append(th.QueuedMessages[:idx], th.QueuedMessages[idx+1:]...)...)
 	}
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
 	return true, nil
 }
 
-func (w *demoWorkspaceAdapter) MoveQueuedMessage(_ context.Context, threadID, messageID string, index int) (bool, error) {
+func (w *demoWorkspaceAdapter) RemoveQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return false, core.ErrThreadNotFound
+	}
+	idx := -1
+	for i, msg := range th.QueuedMessages {
+		if msg.ID == messageID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false, nil
+	}
+	th.QueuedMessages = append(th.QueuedMessages[:idx], th.QueuedMessages[idx+1:]...)
+	w.threads[threadID] = th
+	w.bumpThreadRevision(threadID)
+	return true, nil
+}
+
+func (w *demoWorkspaceAdapter) SendQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.drainDemoQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *demoWorkspaceAdapter) SteerQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	return w.drainDemoQueuedMessage(ctx, threadID, messageID)
+}
+
+func (w *demoWorkspaceAdapter) drainDemoQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return false, core.ErrThreadNotFound
+	}
+	idx := -1
+	for i, msg := range th.QueuedMessages {
+		if msg.ID == messageID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false, nil
+	}
+	msg := th.QueuedMessages[idx]
+	th.QueuedMessages = append(th.QueuedMessages[:idx], th.QueuedMessages[idx+1:]...)
+	if msg.Role == "" {
+		msg.Role = "user"
+	}
+	th.Messages = append(th.Messages, msg)
+	th.Status = "running"
+	th.UpdatedAt = time.Now().UTC()
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, msg.ID)
+	w.bumpThreadRevision(threadID)
+	return true, nil
+}
+
+func (w *demoWorkspaceAdapter) MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]
@@ -1008,20 +1197,30 @@ func (w *demoWorkspaceAdapter) MoveQueuedMessage(_ context.Context, threadID, me
 			break
 		}
 	}
-	if from < 0 || index < 0 || index >= len(th.QueuedMessages) {
+	if from < 0 {
 		return false, nil
 	}
 	msg := th.QueuedMessages[from]
-	th.QueuedMessages = append(th.QueuedMessages[:from], th.QueuedMessages[from+1:]...)
-	th.QueuedMessages = append(th.QueuedMessages, core.Message{})
-	copy(th.QueuedMessages[index+1:], th.QueuedMessages[index:])
-	th.QueuedMessages[index] = msg
+	next := append(append([]core.Message(nil), th.QueuedMessages[:from]...), th.QueuedMessages[from+1:]...)
+	if index < 0 {
+		index = 0
+	}
+	if index > len(next) {
+		index = len(next)
+	}
+	next = append(next, core.Message{})
+	copy(next[index+1:], next[index:])
+	next[index] = msg
+	th.QueuedMessages = next
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
 	return true, nil
 }
 
-func (w *demoWorkspaceAdapter) ClearQueue(_ context.Context, threadID string) (bool, error) {
+func (w *demoWorkspaceAdapter) ClearQueue(ctx context.Context, threadID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]

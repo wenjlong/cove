@@ -50,7 +50,6 @@ type workspaceMutator interface {
 	SetThreadCacheGeneration(threadID, generation string)
 	PatchThread(threadID string, in core.ThreadPatch) (core.Thread, error)
 	ReplaceThreadTranscript(threadID string, msgs []core.Message) error
-	ReplaceThreadQueue(threadID string, msgs []core.Message) error
 	PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error
 	AnnounceThreadCreated(threadID string)
 	TouchThread(threadID string)
@@ -59,8 +58,13 @@ type workspaceMutator interface {
 	SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error)
 	AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error
 	ResolveApproval(approvalID, decision string) (core.Approval, error)
-	UpdateQueue(ctx context.Context, threadID, messageID string, action engineQueueOp) (bool, error)
+	AddQueuedMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error)
+	EditQueuedMessage(ctx context.Context, threadID, messageID string, in core.SendMessageInput) (core.Message, error)
 	MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error)
+	PromoteQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error)
+	SendQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error)
+	SteerQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error)
+	RemoveQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error)
 	ClearQueue(ctx context.Context, threadID string) (bool, error)
 	SteerThread(threadID, prompt string) bool
 	StopTask(threadID, taskID string) bool
@@ -385,14 +389,6 @@ func (w *engineWorkspaceAdapter) ReplaceThreadTranscript(threadID string, msgs [
 	return eng.ReplaceThreadTranscript(threadID, msgs)
 }
 
-func (w *engineWorkspaceAdapter) ReplaceThreadQueue(threadID string, msgs []core.Message) error {
-	eng, err := w.active()
-	if err != nil {
-		return err
-	}
-	return eng.ReplaceThreadQueue(threadID, msgs)
-}
-
 func (w *engineWorkspaceAdapter) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
 	eng, err := w.active()
 	if err != nil {
@@ -445,12 +441,20 @@ func (w *engineWorkspaceAdapter) ResolveApproval(approvalID, decision string) (c
 	return eng.ResolveApproval(approvalID, decision)
 }
 
-func (w *engineWorkspaceAdapter) UpdateQueue(ctx context.Context, threadID, messageID string, action engineQueueOp) (bool, error) {
+func (w *engineWorkspaceAdapter) AddQueuedMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
 	eng, err := w.active()
 	if err != nil {
-		return false, err
+		return core.Message{}, err
 	}
-	return eng.UpdateQueue(normalizeWorkspaceContext(ctx), threadID, messageID, string(action))
+	return eng.AddQueuedMessage(normalizeWorkspaceContext(ctx), threadID, in)
+}
+
+func (w *engineWorkspaceAdapter) EditQueuedMessage(ctx context.Context, threadID, messageID string, in core.SendMessageInput) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	return eng.EditQueuedMessage(normalizeWorkspaceContext(ctx), threadID, messageID, in)
 }
 
 func (w *engineWorkspaceAdapter) MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error) {
@@ -459,6 +463,38 @@ func (w *engineWorkspaceAdapter) MoveQueuedMessage(ctx context.Context, threadID
 		return false, err
 	}
 	return eng.MoveQueuedMessage(normalizeWorkspaceContext(ctx), threadID, messageID, index)
+}
+
+func (w *engineWorkspaceAdapter) PromoteQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	eng, err := w.active()
+	if err != nil {
+		return false, err
+	}
+	return eng.PromoteQueuedMessage(normalizeWorkspaceContext(ctx), threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) SendQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	eng, err := w.active()
+	if err != nil {
+		return false, err
+	}
+	return eng.SendQueuedMessage(normalizeWorkspaceContext(ctx), threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) SteerQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	eng, err := w.active()
+	if err != nil {
+		return false, err
+	}
+	return eng.SteerQueuedMessage(normalizeWorkspaceContext(ctx), threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) RemoveQueuedMessage(ctx context.Context, threadID, messageID string) (bool, error) {
+	eng, err := w.active()
+	if err != nil {
+		return false, err
+	}
+	return eng.RemoveQueuedMessage(normalizeWorkspaceContext(ctx), threadID, messageID)
 }
 
 func (w *engineWorkspaceAdapter) ClearQueue(ctx context.Context, threadID string) (bool, error) {

@@ -580,25 +580,6 @@ func (a *App) persistEngineThreadTranscript(t *Thread) bool {
 	return true
 }
 
-func (a *App) persistEngineThreadQueue(t *Thread) bool {
-	if t == nil || t.IsDemo {
-		return false
-	}
-	if _, err := a.ensureEngineThread(t); err != nil {
-		a.reportMutationFailure(t, err)
-		return false
-	}
-	var err error
-	a.muteEngineEcho(func() {
-		err = a.workspaceMutator().ReplaceThreadQueue(t.ID, engineQueueMessagesFromView(t))
-	})
-	if err != nil {
-		a.reportMutationFailure(t, err)
-		return false
-	}
-	return true
-}
-
 func (a *App) registerEngineThread(t *Thread) *core.Engine {
 	eng, _ := a.ensureEngineThread(t)
 	return eng
@@ -623,7 +604,6 @@ func (a *App) persistBackgroundThreadState(th *Thread) {
 	a.muteEngineEcho(func() {
 		_, _ = ws.PatchThread(th.ID, core.ThreadPatch{TUIStartedAt: &tui})
 		_ = ws.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-		_ = ws.ReplaceThreadQueue(th.ID, engineQueueMessagesFromView(th))
 	})
 }
 

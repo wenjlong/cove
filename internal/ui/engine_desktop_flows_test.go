@@ -118,7 +118,6 @@ func TestDesktopHandoffReachesEngineRunnerWithPromptAndSnapshot(t *testing.T) {
 	src.WorktreePath = ""
 	src.Status = StatusReady
 	src.SessionID = "source-session"
-	src.Queue = nil
 	src.Messages = sampleHandoff().Messages
 	src.Messages[1].Text = strings.Repeat("a", 5000) + "missing handoff detail" + strings.Repeat("b", 5000)
 	app.Sync()

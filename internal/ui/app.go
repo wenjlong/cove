@@ -2339,8 +2339,7 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 		if t.goalActionPending(t.goalControlKey(text)) {
 			return
 		}
-		a.enqueueMessage(t, QueuedMessage{
-			ID:          a.nextID("qm"),
+		a.addQueuedMessage(t, QueuedMessage{
 			Text:        text,
 			QuotedRefs:  refs,
 			Attachments: atts,
@@ -2352,16 +2351,7 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 }
 
 func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
-	t.Queue = append(t.Queue, msg)
-	a.publishQueue(t)
-}
-
-func (a *App) publishQueue(t *Thread) {
-	if t.IsDemo {
-		return
-	}
-	a.persistEngineThreadQueue(t)
-	a.savePreferences()
+	_, _ = a.addQueuedMessage(t, msg)
 }
 
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
@@ -2421,54 +2411,27 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
 		return false
 	}
-	if a.engineThread(t) != nil {
-		if a.engineQueueAction(t, qm.ID, engineQueueSend) {
-			if c != nil {
-				c.Toast(a.t("toast.steeredMessage"))
-			}
-			a.Sync()
-			return true
+	if a.engineSendQueuedMessage(t, qm.ID) {
+		if c != nil {
+			c.Toast(a.t("toast.steeredMessage"))
 		}
-		return false
+		return true
 	}
-	t.Queue = slices.Delete(t.Queue, idx, idx+1)
-	a.publishQueue(t)
-	if busy {
-		if t.background != nil {
-			a.steerBackgroundRun(t, qm)
-			return true
-		}
-	}
-	a.dispatchQueuedMessage(tab, t, qm)
-	return true
+	return false
 }
 
 func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 	if t == nil || from < 0 || from >= len(t.Queue) || to < 0 || to >= len(t.Queue) || from == to {
 		return
 	}
-	if a.engineThread(t) != nil {
-		a.engineMoveQueuedMessage(t, t.Queue[from].ID, to)
-		return
-	}
-	qm := t.Queue[from]
-	if from < to {
-		copy(t.Queue[from:to], t.Queue[from+1:to+1])
-	} else {
-		copy(t.Queue[to+1:from+1], t.Queue[to:from])
-	}
-	t.Queue[to] = qm
-	a.publishQueue(t)
+	a.engineMoveQueuedMessage(t, t.Queue[from].ID, to)
 }
 
 func (a *App) promoteQueuedMessage(t *Thread, idx int) {
-	if t != nil && idx > 0 && idx < len(t.Queue) {
-		if a.engineThread(t) != nil {
-			a.engineQueueAction(t, t.Queue[idx].ID, engineQueuePromote)
-			return
-		}
+	if t == nil || idx <= 0 || idx >= len(t.Queue) {
+		return
 	}
-	a.moveQueuedMessage(t, idx, 0)
+	a.enginePromoteQueuedMessage(t, t.Queue[idx].ID)
 }
 
 func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
@@ -2476,17 +2439,9 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 		return
 	}
 	qm := t.Queue[idx]
-	if a.engineThread(t) != nil {
-		if a.engineQueueAction(t, qm.ID, engineQueueRemove) {
-			tab.ComposerInput = qm.Text
-			tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
-			tab.Attachments = cloneAttachments(qm.Attachments)
-			a.Sync()
-		}
+	if !a.engineRemoveQueuedMessage(t, qm.ID) {
 		return
 	}
-	t.Queue = slices.Delete(t.Queue, idx, idx+1)
-	a.publishQueue(t)
 	tab.ComposerInput = qm.Text
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)
@@ -2497,12 +2452,7 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 	if t == nil || idx < 0 || idx >= len(t.Queue) {
 		return
 	}
-	if a.engineThread(t) != nil {
-		a.engineQueueAction(t, t.Queue[idx].ID, engineQueueRemove)
-		return
-	}
-	t.Queue = slices.Delete(t.Queue, idx, idx+1)
-	a.publishQueue(t)
+	a.engineRemoveQueuedMessage(t, t.Queue[idx].ID)
 }
 
 func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {

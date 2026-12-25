@@ -78,7 +78,14 @@ func (a *App) seedEngineForTest(eng *core.Engine) {
 		_, _ = eng.RegisterDesktopThread(engineThreadRecord(a, th))
 		if !eng.HasActiveRun(th.ID) {
 			_ = eng.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-			_ = eng.ReplaceThreadQueue(th.ID, engineQueueMessagesFromView(th))
+			ws := a.workspaceAdapter()
+			for _, q := range engineQueueMessagesFromView(th) {
+				if _, err := ws.AddQueuedMessage(context.Background(), th.ID, core.SendMessageInput{
+					Text: q.Text, QuotedFiles: q.QuotedFiles, PermissionMode: string(q.PermissionMode),
+				}); err != nil {
+					return
+				}
+			}
 		}
 	}
 }
@@ -402,8 +409,7 @@ func (a *App) steerLocalRunImplForTest(tab *ChatTab, t *Thread, liveMsg *Message
 						if prompt.ID == "" {
 							prompt.ID = a.nextID("qm")
 						}
-						t.Queue = slices.Insert(t.Queue, 0, prompt)
-						a.publishQueue(t)
+						_, _ = a.addQueuedMessage(t, prompt)
 						a.markChat()
 						return
 					}

@@ -375,52 +375,6 @@ func (e *Engine) ReplaceThreadTranscript(threadID string, msgs []Message) error 
 	return nil
 }
 
-// ReplaceThreadQueue replaces a host-maintained queue (background-run client
-// mode). Engine-owned queues must be updated through UpdateQueue instead.
-func (e *Engine) ReplaceThreadQueue(threadID string, msgs []Message) error {
-	e.mu.Lock()
-	th := e.findThreadLocked(threadID)
-	if th == nil {
-		e.mu.Unlock()
-		return ErrThreadNotFound
-	}
-	if e.activeRuns[threadID] != nil {
-		e.mu.Unlock()
-		return errors.New("thread has an active run")
-	}
-	next := make([]queuedMessage, 0, len(msgs))
-	for _, m := range msgs {
-		msg := cloneNotificationMessage(m)
-		if msg.Role == "" {
-			msg.Role = "user"
-		}
-		attachments := slices.Clone(m.StagedAttachments)
-		if len(attachments) == 0 {
-			for _, p := range m.ImageFiles {
-				attachments = append(attachments, StagedAttachment{Name: filepath.Base(p), Path: p, IsImage: true})
-			}
-			for _, p := range m.AttachmentFiles {
-				attachments = append(attachments, StagedAttachment{Name: filepath.Base(p), Path: p})
-			}
-		}
-		next = append(next, queuedMessage{
-			message: msg,
-			input: SendMessageInput{
-				Text:            msg.Text,
-				QuotedFiles:     slices.Clone(m.QuotedFiles),
-				PermissionMode:  string(m.PermissionMode),
-				AttachedSummary: msg.AttachedSummary,
-			},
-			attachments: attachments,
-		})
-	}
-	th.queue = next
-	_ = e.persistLocked()
-	e.mu.Unlock()
-	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
-	return nil
-}
-
 // PatchMessagePresentation updates persisted presentation metadata on a
 // transcript message without changing turn/run ownership.
 func (e *Engine) PatchMessagePresentation(threadID, messageID string, in MessagePatch) error {

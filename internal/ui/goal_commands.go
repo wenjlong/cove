@@ -183,28 +183,14 @@ func (a *App) discardGoalControls(t *Thread, all bool) {
 	if t == nil {
 		return
 	}
-	if a.engineThread(t) != nil {
-		var removeIDs []string
-		for _, m := range slices.Clone(t.Queue) {
-			key := t.goalControlKey(m.Text)
-			if key != "" && (all || key == "goal.pause" || key == "goal.resume") {
-				removeIDs = append(removeIDs, m.ID)
-			}
-		}
-		for _, id := range removeIDs {
-			a.engineQueueAction(t, id, engineQueueRemove)
-		}
-		return
-	}
-	before := len(t.Queue)
-	t.Queue = slices.DeleteFunc(t.Queue, func(m QueuedMessage) bool {
+	var removeIDs []string
+	for _, m := range t.Queue {
 		key := t.goalControlKey(m.Text)
-		return key != "" && (all || key == "goal.pause" || key == "goal.resume")
-	})
-	if len(t.Queue) != before {
-		if a.canSyncSignals() {
-			bumpSig(t.turnRev)
+		if key != "" && (all || key == "goal.pause" || key == "goal.resume") {
+			removeIDs = append(removeIDs, m.ID)
 		}
-		a.publishQueue(t)
+	}
+	for _, id := range removeIDs {
+		a.engineRemoveQueuedMessage(t, id)
 	}
 }

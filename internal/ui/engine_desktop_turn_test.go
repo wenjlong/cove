@@ -129,7 +129,6 @@ func prepareEngineTurnTestThread(app *App) (*Thread, *ChatTab) {
 	th.Mode = agent.ModeAsk
 	th.Status = StatusReady
 	th.Messages = nil
-	th.Queue = nil
 	th.TerminalLogs = nil
 	th.RunHandle = nil
 	th.runningMessage = nil

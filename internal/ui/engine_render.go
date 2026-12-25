@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 )
 
@@ -66,6 +67,8 @@ func applyEngineThreadHeader(dst *Thread, src core.Thread) *Thread {
 	dst.Mode = src.PermissionMode
 	if src.AvailableCommands != nil {
 		dst.AvailableCommands = slices.Clone(src.AvailableCommands)
+	} else {
+		dst.AvailableCommands = nil
 	}
 	dst.Unread = src.Unread
 	dst.Pinned = src.Pinned
@@ -186,40 +189,166 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	return dst
 }
 
-// renderEngineApprovalRequested ensures an inline ApprovalCard exists for a
-// pending core.Approval emitted by Engine.
-func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
-	if th == nil || ap.ID == "" {
+// applyEngineMessageApprovals rebuilds persisted approval history from the
+// canonical transcript while preserving matching card pointers for in-place
+// state reconciliation.
+func applyEngineMessageApprovals(dst *Message, saved []config.SavedApproval) {
+	if dst == nil {
 		return
 	}
-	if len(th.Messages) == 0 {
+	if len(saved) == 0 {
+		kept := dst.Approvals[:0]
+		for _, card := range dst.Approvals {
+			if card != nil && card.State == ApprovalPending {
+				kept = append(kept, card)
+			}
+		}
+		if len(kept) == 0 {
+			dst.Approvals = nil
+		} else {
+			dst.Approvals = kept
+		}
 		return
 	}
+	existing := dst.Approvals
+	used := make([]bool, len(existing))
+	next := make([]*ApprovalCard, 0, len(saved))
+	for _, entry := range saved {
+		var state ApprovalState
+		switch entry.Decision {
+		case "approved", "always_allowed":
+			state = ApprovalApproved
+		case "denied":
+			state = ApprovalDenied
+		case "cancelled":
+			state = ApprovalCancelled
+		default:
+			continue
+		}
+		matchIdx := -1
+		for i, card := range existing {
+			if used[i] || card == nil {
+				continue
+			}
+			if entry.ToolID != "" && card.ToolID == entry.ToolID {
+				matchIdx = i
+				break
+			}
+		}
+		if matchIdx < 0 && entry.Headline != "" {
+			for i, card := range existing {
+				if used[i] || card == nil {
+					continue
+				}
+				if card.Headline == entry.Headline {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx >= 0 {
+			card := existing[matchIdx]
+			used[matchIdx] = true
+			card.State = state
+			if card.Headline == "" {
+				card.Headline = entry.Headline
+			}
+			if card.ToolID == "" {
+				card.ToolID = entry.ToolID
+			}
+			next = append(next, card)
+			continue
+		}
+		next = append(next, &ApprovalCard{
+			ToolID: entry.ToolID, Headline: entry.Headline, State: state,
+		})
+	}
+	dst.Approvals = next
+}
+
+// applyThreadPendingApprovals projects the canonical unresolved approval
+// gates onto the thread view. Pending cards not backed by a canonical gate are
+// removed; matching existing cards are updated in place.
+func applyThreadPendingApprovals(th *Thread, pending []core.Approval) {
+	if th == nil {
+		return
+	}
+	byKey := make(map[string]bool, len(pending)*2)
+	for _, ap := range pending {
+		if ap.ID != "" {
+			byKey[ap.ID] = true
+		}
+		if ap.HookApprovalID != "" {
+			byKey[ap.HookApprovalID] = true
+		}
+	}
+	existing := make(map[string]*ApprovalCard)
 	for _, m := range th.Messages {
 		if m == nil {
 			continue
 		}
+		kept := m.Approvals[:0]
 		for _, card := range m.Approvals {
-			if card != nil && (card.ID == ap.ID || (ap.HookApprovalID != "" && card.HookApprovalID == ap.HookApprovalID)) {
-				return
+			if card == nil {
+				continue
+			}
+			if card.State != ApprovalPending {
+				kept = append(kept, card)
+				continue
+			}
+			if byKey[card.ID] || card.HookApprovalID != "" && byKey[card.HookApprovalID] {
+				existing[card.ID] = card
+				if card.HookApprovalID != "" {
+					existing[card.HookApprovalID] = card
+				}
+				kept = append(kept, card)
 			}
 		}
+		m.Approvals = kept
 	}
-	last := th.Messages[len(th.Messages)-1]
-	if last == nil {
+	if len(th.Messages) == 0 {
 		return
 	}
-	var params []ApprovalParam
-	if ap.Command != "" {
-		params = append(params, ApprovalParam{Key: "command", Value: ap.Command})
+	for _, ap := range pending {
+		if ap.ID == "" {
+			continue
+		}
+		if existing[ap.ID] != nil {
+			existing[ap.ID].State = ApprovalPending
+			continue
+		}
+		target := th.Messages[len(th.Messages)-1]
+		for _, m := range th.Messages {
+			if m != nil && ap.MessageID != "" && m.ID == ap.MessageID {
+				target = m
+				break
+			}
+		}
+		if target == nil {
+			continue
+		}
+		var params []ApprovalParam
+		if ap.Command != "" {
+			params = append(params, ApprovalParam{Key: "command", Value: ap.Command})
+		}
+		headline := ap.Command
+		if headline == "" {
+			headline = ap.ToolName
+		}
+		card := &ApprovalCard{
+			ID:             ap.ID,
+			HookApprovalID: ap.HookApprovalID,
+			ToolID:         ap.ToolID,
+			Headline:       headline,
+			Params:         params,
+			State:          ApprovalPending,
+		}
+		target.Approvals = append(target.Approvals, card)
+		existing[ap.ID] = card
+		if ap.HookApprovalID != "" {
+			existing[ap.HookApprovalID] = card
+		}
 	}
-	last.Approvals = append(last.Approvals, &ApprovalCard{
-		ID:             ap.ID,
-		HookApprovalID: ap.HookApprovalID,
-		Headline:       ap.Command,
-		Params:         params,
-		State:          ApprovalPending,
-	})
 }
 
 // renderReposFromWorkspace touches repository Sidecars for the current
@@ -259,43 +388,6 @@ func (a *App) removeRenderedThreads(ids []string) {
 			a.ActiveThreadID = ""
 		}
 	}
-}
-
-// renderEngineApprovalResolved applies a resolved core.Approval decision onto any
-// matching inline ApprovalCard (matched by ID or HookApprovalID).
-func renderEngineApprovalResolved(th *Thread, ap core.Approval) bool {
-	if th == nil || ap.Decision == "" {
-		return false
-	}
-	targetState := ApprovalApproved
-	outcome := "approved"
-	if ap.Decision == "denied" {
-		targetState = ApprovalDenied
-		outcome = "denied"
-	}
-	updated := false
-	for _, m := range th.Messages {
-		if m == nil {
-			continue
-		}
-		for _, card := range m.Approvals {
-			if card == nil {
-				continue
-			}
-			if card.ID == ap.ID ||
-				(ap.HookApprovalID != "" && card.HookApprovalID == ap.HookApprovalID) ||
-				(card.HookApprovalID != "" && card.HookApprovalID == ap.ID) {
-				if card.State != targetState {
-					card.State = targetState
-					if tool := approvalTool(m, card); tool != nil {
-						tool.Approval = outcome
-					}
-					updated = true
-				}
-			}
-		}
-	}
-	return updated
 }
 
 // applyEngineMessageView updates dst (or allocates a new UI Message) from src while
@@ -342,24 +434,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 		run := *src.BackgroundRun
 		dst.backgroundRun = &run
 	}
-	if len(src.Approvals) > 0 && len(dst.Approvals) == 0 {
-		for _, saved := range src.Approvals {
-			var state ApprovalState
-			switch saved.Decision {
-			case "approved":
-				state = ApprovalApproved
-			case "denied":
-				state = ApprovalDenied
-			case "cancelled":
-				state = ApprovalCancelled
-			default:
-				continue
-			}
-			dst.Approvals = append(dst.Approvals, &ApprovalCard{
-				ToolID: saved.ToolID, Headline: saved.Headline, State: state,
-			})
-		}
-	}
+	applyEngineMessageApprovals(dst, src.Approvals)
 
 	if len(src.ReasoningSteps) > 0 || src.ReasoningDuration != "" {
 		open := dst.Reasoning != nil && dst.Reasoning.Open
@@ -478,7 +553,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 		}
 	}
 
-	if len(src.SavedQuestions) > 0 && len(dst.LiveQuestions) == 0 && dst.Questions == nil {
+	if len(src.QuestionHistory) == 0 && len(src.SavedQuestions) > 0 && len(dst.LiveQuestions) == 0 && dst.Questions == nil {
 		dst.restoreQuestions(src.SavedQuestions)
 	}
 	renderEngineQuestions(dst, src)
@@ -519,36 +594,103 @@ func migrateCodexDirectives(m *Message) {
 	updateToolGroupLabel(m.Tools)
 }
 
-// renderEngineQuestions projects Engine-owned questionnaires onto UI question
-// cards while preserving in-progress selection state and historical cards.
+// renderEngineQuestions projects canonical pending questionnaires and saved
+// question history onto transient UI cards. Cards are derived only from the
+// Engine read value; existing pending cards keep user selection state.
 func renderEngineQuestions(dst *Message, src core.Message) {
 	if dst == nil {
 		return
 	}
-	existing := make(map[string]*QuestionCardState)
+	existingByID := make(map[string]*QuestionCardState)
 	for _, card := range dst.LiveQuestions {
 		if card == nil {
 			continue
 		}
 		if card.engineQuestionID != "" {
-			existing[card.engineQuestionID] = card
-		}
-		if card.ReplyAsMessage {
-			existing[questionCardID(dst, card)] = card
+			existingByID[card.engineQuestionID] = card
+		} else if card.ID != "" || card.QuestionID != "" {
+			existingByID[questionCardID(dst, card)] = card
 		}
 	}
-	if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
-		existing[dst.Questions.engineQuestionID] = dst.Questions
+	if dst.Questions != nil {
+		if dst.Questions.engineQuestionID != "" {
+			existingByID[dst.Questions.engineQuestionID] = dst.Questions
+		} else if dst.Questions.ID != "" || dst.Questions.QuestionID != "" {
+			existingByID[questionCardID(dst, dst.Questions)] = dst.Questions
+		}
 	}
-	buildCard := func(q core.Questionnaire) *QuestionCardState {
-		card := existing[q.ID]
+	if len(src.QuestionHistory) == 0 && len(src.Questions) == 0 {
+		// No canonical question state on this message.
+		if len(dst.LiveQuestions) > 0 {
+			legacy := make([]*QuestionCardState, 0, len(dst.LiveQuestions))
+			for _, card := range dst.LiveQuestions {
+				if card != nil && card.engineQuestionID == "" {
+					legacy = append(legacy, card)
+				}
+			}
+			dst.LiveQuestions = legacy
+		}
+		if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
+			dst.Questions = nil
+		}
+		return
+	}
+
+	cardFor := func(id string, items []agent.QuestionItem) *QuestionCardState {
+		card := existingByID[id]
 		if card == nil {
-			card = newQuestionCardState(q.Items, true)
+			card = newQuestionCardState(items, true)
 		} else {
-			// Refresh items while retaining the user's current selections.
-			card.Questions = slices.Clone(q.Items)
+			card.Questions = slices.Clone(items)
 			card.ensureAnswerSlices()
 		}
+		return card
+	}
+
+	var live []*QuestionCardState
+	var primary *QuestionCardState
+	// Historical cards are always read-only transcript records.
+	for _, h := range src.QuestionHistory {
+		card := cardFor(h.ID, h.Items)
+		card.engineQuestionID = h.ID
+		card.Structured = true
+		card.Parsed = true
+		card.engineCanCancel = false
+		card.ReplyAsMessage = h.Async
+		card.BeforeText, card.AfterText = "", ""
+		card.SourceText = h.Echo
+		if h.Offset > 0 {
+			card.SourceEnd = h.Offset
+		}
+		if h.Async {
+			card.ID = strings.TrimPrefix(h.ID, dst.ID+"-")
+			if card.SourceText == "" {
+				card.SourceText = h.Echo
+			}
+		} else if strings.HasSuffix(h.ID, "-text") {
+			if card.SourceText == "" {
+				card.SourceText = src.Text
+			}
+		}
+		card.Responder = nil
+		card.backgroundPending = false
+		if h.Skipped {
+			card.setAnswers(nil, true)
+		} else {
+			card.setAnswers(h.Answers, false)
+			card.Submitted = h.Submitted || !h.Skipped
+			card.Skipped = false
+		}
+		card.Collapsed = true
+		if !h.Async && strings.HasSuffix(h.ID, "-text") {
+			primary = card
+			continue
+		}
+		live = append(live, card)
+	}
+	// Pending cards come from the canonical Questionnaire list.
+	for _, q := range src.Questions {
+		card := cardFor(q.ID, q.Items)
 		card.engineQuestionID = q.ID
 		card.Structured = true
 		card.Parsed = true
@@ -565,8 +707,10 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 		if q.Echo != "" {
 			card.SourceText = q.Echo
 		}
-		if card.ReplyAsMessage {
+		if q.Async {
 			card.ID = strings.TrimPrefix(q.ID, dst.ID+"-")
+		}
+		if card.ReplyAsMessage {
 			if card.SourceText == "" {
 				card.SourceText = q.Echo
 			}
@@ -575,60 +719,19 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 		} else if q.RunnerID != "" {
 			card.QuestionID = q.RunnerID
 		}
-		return card
-	}
-	wanted := make(map[string]bool, len(src.Questions))
-	var live []*QuestionCardState
-	for _, card := range dst.LiveQuestions {
-		if card != nil && card.engineQuestionID == "" {
-			live = append(live, card)
-		}
-	}
-	for _, q := range src.Questions {
-		wanted[q.ID] = true
-		card := buildCard(q)
+		card.Submitted, card.Skipped = false, false
 		if !q.Async && (!q.HasResponder || strings.HasSuffix(q.ID, "-text")) {
-			dst.Questions = card
+			primary = card
 			continue
 		}
-		if !slices.Contains(live, card) {
-			live = append(live, card)
-		}
+		live = append(live, card)
 	}
-	// Keep historical Engine question cards visible after resolution.
-	for _, card := range dst.LiveQuestions {
-		if card == nil || card.engineQuestionID == "" || wanted[card.engineQuestionID] {
-			continue
-		}
-		if !card.Submitted && !card.Skipped {
-			card.Skipped = true
-			clear(card.Answers)
-		}
-		card.Responder = nil
-		card.backgroundPending = false
-		if !slices.Contains(live, card) {
-			live = append(live, card)
-		}
+	if primary != nil {
+		dst.Questions = primary
+	} else {
+		dst.Questions = nil
 	}
 	dst.LiveQuestions = live
-	// Legacy UI-built async cards mirrored into Engine have no engineQuestionID.
-	// Once the canonical question disappears, keep the card visible as answered.
-	for _, card := range dst.LiveQuestions {
-		if card == nil || card.engineQuestionID != "" || !card.ReplyAsMessage || card.Submitted || card.Skipped {
-			continue
-		}
-		if !wanted[questionCardID(dst, card)] {
-			card.Submitted = true
-		}
-	}
-	if dst.Questions != nil && dst.Questions.engineQuestionID != "" && !wanted[dst.Questions.engineQuestionID] {
-		if !dst.Questions.Submitted && !dst.Questions.Skipped {
-			dst.Questions.Skipped = true
-			clear(dst.Questions.Answers)
-		}
-		dst.Questions.Responder = nil
-		dst.Questions.backgroundPending = false
-	}
 }
 
 // renderThreadFromEngine refreshes one canonical thread's transient UI view

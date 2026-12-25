@@ -47,22 +47,72 @@ func (o *workspaceContractObserver) set(fn func(core.Event)) {
 type workspaceContractFixture struct {
 	ws          workspaceContract
 	setObserver func(fn func(core.Event)) bool
+	engine      *core.Engine
+	demo        *demoWorkspaceAdapter
+	runner      *workspaceContractRunner
+	prefsPath   string
 }
 
-func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) *core.Engine {
+// workspaceContractRunner accepts turns without touching a real CLI, so
+// message edit/retry mutations can prove their canonical lifecycle.
+type workspaceContractRunner struct {
+	mu             sync.Mutex
+	reqs           []agent.RunRequest
+	approvalOnNext *agent.Event
+}
+
+func (r *workspaceContractRunner) Start(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	r.mu.Lock()
+	r.reqs = append(r.reqs, req)
+	approval := r.approvalOnNext
+	r.approvalOnNext = nil
+	r.mu.Unlock()
+	if approval != nil {
+		emit(*approval)
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	cancel := func() { once.Do(func() { close(done) }) }
+	return agent.NewRunHandle(cancel, done), nil
+}
+
+func (r *workspaceContractRunner) lastRequest() (agent.RunRequest, bool) {
+	if r == nil {
+		return agent.RunRequest{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.reqs) == 0 {
+		return agent.RunRequest{}, false
+	}
+	return r.reqs[len(r.reqs)-1], true
+}
+
+func (r *workspaceContractRunner) requestCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.reqs)
+}
+
+func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.Engine, *workspaceContractRunner, string) {
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	runner := &workspaceContractRunner{}
 	eng, err := core.NewEngine(core.Options{
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		DisableDefaultRunner:  true,
+		Runner:                runner,
 		Observer:              observer,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	return eng
+	return eng, runner, prefsPath
 }
 
 func workspaceContractCases() []struct {
@@ -77,20 +127,25 @@ func workspaceContractCases() []struct {
 			name: "engine",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng := newWorkspaceContractEngine(t, relay.handle)
+				eng, runner, prefsPath := newWorkspaceContractEngine(t, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				return &workspaceContractFixture{
 					ws:          &engineWorkspaceAdapter{engine: eng},
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
+					engine:      eng,
+					runner:      runner,
+					prefsPath:   prefsPath,
 				}
 			},
 		},
 		{
 			name: "demo",
 			build: func(t *testing.T) *workspaceContractFixture {
+				demo := newDemoWorkspaceAdapter()
 				return &workspaceContractFixture{
-					ws:          newDemoWorkspaceAdapter(),
+					ws:          demo,
 					setObserver: func(func(core.Event)) bool { return false },
+					demo:        demo,
 				}
 			},
 		},
@@ -98,13 +153,18 @@ func workspaceContractCases() []struct {
 			name: "composite",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng := newWorkspaceContractEngine(t, relay.handle)
+				eng, runner, prefsPath := newWorkspaceContractEngine(t, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
-				composite := newCompositeWorkspace(newDemoWorkspaceAdapter())
+				demo := newDemoWorkspaceAdapter()
+				composite := newCompositeWorkspace(demo)
 				composite.setEngine(eng)
 				return &workspaceContractFixture{
 					ws:          composite,
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
+					engine:      eng,
+					demo:        demo,
+					runner:      runner,
+					prefsPath:   prefsPath,
 				}
 			},
 		},
@@ -698,10 +758,10 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		if ok, err := ws.ClearQueue(ctx, "missing"); ok || !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("clear queue missing thread = (%v, %v)", ok, err)
 		}
-		if err := ws.AnswerQuestion(ctx, "missing", "question", core.AnswerQuestionInput{}); !errors.Is(err, core.ErrThreadNotFound) {
+		if _, err := ws.AnswerQuestion(ctx, "missing", "question", core.AnswerQuestionInput{}); !errors.Is(err, core.ErrThreadNotFound) {
 			t.Fatalf("answer missing question error = %v", err)
 		}
-		if _, err := ws.ResolveApproval("missing", "approved"); !errors.Is(err, core.ErrApprovalNotFound) {
+		if _, err := ws.ResolveApproval(ctx, "missing", "missing", "approved"); !errors.Is(err, core.ErrApprovalNotFound) {
 			t.Fatalf("resolve missing approval error = %v", err)
 		}
 		f.setObserver(nil)

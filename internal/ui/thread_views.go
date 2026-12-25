@@ -194,6 +194,7 @@ func (a *App) syncThreadMessages(threadID string, sc *ThreadSidecar, th *Thread,
 		}
 	}
 	th.Messages = out
+	applyThreadPendingApprovals(th, reader.PendingApprovals(threadID))
 	store.pruneThreadMessageIDs(threadID, ids)
 
 	// The running message pointer is ephemeral Sidecar state keyed by thread ID.

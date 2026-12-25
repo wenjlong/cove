@@ -199,29 +199,71 @@ func TestFeedAsyncEcho(t *testing.T) {
 }
 
 func TestAsyncQuestionSkipSaved(t *testing.T) {
-	a, tester := newHeadlessApp(false, "en")
-	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
-	th := a.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusReady
-	m := &Message{ID: "mock-output", ThinkingLive: true}
-	th.Messages = []*Message{m}
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
-	m.finishStream()
-	th.Status = StatusReady
-	a.savePreferences()
-	a.Sync()
-	tester.Advance(time.Second)
-	if err := tester.Click("Skip"); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := config.LoadThreadMessages(a.PrefsPath, th.ID)
-	if err != nil || len(saved) != 1 {
-		t.Fatalf("load: %v", err)
-	}
-	var restored Message
-	restored.restoreQuestions(saved[0].Questions)
-	if len(restored.LiveQuestions) != 1 || !restored.LiveQuestions[0].Skipped {
-		t.Fatal("skipped question reopened on restart")
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, tester := newHeadlessApp(dark, "en")
+			defer a.Close()
+			a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			runner := newDesktopEngineRunner()
+			a.Runner = runner
+			th, tab := prepareEngineTurnTestThread(a)
+			th.Provider = ProviderCodex
+			tester.Frame()
+			tab.ComposerInput = "ask"
+			a.Sync()
+			tester.Frame()
+			a.sendMessageInTab(a.focusedPane(), tab)
+			turn := nextDesktopEngineTurn(t, tester, runner)
+			ev := mockAsyncQuestion()
+			turn.emitEvent(agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text})
+			turn.emitEvent(ev)
+			frameUntil(t, tester, "async question card rendered", func() bool {
+				if len(th.Messages) < 2 {
+					return false
+				}
+				msg := th.Messages[len(th.Messages)-1]
+				return len(msg.LiveQuestions) == 1 && msg.LiveQuestions[0].engineQuestionID != "" && tester.HasText("Which shape?")
+			})
+			tester.Frame()
+			if err := tester.Click("Skip"); err != nil {
+				t.Fatal(err)
+			}
+			msgID := th.Messages[len(th.Messages)-1].ID
+			frameUntil(t, tester, "skipped question committed to Engine", func() bool {
+				canonical, err := a.workspaceReader().ThreadMessageByID(th.ID, msgID)
+				return err == nil && len(canonical.QuestionHistory) == 1 && canonical.QuestionHistory[0].Skipped
+			})
+			turn.finish()
+			frameUntil(t, tester, "skipped question turn finished", func() bool { return th.Status == StatusReady })
+			saved, err := config.LoadThreadMessages(a.PrefsPath, th.ID)
+			if err != nil || len(saved) != 2 {
+				t.Fatalf("load: %v %+v", err, saved)
+			}
+			restored := NewApp()
+			restored.DisableLiveTerminal()
+			defer restored.Close()
+			restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
+				ID: th.ID, Workspace: "quick", Provider: "codex", Title: th.Title, Messages: saved,
+			}}})
+			got := restored.threadByID(th.ID)
+			if got == nil || len(got.Messages) < 2 {
+				t.Fatalf("restored thread = %+v", got)
+			}
+			last := got.Messages[len(got.Messages)-1]
+			hasSkipped := false
+			for _, card := range last.questionCards() {
+				if card.Skipped && !card.Submitted {
+					hasSkipped = true
+				}
+			}
+			if !hasSkipped {
+				t.Fatalf("skipped question reopened on restart: %+v", last.LiveQuestions)
+			}
+		})
 	}
 }
 

@@ -97,6 +97,29 @@ func demoWorkspaceFromViews(repos []Repo, threads []*Thread) *demoWorkspaceAdapt
 		}
 		record.ReviewNotes = slices.Clone(th.ReviewNotes)
 		demo.seedThread(record)
+		for _, msg := range th.Messages {
+			if msg == nil || msg.ID == "" {
+				continue
+			}
+			for _, card := range msg.Approvals {
+				if card == nil || card.State != ApprovalPending {
+					continue
+				}
+				id := card.ID
+				if id == "" {
+					id = th.ID + "-" + msg.ID + "-approval"
+				}
+				demo.seedPendingApproval(core.Approval{
+					ID:             id,
+					HookApprovalID: card.HookApprovalID,
+					ThreadID:       th.ID,
+					MessageID:      msg.ID,
+					ToolID:         card.ToolID,
+					Command:        card.Headline,
+					Provider:       string(th.Provider),
+				})
+			}
+		}
 	}
 	return demo
 }

@@ -334,6 +334,7 @@
   "chat.send": "送信",
   "chat.scrollToBottom": "最新へ移動",
   "chat.copyMessage": "メッセージをコピー",
+  "chat.deleteMessage": "メッセージを削除",
   "chat.editLast": "最後のメッセージを編集",
   "chat.editing": "最後のメッセージを編集中。送信すると今回のやり取りが置き換わり、ファイルの変更は残ります。",
   "chat.editUnavailable": "会話が更新されたか、処理中です。編集をキャンセルしてやり直してください。",

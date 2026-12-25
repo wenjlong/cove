@@ -3,6 +3,8 @@ package coveui
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,22 +19,24 @@ import (
 // demoWorkspaceAdapter owns UI-local Demo Fixture canonical values. It never
 // touches *core.Engine, persistence, or remote sync.
 type demoWorkspaceAdapter struct {
-	mu            sync.RWMutex
-	repos         []core.Repo
-	repoRevisions map[string]*atomic.Uint64
-	threads       map[string]core.Thread
-	threadOrder   []string
-	threadRevs    map[string]*atomic.Uint64
-	messageRevs   map[string]map[string]*atomic.Uint64
-	indexRevision atomic.Uint64
+	mu               sync.RWMutex
+	repos            []core.Repo
+	repoRevisions    map[string]*atomic.Uint64
+	threads          map[string]core.Thread
+	threadOrder      []string
+	threadRevs       map[string]*atomic.Uint64
+	messageRevs      map[string]map[string]*atomic.Uint64
+	pendingApprovals map[string]core.Approval
+	indexRevision    atomic.Uint64
 }
 
 func newDemoWorkspaceAdapter() *demoWorkspaceAdapter {
 	return &demoWorkspaceAdapter{
-		repoRevisions: make(map[string]*atomic.Uint64),
-		threads:       make(map[string]core.Thread),
-		threadRevs:    make(map[string]*atomic.Uint64),
-		messageRevs:   make(map[string]map[string]*atomic.Uint64),
+		repoRevisions:    make(map[string]*atomic.Uint64),
+		threads:          make(map[string]core.Thread),
+		threadRevs:       make(map[string]*atomic.Uint64),
+		messageRevs:      make(map[string]map[string]*atomic.Uint64),
+		pendingApprovals: make(map[string]core.Approval),
 	}
 }
 
@@ -53,6 +57,7 @@ func (w *demoWorkspaceAdapter) Clear() bool {
 	w.threadOrder = nil
 	w.threadRevs = make(map[string]*atomic.Uint64)
 	w.messageRevs = make(map[string]map[string]*atomic.Uint64)
+	w.pendingApprovals = make(map[string]core.Approval)
 	w.indexRevision.Add(1)
 	return true
 }
@@ -92,6 +97,10 @@ func (w *demoWorkspaceAdapter) replaceWith(other *demoWorkspaceAdapter) {
 			}
 			w.messageRevs[id] = revs
 		}
+	}
+	w.pendingApprovals = make(map[string]core.Approval)
+	for id, ap := range other.pendingApprovals {
+		w.pendingApprovals[id] = ap
 	}
 	w.mu.Unlock()
 	w.indexRevision.Add(1)
@@ -222,6 +231,11 @@ func cloneCoreMessage(m core.Message) core.Message {
 		}
 	}
 	mc.Questions = append([]core.Questionnaire(nil), m.Questions...)
+	mc.QuestionHistory = append([]core.QuestionHistoryEntry(nil), m.QuestionHistory...)
+	for i := range mc.QuestionHistory {
+		mc.QuestionHistory[i].Items = append([]agent.QuestionItem(nil), m.QuestionHistory[i].Items...)
+		mc.QuestionHistory[i].Answers = append([]agent.QuestionAnswer(nil), m.QuestionHistory[i].Answers...)
+	}
 	mc.ChangedFiles = append([]core.DiffFile(nil), m.ChangedFiles...)
 	mc.CI = append([]config.SavedCI(nil), m.CI...)
 	mc.Images = append([]core.MessageImage(nil), m.Images...)
@@ -546,6 +560,11 @@ func (w *demoWorkspaceAdapter) RemoveRepo(_ context.Context, repoID string) erro
 			w.bumpThreadRevision(id)
 			delete(w.threads, id)
 			delete(w.messageRevs, id)
+			for apID, ap := range w.pendingApprovals {
+				if ap.ThreadID == id {
+					delete(w.pendingApprovals, apID)
+				}
+			}
 		}
 	}
 	w.indexRevision.Add(1)
@@ -875,6 +894,11 @@ func (w *demoWorkspaceAdapter) DeleteThread(_ context.Context, threadID string, 
 	}
 	delete(w.threads, threadID)
 	delete(w.messageRevs, threadID)
+	for apID, ap := range w.pendingApprovals {
+		if ap.ThreadID == threadID {
+			delete(w.pendingApprovals, apID)
+		}
+	}
 	w.bumpThreadRevision(threadID)
 	for i, id := range w.threadOrder {
 		if id == threadID {
@@ -921,39 +945,377 @@ func (w *demoWorkspaceAdapter) nextDemoMessageID(threadID string) string {
 	return "msg-demo-" + strconv.Itoa(len(th.Messages)+len(th.QueuedMessages)+1)
 }
 
-func (w *demoWorkspaceAdapter) AnswerQuestion(_ context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {
+func (w *demoWorkspaceAdapter) AnswerQuestion(_ context.Context, threadID, questionID string, in core.AnswerQuestionInput) (core.Message, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]
 	if !ok {
-		return core.ErrThreadNotFound
+		return core.Message{}, core.ErrThreadNotFound
 	}
-	found := ""
 	for mi := range th.Messages {
 		msg := &th.Messages[mi]
 		for qi := range msg.Questions {
 			q := &msg.Questions[qi]
-			if q.ID != questionID && q.ID != questionID+"-text" {
+			if q.ID != questionID && q.ID+"-text" != questionID {
 				continue
 			}
-			found = msg.ID
-			if in.Cancel {
-				msg.Questions = append(msg.Questions[:qi], msg.Questions[qi+1:]...)
+			canCancel := q.CanCancel || q.Async
+			if !in.Validate(q.Items, canCancel) {
+				return core.Message{}, core.ErrQuestionAnswer
 			}
+			entry := core.QuestionHistoryEntry{
+				ID: q.ID, Items: agent.PublicQuestions(q.Items),
+				Async: q.Async, Echo: q.Echo,
+				Submitted: !in.Cancel, Skipped: in.Cancel,
+			}
+			if !in.Cancel {
+				entry.Answers = agent.PublicAnswers(q.Items, in.Answers)
+			}
+			msg.QuestionHistory = append(msg.QuestionHistory, entry)
+			msg.Questions = append(msg.Questions[:qi], msg.Questions[qi+1:]...)
+			w.bumpMessageRevisionLocked(threadID, msg.ID)
+			if th.Status == "waiting" {
+				hasPending := len(msg.Questions) > 0
+				for _, ap := range w.pendingApprovals {
+					if ap.ThreadID == threadID && ap.Decision == "" {
+						hasPending = true
+						break
+					}
+				}
+				if !hasPending {
+					th.Status = "ready"
+				}
+			}
+			w.threads[threadID] = th
+			w.bumpThreadRevision(threadID)
+			return cloneCoreMessage(*msg), nil
+		}
+	}
+	return core.Message{}, core.ErrQuestionClosed
+}
+
+func (w *demoWorkspaceAdapter) ResolveApproval(_ context.Context, threadID, approvalID, decision string) (core.Approval, error) {
+	norm := "approved"
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "always", "always_allowed", "alwaysallowed":
+		norm = "always_allowed"
+	case "deny", "denied":
+		norm = "denied"
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pendingApprovals == nil {
+		w.pendingApprovals = make(map[string]core.Approval)
+	}
+	foundID := ""
+	var target core.Approval
+	for id, ap := range w.pendingApprovals {
+		if ap.ID == approvalID || (ap.HookApprovalID != "" && ap.HookApprovalID == approvalID) {
+			if threadID != "" && ap.ThreadID != threadID {
+				continue
+			}
+			foundID = id
+			target = ap
 			break
 		}
 	}
-	if found == "" {
-		return core.ErrQuestionClosed
+	if foundID == "" {
+		return core.Approval{}, core.ErrApprovalNotFound
 	}
-	w.bumpMessageRevisionLocked(threadID, found)
+	if target.Decision != "" {
+		return core.Approval{}, core.ErrApprovalResolved
+	}
+	target.Decision = norm
+	w.pendingApprovals[foundID] = target
+	th, ok := w.threads[target.ThreadID]
+	if !ok {
+		return core.Approval{}, core.ErrThreadNotFound
+	}
+	historyID := target.MessageID
+	var msg *core.Message
+	for i := range th.Messages {
+		if th.Messages[i].ID == historyID {
+			msg = &th.Messages[i]
+			break
+		}
+	}
+	if msg == nil && len(th.Messages) > 0 {
+		msg = &th.Messages[len(th.Messages)-1]
+	}
+	if msg != nil {
+		msg.Approvals = append(msg.Approvals, config.SavedApproval{
+			ToolID: target.ToolID, Headline: target.Command, Decision: norm,
+		})
+		outcome := "approved"
+		if norm == "denied" {
+			outcome = "denied"
+		}
+		for i := range msg.Tools {
+			tool := &msg.Tools[i]
+			if target.ToolID != "" && tool.ID == target.ToolID ||
+				target.ToolID == "" && target.Command != "" && (tool.Command == target.Command || tool.Label == target.Command) {
+				tool.Approval = outcome
+			}
+		}
+		w.bumpMessageRevisionLocked(threadID, msg.ID)
+	}
+	hasPending := false
+	for _, ap := range w.pendingApprovals {
+		if ap.ThreadID == threadID && ap.Decision == "" {
+			hasPending = true
+			break
+		}
+	}
+	if !hasPending && len(th.Messages) > 0 && len(th.Messages[len(th.Messages)-1].Questions) > 0 {
+		hasPending = true
+	}
+	if th.Status == "waiting" {
+		if hasPending {
+			th.Status = "waiting"
+		} else {
+			th.Status = "ready"
+		}
+	}
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
+	return target, nil
+}
+
+func (w *demoWorkspaceAdapter) seedPendingApproval(ap core.Approval) {
+	if w == nil || ap.ID == "" || ap.ThreadID == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pendingApprovals == nil {
+		w.pendingApprovals = make(map[string]core.Approval)
+	}
+	w.pendingApprovals[ap.ID] = ap
+}
+
+func (w *demoWorkspaceAdapter) PendingApprovals(threadID string) []core.Approval {
+	if w == nil || threadID == "" {
+		return nil
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	var out []core.Approval
+	for _, ap := range w.pendingApprovals {
+		if ap.ThreadID == threadID && ap.Decision == "" {
+			out = append(out, ap)
+		}
+	}
+	slices.SortFunc(out, func(a, b core.Approval) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func demoResetSessionFields(th *core.Thread) {
+	th.SessionID = ""
+	th.ForkPending = false
+	th.CacheGeneration = "demo-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	th.ContextWindowID = ""
+	th.ContextOptions = nil
+	th.ContextUsed = 0
+	th.ContextWindow = 0
+	th.AvailableCommands = nil
+	th.Goal = nil
+	th.Tasks = nil
+	th.TUIStartedAt = ""
+}
+
+func demoIncomingUserMessage(th *core.Thread, text string, in core.SendMessageInput, attachments []core.StagedAttachment) core.Message {
+	text = strings.TrimSpace(text)
+	summary := strings.TrimSpace(in.AttachedSummary)
+	if summary == "" && len(attachments) > 0 {
+		names := make([]string, 0, len(attachments))
+		for _, a := range attachments {
+			if a.Name != "" {
+				names = append(names, a.Name)
+			}
+		}
+		summary = strings.Join(names, ", ")
+	}
+	msg := core.Message{
+		ID:              wNextDemoMessageID(th),
+		Role:            "user",
+		Text:            text,
+		AttachedSummary: summary,
+		PermissionMode:  core.ParsePermissionMode(in.PermissionMode),
+	}
+	if in.Handoff != nil {
+		msg.HandoffFrom = in.Handoff.From
+		msg.HandoffTo = in.Handoff.To
+	}
+	for _, a := range attachments {
+		if a.IsImage {
+			msg.ImageFiles = append(msg.ImageFiles, a.Path)
+		} else if a.Path != "" {
+			msg.AttachmentFiles = append(msg.AttachmentFiles, a.Path)
+		}
+	}
+	return msg
+}
+
+func wNextDemoMessageID(th *core.Thread) string {
+	return "msg-demo-" + strconv.Itoa(len(th.Messages)+len(th.QueuedMessages)+1)
+}
+
+func (w *demoWorkspaceAdapter) validateDemoEditableLocked(th *core.Thread) error {
+	if th == nil {
+		return core.ErrThreadNotFound
+	}
+	if th.Status != "" && th.Status != "ready" || len(th.QueuedMessages) > 0 {
+		return core.ErrThreadBusy
+	}
+	if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].IsStreaming {
+		return core.ErrThreadBusy
+	}
 	return nil
 }
 
-func (w *demoWorkspaceAdapter) ResolveApproval(approvalID, decision string) (core.Approval, error) {
-	return core.Approval{}, core.ErrApprovalNotFound
+func demoFindUserMessage(th *core.Thread, messageID string) (int, int, error) {
+	idx, lastUser := -1, -1
+	for i := range th.Messages {
+		if th.Messages[i].ID == messageID {
+			idx = i
+		}
+		if th.Messages[i].Role == "user" {
+			lastUser = i
+		}
+	}
+	if idx < 0 {
+		return -1, -1, core.ErrMessageNotFound
+	}
+	if th.Messages[idx].Role != "user" {
+		return -1, -1, errors.New("only user messages can be edited or retried")
+	}
+	return idx, lastUser, nil
+}
+
+func (w *demoWorkspaceAdapter) EditMessage(_ context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {
+	attachments := append([]core.StagedAttachment(nil), in.LocalAttachments...)
+	text := strings.TrimSpace(in.Text)
+	if text == "" && len(attachments) == 0 {
+		return core.Thread{}, errors.New("message text is required")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if err := w.validateDemoEditableLocked(&th); err != nil {
+		return core.Thread{}, err
+	}
+	idx, lastUser, err := demoFindUserMessage(&th, messageID)
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if idx != lastUser {
+		return core.Thread{}, errors.New("only the latest user message can be edited")
+	}
+	sendIn := core.SendMessageInput{
+		Text: text, LocalAttachments: attachments, QuotedFiles: in.QuotedFiles,
+		PermissionMode: in.PermissionMode, AttachedSummary: in.AttachedSummary, Handoff: in.Handoff,
+	}
+	th.Messages = append([]core.Message(nil), th.Messages[:idx]...)
+	userMsg := demoIncomingUserMessage(&th, text, sendIn, attachments)
+	demoResetSessionFields(&th)
+	assistant := core.Message{ID: wNextDemoMessageIDWithOffset(&th, 1), Role: "assistant", IsStreaming: true}
+	th.Messages = append(th.Messages, userMsg, assistant)
+	th.Status = "running"
+	th.Snippet = "工作中…"
+	th.UpdatedAt = time.Now().UTC()
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, userMsg.ID)
+	w.bumpMessageRevisionLocked(threadID, assistant.ID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) RetryMessage(_ context.Context, threadID, messageID string, in core.RetryMessageInput) (core.Thread, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if err := w.validateDemoEditableLocked(&th); err != nil {
+		return core.Thread{}, err
+	}
+	idx, lastUser, err := demoFindUserMessage(&th, messageID)
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if idx != lastUser {
+		return core.Thread{}, errors.New("only the latest user message can be retried")
+	}
+	target := th.Messages[idx]
+	var attachments []core.StagedAttachment
+	for _, p := range target.ImageFiles {
+		if strings.TrimSpace(p) != "" {
+			attachments = append(attachments, core.StagedAttachment{Name: filepath.Base(p), Path: p, IsImage: true})
+		}
+	}
+	for _, p := range target.AttachmentFiles {
+		if strings.TrimSpace(p) != "" {
+			attachments = append(attachments, core.StagedAttachment{Name: filepath.Base(p), Path: p})
+		}
+	}
+	if strings.TrimSpace(target.Text) == "" && len(attachments) == 0 {
+		return core.Thread{}, errors.New("message text is required")
+	}
+	sendIn := core.SendMessageInput{
+		Text: target.Text, LocalAttachments: attachments, QuotedFiles: slices.Clone(target.QuotedFiles),
+		AttachedSummary: target.AttachedSummary, PermissionMode: in.PermissionMode,
+	}
+	userMsg := demoIncomingUserMessage(&th, target.Text, sendIn, attachments)
+	userMsg.HandoffFrom, userMsg.HandoffTo = "", ""
+	assistant := core.Message{ID: wNextDemoMessageIDWithOffset(&th, 1), Role: "assistant", IsStreaming: true}
+	th.Messages = append(th.Messages, userMsg, assistant)
+	th.Status = "running"
+	th.Snippet = "工作中…"
+	th.UpdatedAt = time.Now().UTC()
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, userMsg.ID)
+	w.bumpMessageRevisionLocked(threadID, assistant.ID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func wNextDemoMessageIDWithOffset(th *core.Thread, offset int) string {
+	return "msg-demo-" + strconv.Itoa(len(th.Messages)+len(th.QueuedMessages)+1+offset)
+}
+
+func (w *demoWorkspaceAdapter) DeleteMessage(_ context.Context, threadID, messageID string) (core.Thread, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.Status == "running" || th.Status == "waiting" || len(th.QueuedMessages) > 0 {
+		return core.Thread{}, core.ErrThreadBusy
+	}
+	idx := -1
+	for i := range th.Messages {
+		if th.Messages[i].ID == messageID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return core.Thread{}, core.ErrMessageNotFound
+	}
+	if th.Messages[idx].IsStreaming {
+		return core.Thread{}, core.ErrThreadBusy
+	}
+	th.Messages = append(th.Messages[:idx], th.Messages[idx+1:]...)
+	th.UpdatedAt = time.Now().UTC()
+	w.threads[threadID] = th
+	w.bumpMessageRevisionLocked(threadID, messageID)
+	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
 }
 
 func (w *demoWorkspaceAdapter) UpdateQueue(_ context.Context, threadID, messageID string, action engineQueueOp) (bool, error) {

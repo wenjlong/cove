@@ -250,16 +250,26 @@ func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action st
 			if len(th.Messages) > 0 {
 				last := &th.Messages[len(th.Messages)-1]
 				last.IsStreaming = false
-				cancelPendingQuestions(last.Questions)
+				removed := slices.Clone(last.Questions)
+				cancelPendingQuestions(removed)
 				last.Questions = nil
-				e.bumpMessageRevision(threadID, last.ID)
+				if len(removed) > 0 {
+					e.recordSkippedQuestionsLocked(threadID, last, removed)
+				} else {
+					e.bumpMessageRevision(threadID, last.ID)
+				}
 			}
 		} else if len(th.Messages) > 0 {
 			if last := &th.Messages[len(th.Messages)-1]; last.IsStreaming {
 				last.IsStreaming = false
-				cancelPendingQuestions(last.Questions)
+				removed := slices.Clone(last.Questions)
+				cancelPendingQuestions(removed)
 				last.Questions = nil
-				e.bumpMessageRevision(threadID, last.ID)
+				if len(removed) > 0 {
+					e.recordSkippedQuestionsLocked(threadID, last, removed)
+				} else {
+					e.bumpMessageRevision(threadID, last.ID)
+				}
 			}
 		}
 		startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments, false)

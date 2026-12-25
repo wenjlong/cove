@@ -2,7 +2,6 @@ package coveui
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 
@@ -356,11 +355,27 @@ func (a *App) engineClearQueue(t *Thread) bool {
 	return true
 }
 
+func (a *App) workspacePendingApproval(threadID, approvalID string) bool {
+	if a == nil || threadID == "" || approvalID == "" {
+		return false
+	}
+	for _, ap := range a.workspaceReader().PendingApprovals(threadID) {
+		if ap.ID == approvalID || (ap.HookApprovalID != "" && ap.HookApprovalID == approvalID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) engineResolveApproval(t *Thread, ap *ApprovalCard, decision agent.ApprovalDecision) (handled bool, resolved bool) {
 	if a == nil || t == nil || ap == nil {
 		return false, false
 	}
-	if a.engineThread(t) == nil {
+	if !a.workspaceReader().HasThread(t.ID) {
+		return false, false
+	}
+	if a.engineThread(t) == nil && !a.workspacePendingApproval(t.ID, strings.TrimSpace(ap.ID)) &&
+		!a.workspacePendingApproval(t.ID, strings.TrimSpace(ap.HookApprovalID)) {
 		return false, false
 	}
 	id := strings.TrimSpace(ap.HookApprovalID)
@@ -377,13 +392,12 @@ func (a *App) engineResolveApproval(t *Thread, ap *ApprovalCard, decision agent.
 	case agent.ApprovalDeny:
 		decStr = "denied"
 	}
-	if _, err := a.workspaceMutator().ResolveApproval(id, decStr); err != nil {
-		if errors.Is(err, core.ErrApprovalResolved) {
-			a.renderThreadFromEngine(t.ID)
-			return true, false
-		}
+	resolvedApproval, err := a.workspaceMutator().ResolveApproval(context.Background(), t.ID, id, decStr)
+	if err != nil {
+		a.reportMutationFailure(t, err)
 		return true, false
 	}
+	_ = resolvedApproval
 	a.renderThreadFromEngine(t.ID)
 	return true, true
 }
@@ -409,9 +423,8 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 	if !cancel {
 		in.Answers = answers
 	}
-	err := a.workspaceMutator().AnswerQuestion(context.Background(), t.ID, questionID, in)
-	if err != nil {
-		a.renderThreadFromEngine(t.ID)
+	if _, err := a.workspaceMutator().AnswerQuestion(context.Background(), t.ID, questionID, in); err != nil {
+		a.reportMutationFailure(t, err)
 		return true, false
 	}
 	a.renderThreadFromEngine(t.ID)

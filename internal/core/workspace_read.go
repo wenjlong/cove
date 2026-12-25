@@ -40,6 +40,23 @@ func (e *Engine) HasRepo(repoID string) bool {
 	return false
 }
 
+// PendingApprovals returns the canonical unresolved approval gates for one
+// thread without exposing Engine interior state.
+func (e *Engine) PendingApprovals(threadID string) []Approval {
+	if e == nil || threadID == "" {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var out []Approval
+	for _, a := range e.approvals {
+		if a.ThreadID == threadID && a.Decision == "" {
+			out = append(out, *a)
+		}
+	}
+	return out
+}
+
 // WorkspaceThreadHeaderByID pulls the canonical thread metadata without cloning
 // its transcript. Rendering composes messages separately through per-ID pulls.
 func (e *Engine) WorkspaceThreadHeaderByID(id string) (Thread, error) {

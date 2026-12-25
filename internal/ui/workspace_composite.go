@@ -177,6 +177,13 @@ func (w *compositeWorkspace) ThreadMessageByID(threadID, messageID string) (core
 	return w.engine.ThreadMessageByID(threadID, messageID)
 }
 
+func (w *compositeWorkspace) PendingApprovals(threadID string) []core.Approval {
+	if w.ownsDemoThread(threadID) {
+		return w.demo.PendingApprovals(threadID)
+	}
+	return w.engine.PendingApprovals(threadID)
+}
+
 func (w *compositeWorkspace) MessageRevision(threadID, messageID string) uint64 {
 	if w.ownsDemoThread(threadID) {
 		return w.demo.MessageRevision(threadID, messageID)
@@ -295,12 +302,24 @@ func (w *compositeWorkspace) SendMessage(ctx context.Context, threadID string, i
 	return w.routeThread(threadID).SendMessage(ctx, threadID, in)
 }
 
-func (w *compositeWorkspace) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {
+func (w *compositeWorkspace) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {
+	return w.routeThread(threadID).EditMessage(ctx, threadID, messageID, in)
+}
+
+func (w *compositeWorkspace) RetryMessage(ctx context.Context, threadID, messageID string, in core.RetryMessageInput) (core.Thread, error) {
+	return w.routeThread(threadID).RetryMessage(ctx, threadID, messageID, in)
+}
+
+func (w *compositeWorkspace) DeleteMessage(ctx context.Context, threadID, messageID string) (core.Thread, error) {
+	return w.routeThread(threadID).DeleteMessage(ctx, threadID, messageID)
+}
+
+func (w *compositeWorkspace) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) (core.Message, error) {
 	return w.routeThread(threadID).AnswerQuestion(ctx, threadID, questionID, in)
 }
 
-func (w *compositeWorkspace) ResolveApproval(approvalID, decision string) (core.Approval, error) {
-	return w.engine.ResolveApproval(approvalID, decision)
+func (w *compositeWorkspace) ResolveApproval(ctx context.Context, threadID, approvalID, decision string) (core.Approval, error) {
+	return w.routeThread(threadID).ResolveApproval(ctx, threadID, approvalID, decision)
 }
 
 func (w *compositeWorkspace) UpdateQueue(ctx context.Context, threadID, messageID string, action engineQueueOp) (bool, error) {

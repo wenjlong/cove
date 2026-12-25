@@ -334,6 +334,7 @@
   "chat.send": "送出",
   "chat.scrollToBottom": "捲動至底部",
   "chat.copyMessage": "複製訊息",
+  "chat.deleteMessage": "刪除訊息",
   "chat.editLast": "編輯上一則訊息",
   "chat.editing": "正在編輯上一則訊息。傳送後將取代本輪對話，保留檔案變更。",
   "chat.editUnavailable": "對話已更新或正在執行，請取消編輯後重試。",

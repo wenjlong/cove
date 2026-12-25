@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path"
@@ -11,6 +12,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -2218,7 +2220,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 			hasText := strings.TrimSpace(displayText) != "" || qCard != nil || len(m.LiveQuestions) > 0
 			if !m.ThinkingLive && hasText {
-				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
+				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserMessage(t) != nil
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(
 					style.Gap(4),
 					style.Align(style.Center),
@@ -2372,38 +2374,64 @@ func displayMessageText(t *Thread, m *Message) string {
 	return m.Text
 }
 
-func lastUserPrompt(t *Thread) string {
+func lastUserMessage(t *Thread) *Message {
 	if t == nil {
-		return ""
+		return nil
 	}
 	for i := len(t.Messages) - 1; i >= 0; i-- {
-		if t.Messages[i].IsUser && strings.TrimSpace(t.Messages[i].Text) != "" {
-			return strings.TrimSpace(t.Messages[i].Text)
+		if t.Messages[i] != nil && t.Messages[i].IsUser {
+			return t.Messages[i]
 		}
 	}
-	return ""
+	return nil
 }
 
 func (a *App) retryLastPrompt(pane *ChatPane, tab *ChatTab, t *Thread) {
-	prompt := lastUserPrompt(t)
-	if prompt == "" || t == nil {
+	if t == nil {
+		return
+	}
+	target := lastUserMessage(t)
+	if target == nil || (strings.TrimSpace(target.Text) == "" && len(target.Attachments) == 0) {
 		return
 	}
 	a.focusPane(pane)
-	if last := t.Messages[len(t.Messages)-1]; last.handoff != nil && t.SessionID == "" && last.outcome == agent.TurnFailed && tab.pendingSwitch == nil {
+	var handoff *handoffInput
+	if last := t.Messages[len(t.Messages)-1]; last != nil && last.handoff != nil &&
+		t.SessionID == "" && last.outcome == agent.TurnFailed && (tab == nil || tab.pendingSwitch == nil) {
+		handoff = last.handoff
+	}
+	if a.engineThread(t) != nil {
+		if _, err := a.ensureEngineThread(t); err != nil {
+			a.reportMutationFailure(t, err)
+			return
+		}
+		_, err := a.workspaceMutator().RetryMessage(context.Background(), t.ID, target.ID, core.RetryMessageInput{
+			Handoff: coreHandoffFromUI(t, handoff),
+		})
+		if err != nil {
+			a.reportMutationFailure(t, err)
+			return
+		}
+		a.renderThreadFromEngine(t.ID)
+		if tab != nil {
+			tab.ForceScrollBottom = true
+		}
+		a.markChat()
+		a.markSidebar()
+		a.Sync()
+		return
+	}
+	if handoff != nil {
 		if busy, _ := threadActiveRun(t); !busy && a.checkAgentCLI(t.Provider) {
-			for i := len(t.Messages) - 2; i >= 0; i-- {
-				user := t.Messages[i]
-				if user.IsUser {
-					a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: user.Text, Attachments: user.Attachments, handoff: last.handoff})
-					break
-				}
-			}
+			a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: target.Text, Attachments: target.Attachments, handoff: handoff})
 			a.Sync()
 		}
 		return
 	}
-	tab.ComposerInput = prompt
+	if tab == nil {
+		return
+	}
+	tab.ComposerInput = strings.TrimSpace(target.Text)
 	a.sendMessageInTab(pane, tab)
 	a.Sync()
 }
@@ -3945,8 +3973,9 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
-	a.persistEngineMessageSidecars(t, m)
-	t.refreshRequestStatus()
+	if a.engineThread(t) == nil {
+		t.refreshRequestStatus()
+	}
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {

@@ -334,6 +334,7 @@
   "chat.send": "Enviar",
   "chat.scrollToBottom": "Ir al final",
   "chat.copyMessage": "Copiar mensaje",
+  "chat.deleteMessage": "Eliminar mensaje",
   "chat.editLast": "Editar el último mensaje",
   "chat.editing": "Al enviar, se sustituirá este turno y se conservarán los cambios en los archivos.",
   "chat.editUnavailable": "La conversación cambió o está en curso. Cancela la edición y vuelve a intentarlo.",

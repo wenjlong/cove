@@ -1,11 +1,13 @@
 package coveui
 
 import (
+	"context"
 	"slices"
 	"strings"
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -80,23 +82,47 @@ func (a *App) sendMessageEdit(tab *ChatTab, t *Thread, msg QueuedMessage) {
 			a.reportMutationFailure(t, err)
 			return
 		}
-		trimmed := &Thread{ID: t.ID, background: t.background, Messages: t.Messages[:index]}
-		records := engineMessagesFromView(trimmed)
-		var err error
-		a.muteEngineEcho(func() {
-			err = a.workspaceMutator().ReplaceThreadTranscript(t.ID, records)
+		_, err := a.workspaceMutator().EditMessage(context.Background(), t.ID, target.ID, core.EditMessageInput{
+			Text:             strings.TrimSpace(msg.Text),
+			LocalAttachments: savedAttachmentsFromView(msg.Attachments),
+			QuotedFiles:      slices.Clone(msg.QuotedRefs),
+			PermissionMode:   string(msg.PermissionMode),
+			Handoff:          coreHandoffFromUI(t, msg.handoff),
 		})
 		if err != nil {
 			a.reportMutationFailure(t, err)
 			return
 		}
+		a.finishMessageEdit(tab)
 		a.renderThreadFromEngine(t.ID)
-	} else {
-		t.Messages = t.Messages[:index]
+		tab.ForceScrollBottom = true
+		a.markChat()
+		a.markSidebar()
+		return
 	}
+	t.Messages = t.Messages[:index]
 	t.resetAgentSession()
 	a.finishMessageEdit(tab)
 	a.dispatchQueuedMessage(tab, t, msg)
+}
+
+func (a *App) deleteThreadMessage(t *Thread, m *Message) {
+	if a == nil || t == nil || m == nil || m.ThinkingLive {
+		return
+	}
+	if !t.IsDemo {
+		if _, err := a.ensureEngineThread(t); err != nil {
+			a.reportMutationFailure(t, err)
+			return
+		}
+	}
+	if _, err := a.workspaceMutator().DeleteMessage(context.Background(), t.ID, m.ID); err != nil {
+		a.reportMutationFailure(t, err)
+		return
+	}
+	a.renderThreadFromEngine(t.ID)
+	a.markChat()
+	a.markSidebar()
 }
 
 func (a *App) editHistory(t *Thread, target *Message, text string) *handoffInput {
@@ -160,6 +186,10 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 					a.beginMessageEdit(pane, tab, t, m)
 				})
 			}
+			components.IconButton(pal, a.t("chat.deleteMessage"), icons.trash, false).Key("delete-user-" + key).OnClick(func() {
+				a.deleteThreadMessage(t, m)
+				a.Sync()
+			})
 		})
 	})
 }

@@ -83,11 +83,8 @@ func (a *App) onEngineEvent(ev core.Event) {
 	case "approval.requested":
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
-				th := a.threadByID(ap.ThreadID)
 				a.renderThreadFromEngine(ap.ThreadID)
-				th = a.threadByID(ap.ThreadID)
-				if th != nil && !th.IsDemo {
-					renderEngineApprovalRequested(th, ap)
+				if th := a.threadByID(ap.ThreadID); th != nil {
 					th.touchActivity()
 					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
 				}
@@ -104,9 +101,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
 				a.renderThreadFromEngine(ap.ThreadID)
-				if th := a.threadByID(ap.ThreadID); th != nil && !th.IsDemo {
-					renderEngineApprovalResolved(th, ap)
-				}
 				a.markChat()
 				a.markSidebar()
 			})
@@ -121,10 +115,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 		a.postOnUI(func() {
 			if tid != "" {
 				a.renderThreadFromEngine(tid)
-				if th := a.threadByID(tid); th != nil && !th.IsDemo {
-					a.markLegacyEngineQuestionsResolved(th)
-					th.refreshRequestStatus()
-				}
 			}
 			a.markChat()
 			a.markSidebar()
@@ -270,39 +260,6 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 				a.markChat()
 			}
 		})
-	}
-}
-
-// markLegacyEngineQuestionsResolved handles UI-built question cards that were
-// mirrored into Engine before the first Engine projection assigned IDs.
-func (a *App) markLegacyEngineQuestionsResolved(th *Thread) {
-	if a == nil || th == nil {
-		return
-	}
-	canonical, err := a.workspaceReader().ThreadByID(th.ID)
-	if err != nil {
-		return
-	}
-	pending := make(map[string]bool)
-	for _, m := range canonical.Messages {
-		for _, q := range m.Questions {
-			pending[q.ID] = true
-		}
-	}
-	for _, m := range th.Messages {
-		if m == nil {
-			continue
-		}
-		for _, card := range m.questionCards() {
-			if card == nil || card.engineQuestionID != "" || card.Submitted || card.Skipped {
-				continue
-			}
-			if !pending[questionCardID(m, card)] && !pending[card.QuestionID] {
-				if card.ReplyAsMessage || card.Responder != nil && !card.Responder.Pending() {
-					card.Submitted = true
-				}
-			}
-		}
 	}
 }
 

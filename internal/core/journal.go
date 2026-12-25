@@ -198,7 +198,15 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 	for i := range th.Messages {
 		m := &th.Messages[i]
 		if frame.QuestionID != "" {
-			m.Questions = slices.DeleteFunc(m.Questions, func(q Questionnaire) bool { return q.runnerID == frame.QuestionID })
+			var removed []Questionnaire
+			m.Questions = slices.DeleteFunc(m.Questions, func(q Questionnaire) bool {
+				if q.runnerID == frame.QuestionID {
+					removed = append(removed, q)
+					return true
+				}
+				return false
+			})
+			e.recordSkippedQuestionsLocked(threadID, m, removed)
 		}
 		pending = pending || m.hasPendingQuestion()
 	}

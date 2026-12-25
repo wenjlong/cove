@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"cove/internal/agent"
 )
@@ -122,19 +123,34 @@ func isAsyncQuestionID(id string) bool {
 }
 
 func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string, in AnswerQuestionInput) error {
+	_, err := e.ResolveQuestion(ctx, threadID, questionID, in)
+	return err
+}
+
+// ResolveQuestion answers, cancels, or dismisses a pending questionnaire and
+// returns the canonical transcript message carrying the committed history.
+func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID string, in AnswerQuestionInput) (Message, error) {
 	if strings.HasSuffix(questionID, "-text") || isAsyncQuestionID(questionID) {
-		_, err := e.sendMessage(ctx, threadID, SendMessageInput{}, questionID, in)
-		return err
+		targetID := e.questionMessageID(threadID, questionID)
+		if _, err := e.sendMessage(ctx, threadID, SendMessageInput{}, questionID, in); err != nil {
+			return Message{}, err
+		}
+		if targetID != "" {
+			if msg, err := e.WorkspaceThreadMessageByID(threadID, targetID); err == nil {
+				return msg, nil
+			}
+		}
+		return Message{}, nil
 	}
 	e.mu.Lock()
 	thread := e.findThreadLocked(threadID)
 	if thread == nil {
 		e.mu.Unlock()
-		return ErrThreadNotFound
+		return Message{}, ErrThreadNotFound
 	}
 	if len(thread.Messages) == 0 {
 		e.mu.Unlock()
-		return ErrQuestionClosed
+		return Message{}, ErrQuestionClosed
 	}
 	otherLabel := e.localizeLocked("chat.questionOther")
 	for mi := len(thread.Messages) - 1; mi >= 0; mi-- {
@@ -148,7 +164,7 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 			}
 			if !in.Validate(question.Items, question.CanCancel) {
 				e.mu.Unlock()
-				return ErrQuestionAnswer
+				return Message{}, ErrQuestionAnswer
 			}
 			var handle *agent.RunHandle
 			if run := e.activeRuns[threadID]; run != nil {
@@ -156,21 +172,79 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 			}
 			if !question.replyWithOther(handle, in, otherLabel) {
 				e.mu.Unlock()
-				return ErrQuestionClosed
+				return Message{}, ErrQuestionClosed
 			}
 			// Copy before mutation: thread detail can be encoding a previous snapshot.
 			message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
+			message.QuestionHistory = append(message.QuestionHistory, questionHistoryEntry(question, in.Answers, in.Cancel))
 			e.bumpMessageRevision(threadID, message.ID)
 			if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 				thread.Status = "running"
 			}
+			thread.UpdatedAt = time.Now().UTC()
+			_ = e.persistThreadMessagesLocked(thread)
+			_ = e.persistLocked()
+			messageID := message.ID
 			e.mu.Unlock()
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
-			return nil
+			if canonical, err := e.WorkspaceThreadMessageByID(threadID, messageID); err == nil {
+				return canonical, nil
+			}
+			return Message{ID: messageID}, nil
 		}
 	}
 	e.mu.Unlock()
-	return ErrQuestionClosed
+	return Message{}, ErrQuestionClosed
+}
+
+func (e *Engine) questionMessageID(threadID, questionID string) string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		return ""
+	}
+	for mi := len(th.Messages) - 1; mi >= 0; mi-- {
+		msg := &th.Messages[mi]
+		for _, q := range msg.Questions {
+			if q.ID == questionID {
+				return msg.ID
+			}
+		}
+	}
+	if len(th.Messages) > 0 && strings.HasSuffix(questionID, "-text") {
+		return th.Messages[len(th.Messages)-1].ID
+	}
+	return ""
+}
+
+func questionHistoryEntry(q Questionnaire, answers []agent.QuestionAnswer, cancel bool) QuestionHistoryEntry {
+	entry := QuestionHistoryEntry{
+		ID:        q.ID,
+		Items:     agent.PublicQuestions(q.Items),
+		Echo:      q.Echo,
+		Async:     q.Async,
+		Submitted: !cancel,
+		Skipped:   cancel,
+	}
+	if !cancel {
+		entry.Answers = agent.PublicAnswers(q.Items, answers)
+	}
+	return entry
+}
+
+// recordSkippedQuestionsLocked records every pending question in removed as
+// dismissed history and preserves the message's canonical history order.
+func (e *Engine) recordSkippedQuestionsLocked(threadID string, msg *Message, removed []Questionnaire) {
+	if msg == nil || len(removed) == 0 {
+		return
+	}
+	for _, q := range removed {
+		msg.QuestionHistory = append(msg.QuestionHistory, questionHistoryEntry(q, nil, true))
+	}
+	if threadID != "" {
+		e.bumpMessageRevision(threadID, msg.ID)
+	}
 }
 
 func (q Questionnaire) pending() bool {
@@ -252,34 +326,38 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		ev.QuestionRequest.Reply(nil)
 	}
 	pending := make([]Questionnaire, 0, len(message.Questions))
+	var removed []Questionnaire
 	for _, q := range message.Questions {
 		if q.pending() {
 			pending = append(pending, q)
+		} else {
+			removed = append(removed, q)
 		}
 	}
 	message.Questions = pending
+	e.recordSkippedQuestionsLocked(thread.ID, message, removed)
 	if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
 		thread.Status = "running"
 	}
 	return Questionnaire{}, false
 }
 
-func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, error) {
+func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, Questionnaire, error) {
 	for i, q := range m.Questions {
 		if !q.Async || q.ID != id {
 			continue
 		}
 		if !in.Validate(q.Items, true) {
-			return "", ErrQuestionAnswer
+			return "", Questionnaire{}, ErrQuestionAnswer
 		}
 		text := agent.FormatAsyncReply(q.Items, in.Answers)
 		if !in.Cancel && strings.TrimSpace(text) == "" {
-			return "", ErrQuestionAnswer
+			return "", Questionnaire{}, ErrQuestionAnswer
 		}
 		m.Questions = slices.Delete(slices.Clone(m.Questions), i, i+1)
-		return text, nil
+		return text, q, nil
 	}
-	return "", ErrQuestionClosed
+	return "", Questionnaire{}, ErrQuestionClosed
 }
 
 // AddAsyncQuestion leaves the original text intact for older clients. The

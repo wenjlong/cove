@@ -21,6 +21,7 @@ type workspaceReader interface {
 	ThreadHeaderByID(threadID string) (core.Thread, error)
 	ThreadMessageIDs(threadID string) []string
 	ThreadMessageByID(threadID, messageID string) (core.Message, error)
+	PendingApprovals(threadID string) []core.Approval
 	HasThread(threadID string) bool
 	IndexRevision() uint64
 	ThreadRevision(threadID string) uint64
@@ -57,8 +58,11 @@ type workspaceMutator interface {
 	DeleteThread(ctx context.Context, threadID string, removeWorktree, discardIgnored bool) error
 
 	SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error)
-	AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error
-	ResolveApproval(approvalID, decision string) (core.Approval, error)
+	EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error)
+	RetryMessage(ctx context.Context, threadID, messageID string, in core.RetryMessageInput) (core.Thread, error)
+	DeleteMessage(ctx context.Context, threadID, messageID string) (core.Thread, error)
+	AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) (core.Message, error)
+	ResolveApproval(ctx context.Context, threadID, approvalID, decision string) (core.Approval, error)
 	UpdateQueue(ctx context.Context, threadID, messageID string, action engineQueueOp) (bool, error)
 	MoveQueuedMessage(ctx context.Context, threadID, messageID string, index int) (bool, error)
 	ClearQueue(ctx context.Context, threadID string) (bool, error)
@@ -429,15 +433,47 @@ func (w *engineWorkspaceAdapter) SendMessage(ctx context.Context, threadID strin
 	return eng.SendMessage(normalizeWorkspaceContext(ctx), threadID, in)
 }
 
-func (w *engineWorkspaceAdapter) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {
+func (w *engineWorkspaceAdapter) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {
 	eng, err := w.active()
 	if err != nil {
-		return err
+		return core.Thread{}, err
 	}
-	return eng.AnswerQuestion(normalizeWorkspaceContext(ctx), threadID, questionID, in)
+	return eng.EditMessage(normalizeWorkspaceContext(ctx), threadID, messageID, in)
 }
 
-func (w *engineWorkspaceAdapter) ResolveApproval(approvalID, decision string) (core.Approval, error) {
+func (w *engineWorkspaceAdapter) RetryMessage(ctx context.Context, threadID, messageID string, in core.RetryMessageInput) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	return eng.RetryMessage(normalizeWorkspaceContext(ctx), threadID, messageID, in)
+}
+
+func (w *engineWorkspaceAdapter) DeleteMessage(ctx context.Context, threadID, messageID string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	return eng.DeleteMessage(normalizeWorkspaceContext(ctx), threadID, messageID)
+}
+
+func (w *engineWorkspaceAdapter) PendingApprovals(threadID string) []core.Approval {
+	eng, err := w.active()
+	if err != nil {
+		return nil
+	}
+	return eng.PendingApprovals(threadID)
+}
+
+func (w *engineWorkspaceAdapter) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) (core.Message, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Message{}, err
+	}
+	return eng.ResolveQuestion(normalizeWorkspaceContext(ctx), threadID, questionID, in)
+}
+
+func (w *engineWorkspaceAdapter) ResolveApproval(ctx context.Context, threadID, approvalID, decision string) (core.Approval, error) {
 	eng, err := w.active()
 	if err != nil {
 		return core.Approval{}, err

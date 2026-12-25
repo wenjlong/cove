@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -367,8 +368,12 @@ func (e *Engine) closeLocked() error {
 					if msg.Outcome == "" {
 						msg.Outcome = string(agent.TurnCancelled)
 					}
-					cancelPendingQuestions(msg.Questions)
+					removed := slices.Clone(msg.Questions)
+					cancelPendingQuestions(removed)
 					msg.Questions = nil
+					if len(removed) > 0 {
+						e.recordSkippedQuestionsLocked(id, msg, removed)
+					}
 				}
 				th.Status = "ready"
 				th.Tasks = nil
@@ -1124,13 +1129,18 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	if isAsyncQuestionID(questionID) && len(th.Messages) > 0 {
 		answered := false
 		for mi := len(th.Messages) - 1; mi >= 0; mi-- {
-			t, qErr := th.Messages[mi].takeAsyncAnswer(questionID, answer)
+			replyText, resolvedQ, qErr := th.Messages[mi].takeAsyncAnswer(questionID, answer)
 			if qErr == ErrQuestionClosed {
 				continue
 			}
-			text, err = t, qErr
+			err = qErr
 			answered = true
 			answeredMessageID = th.Messages[mi].ID
+			if qErr == nil {
+				text = replyText
+				th.Messages[mi].QuestionHistory = append(th.Messages[mi].QuestionHistory,
+					questionHistoryEntry(resolvedQ, answer.Answers, answer.Cancel))
+			}
 			break
 		}
 		if !answered {
@@ -1142,12 +1152,13 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		}
 		e.bumpMessageRevision(threadID, answeredMessageID)
 		if answer.Cancel {
+			_ = e.persistThreadMessagesLocked(th)
+			_ = e.persistLocked()
 			e.mu.Unlock()
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 			return Message{}, nil
 		}
 		resolvedQuestion = true
-		in.Text = text
 	} else if questionID != "" {
 		message, ok := textQuestionMessage(th)
 		if !ok || e.activeRuns[threadID] != nil || message.Questions[0].ID != questionID {
@@ -1160,6 +1171,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			return Message{}, ErrQuestionAnswer
 		}
 		text = agent.FormatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
+		realLast := &th.Messages[len(th.Messages)-1]
+		realLast.QuestionHistory = append(realLast.QuestionHistory,
+			questionHistoryEntry(question, answer.Answers, false))
+		e.bumpMessageRevision(threadID, realLast.ID)
 		resolvedQuestion = true
 	} else if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
 		e.mu.Unlock()
@@ -1239,9 +1254,10 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	// Optional questions stay actionable only on the latest reply.
 	if n := len(th.Messages); n > 0 {
 		if len(th.Messages[n-1].Questions) > 0 {
-			e.bumpMessageRevision(threadID, th.Messages[n-1].ID)
+			removed := slices.Clone(th.Messages[n-1].Questions)
+			th.Messages[n-1].Questions = nil
+			e.recordSkippedQuestionsLocked(threadID, &th.Messages[n-1], removed)
 		}
-		th.Messages[n-1].Questions = nil
 	}
 	th.Messages = append(th.Messages, userMsg, assistantMsg)
 	e.bumpMessageRevision(threadID, userMsg.ID)
@@ -1434,9 +1450,14 @@ func (e *Engine) CancelThread(threadID string) error {
 	if len(th.Messages) > 0 {
 		message := &th.Messages[len(th.Messages)-1]
 		message.IsStreaming = false
-		cancelPendingQuestions(message.Questions)
+		removed := slices.Clone(message.Questions)
+		cancelPendingQuestions(removed)
 		message.Questions = nil
-		e.bumpMessageRevision(threadID, message.ID)
+		if len(removed) > 0 {
+			e.recordSkippedQuestionsLocked(threadID, message, removed)
+		} else {
+			e.bumpMessageRevision(threadID, message.ID)
+		}
 	}
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
@@ -1681,14 +1702,42 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	if hookID == "" {
 		hookID = approvalID
 	}
-	var handle *agent.RunHandle
+		var handle *agent.RunHandle
 	if run := e.activeRuns[threadID]; run != nil {
 		handle = run.handle
 	}
 	hs := e.hookServer
 	resolved := *target
+	outcome := "approved"
+	if norm == "denied" {
+		outcome = "denied"
+	}
 
 	if th := e.findThreadLocked(threadID); th != nil {
+		historyMessageID := target.MessageID
+		var msg *Message
+		for i := range th.Messages {
+			if th.Messages[i].ID == historyMessageID {
+				msg = &th.Messages[i]
+				break
+			}
+		}
+		if msg == nil && len(th.Messages) > 0 {
+			msg = &th.Messages[len(th.Messages)-1]
+		}
+		if msg != nil {
+			msg.Approvals = append(msg.Approvals, config.SavedApproval{
+				ToolID: target.ToolID, Headline: target.Command, Decision: norm,
+			})
+			for i := range msg.Tools {
+				tool := &msg.Tools[i]
+				if target.ToolID != "" && tool.ID == target.ToolID ||
+					target.ToolID == "" && target.Command != "" && (tool.Command == target.Command || tool.Label == target.Command) {
+					tool.Approval = outcome
+				}
+			}
+			e.bumpMessageRevision(threadID, msg.ID)
+		}
 		active := e.activeRuns[threadID] != nil
 		stillWaiting := e.hasPendingApprovalLocked(threadID) ||
 			len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion()
@@ -1711,6 +1760,8 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 			}
 		}
 		th.UpdatedAt = time.Now().UTC()
+		_ = e.persistThreadMessagesLocked(th)
+		_ = e.persistLocked()
 	}
 	runCount, pendCount := e.countsLocked()
 	notifier := e.notifier
@@ -1946,7 +1997,7 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 		if fb != nil && (ev.SessionToken != "" || !hasThread) && fb(ev) {
 			return
 		}
-		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command) {
+		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command, "") {
 			resolveDeny()
 		}
 	case strings.EqualFold(ev.EventName, "Stop"):
@@ -2029,7 +2080,7 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 	}
 }
 
-func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) bool {
+func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command, toolID string) bool {
 	if approvalID == "" {
 		approvalID = "appr-" + randomHex(4)
 	}
@@ -2065,6 +2116,15 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 		thSnap = &snap
 	}
 
+	messageID := assistantID
+	if messageID == "" {
+		if run := e.activeRuns[threadID]; run != nil {
+			messageID = run.messageID
+		}
+	}
+	if messageID == "" && th != nil && len(th.Messages) > 0 {
+		messageID = th.Messages[len(th.Messages)-1].ID
+	}
 	ap := &Approval{
 		ID:                   approvalID,
 		ThreadID:             threadID,
@@ -2075,6 +2135,8 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 		ToolName:             toolName,
 		Command:              command,
 		CreatedAt:            time.Now().UTC(),
+		MessageID:            messageID,
+		ToolID:               toolID,
 	}
 	e.approvals = append([]*Approval{ap}, e.approvals...)
 	runCount, pendCount := e.countsLocked()
@@ -2122,7 +2184,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		if cmd == "" {
 			cmd = strings.TrimSpace(ev.ApprovalHeadline)
 		}
-		e.registerApproval(threadID, assistantID, ev.ApprovalID, toolName, cmd)
+		e.registerApproval(threadID, assistantID, ev.ApprovalID, toolName, cmd, ev.ToolID)
 		return
 	}
 
@@ -2364,8 +2426,12 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		msg.IsStreaming = false
 		// Decline any pending blocking question responders before clearing
 		// msg.Questions so provider RPCs never hang after an error.
-		cancelPendingQuestions(msg.Questions)
+		removedQuestions := slices.Clone(msg.Questions)
+		cancelPendingQuestions(removedQuestions)
 		msg.Questions = nil
+		if len(removedQuestions) > 0 {
+			e.recordSkippedQuestionsLocked(threadID, msg, removedQuestions)
+		}
 		if ev.Err != "" {
 			if msg.Text != "" {
 				msg.Text += "\n\n"
@@ -2477,7 +2543,19 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 			q.response.Reply(nil)
 		}
 	}
-	message.Questions = slices.DeleteFunc(slices.Clone(message.Questions), func(q Questionnaire) bool { return !q.Async || run.outcome != "" || advance })
+	var keptQuestions []Questionnaire
+	var removedQuestions []Questionnaire
+	for _, q := range message.Questions {
+		if !q.Async || run.outcome != "" || advance {
+			removedQuestions = append(removedQuestions, q)
+		} else {
+			keptQuestions = append(keptQuestions, q)
+		}
+	}
+	message.Questions = keptQuestions
+	if len(removedQuestions) > 0 {
+		e.recordSkippedQuestionsLocked(threadID, message, removedQuestions)
+	}
 	th.UpdatedAt = time.Now().UTC()
 	e.bumpMessageRevision(threadID, message.ID)
 	var (
@@ -2689,6 +2767,13 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				prNumber = sm.CreatedPR.Number
 				prURL = sm.CreatedPR.URL
 			}
+			var questionHistory []QuestionHistoryEntry
+			var legacyQuestions []byte
+			if len(sm.Questions) > 0 {
+				if parseErr := json.Unmarshal(sm.Questions, &questionHistory); parseErr != nil {
+					legacyQuestions = slices.Clone(sm.Questions)
+				}
+			}
 			msgs = append(msgs, Message{
 				saved:             &sm,
 				ID:                sm.ID,
@@ -2700,7 +2785,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				ChangedFiles:      changedFiles,
 				CI:                slices.Clone(sm.CI),
 				Approvals:         append([]config.SavedApproval(nil), sm.Approvals...),
-				SavedQuestions:    slices.Clone(sm.Questions),
+				QuestionHistory:   questionHistory,
+				SavedQuestions:    legacyQuestions,
 				BackgroundRun:     sm.BackgroundRun,
 				ReasoningDuration: sm.ReasoningDuration,
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
@@ -2973,7 +3059,11 @@ func (e *Engine) savedThreadMessagesLocked(th *Thread) []config.SavedMessage {
 			pending = active.journal
 		}
 		var questions []byte
-		if len(m.SavedQuestions) > 0 {
+		if len(m.QuestionHistory) > 0 {
+			if raw, marshalErr := json.Marshal(m.QuestionHistory); marshalErr == nil {
+				questions = raw
+			}
+		} else if len(m.SavedQuestions) > 0 {
 			questions = slices.Clone(m.SavedQuestions)
 		}
 		saved = append(saved, config.SavedMessage{

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"cove/internal/agent"
+	"cove/internal/core"
 )
 
 // History contains presentation data only. A fresh responder can only come from
@@ -44,6 +45,35 @@ func (m *Message) savedQuestions() json.RawMessage {
 	}
 	data, _ := json.Marshal(saved)
 	return data
+}
+
+// questionHistoryFromView converts settled desktop question cards into the
+// canonical typed history shape for workspace registration and persistence.
+func (m *Message) questionHistoryFromView() []core.QuestionHistoryEntry {
+	if m == nil {
+		return nil
+	}
+	var out []core.QuestionHistoryEntry
+	for _, c := range m.questionCards() {
+		if c == nil || (!c.Submitted && !c.Skipped) {
+			continue
+		}
+		entry := core.QuestionHistoryEntry{
+			ID:        questionCardID(m, c),
+			Items:     agent.PublicQuestions(c.Questions),
+			Submitted: c.Submitted,
+			Skipped:   c.Skipped,
+			Async:     c.ReplyAsMessage,
+			Echo:      c.SourceText,
+			Offset:    c.offset,
+			ToolIndex: c.toolIndex,
+		}
+		if c.Submitted {
+			entry.Answers = agent.PublicAnswers(entry.Items, c.questionAnswers())
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func (m *Message) restoreQuestions(data json.RawMessage) {

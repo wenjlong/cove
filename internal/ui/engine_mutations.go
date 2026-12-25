@@ -145,6 +145,7 @@ func engineMessagesFromView(th *Thread) []core.Message {
 			continue
 		}
 		message := engineMessageFromView(m)
+		message.QuestionHistory = m.questionHistoryFromView()
 		last := m == th.Messages[len(th.Messages)-1]
 		if last || th.background != nil {
 			for _, card := range th.pendingQuestionCards(m) {
@@ -219,7 +220,6 @@ func engineMessageFromView(m *Message) core.Message {
 		WorkDuration:   m.WorkDuration,
 		HandoffFrom:    string(m.HandoffFrom),
 		HandoffTo:      string(m.HandoffTo),
-		SavedQuestions: append([]byte(nil), m.savedQuestions()...),
 	}
 	if m.backgroundRun != nil {
 		run := *m.backgroundRun
@@ -678,8 +678,8 @@ func (a *App) persistEngineThreadUpdate(t *Thread, in core.UpdateThreadInput) (c
 	return updated, true
 }
 
-// engineSidecarsFromMessage returns the persisted presentation metadata the
-// desktop hooks/sidecars attach to a transcript message.
+// engineSidecarPatch returns the persisted presentation metadata for turn
+// diffs, CI/PR badges, and attachment-owned cards.
 func engineSidecarPatch(m *Message) core.MessagePatch {
 	if m == nil {
 		return core.MessagePatch{}
@@ -707,31 +707,6 @@ func engineSidecarPatch(m *Message) core.MessagePatch {
 			}
 		}
 	}
-	if rawQuestions := m.savedQuestions(); len(rawQuestions) > 0 {
-		questions := append([]byte(nil), rawQuestions...)
-		patch.SavedQuestions = &questions
-	}
-	var approvals []config.SavedApproval
-	for _, card := range m.Approvals {
-		if card == nil {
-			continue
-		}
-		var decision string
-		switch card.State {
-		case ApprovalApproved:
-			decision = "approved"
-		case ApprovalDenied:
-			decision = "denied"
-		case ApprovalCancelled:
-			decision = "cancelled"
-		default:
-			continue
-		}
-		approvals = append(approvals, config.SavedApproval{ToolID: card.ToolID, Headline: card.Headline, Decision: decision})
-	}
-	if len(approvals) > 0 {
-		patch.Approvals = &approvals
-	}
 	return patch
 }
 
@@ -743,7 +718,7 @@ func (a *App) persistEngineMessageSidecars(t *Thread, msg *Message) {
 		return
 	}
 	patch := engineSidecarPatch(msg)
-	if patch.ChangedFiles == nil && patch.CI == nil && patch.CreatedPR == nil && patch.SavedQuestions == nil && patch.Approvals == nil {
+	if patch.ChangedFiles == nil && patch.CI == nil && patch.CreatedPR == nil {
 		return
 	}
 	a.muteEngineEcho(func() {

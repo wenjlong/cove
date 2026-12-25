@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
 )
@@ -231,8 +232,20 @@ func (w *compositeWorkspace) RenameThread(ctx context.Context, threadID, customT
 	return w.routeThread(threadID).RenameThread(ctx, threadID, customTitle)
 }
 
+func (w *compositeWorkspace) SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadGeneratedTitle(ctx, threadID, title)
+}
+
 func (w *compositeWorkspace) SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error) {
 	return w.routeThread(threadID).SetThreadModel(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) SetThreadServiceTier(ctx context.Context, threadID, tier string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadServiceTier(ctx, threadID, tier)
+}
+
+func (w *compositeWorkspace) SetThreadContextWindow(ctx context.Context, threadID, windowID string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadContextWindow(ctx, threadID, windowID)
 }
 
 func (w *compositeWorkspace) SetThreadPermission(ctx context.Context, threadID, mode string) (core.Thread, error) {
@@ -243,6 +256,14 @@ func (w *compositeWorkspace) SetThreadSession(ctx context.Context, threadID, ses
 	return w.routeThread(threadID).SetThreadSession(ctx, threadID, sessionID, forkPending)
 }
 
+func (w *compositeWorkspace) SetThreadHandoff(ctx context.Context, threadID string, in threadHandoff) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadHandoff(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadGoal(ctx, threadID, goal)
+}
+
 func (w *compositeWorkspace) SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error) {
 	return w.routeThread(threadID).SetThreadUnread(ctx, threadID, unread)
 }
@@ -251,8 +272,8 @@ func (w *compositeWorkspace) SetThreadPinned(ctx context.Context, threadID strin
 	return w.routeThread(threadID).SetThreadPinned(ctx, threadID, pinned)
 }
 
-func (w *compositeWorkspace) SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
-	return w.routeThread(threadID).SetThreadGoal(ctx, threadID, goal)
+func (w *compositeWorkspace) ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (core.Thread, error) {
+	return w.routeThread(threadID).ApplyThreadSessionConfig(ctx, threadID, in)
 }
 
 func (w *compositeWorkspace) SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error) {

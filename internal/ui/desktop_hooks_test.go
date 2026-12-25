@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,26 +14,32 @@ import (
 )
 
 func TestDesktopGoalStatusHookUpdatesSidecarView(t *testing.T) {
-	app, tester := newHeadlessApp(false, "en")
+	th := &Thread{
+		ID: "th-goal-hook", IsDemo: false, Workspace: WorkspaceQuick, Provider: ProviderCodex,
+		SessionID: "sess-1", Status: StatusReady,
+	}
+	app, tester := newWorkspaceHeadlessApp(t, false, "en", th)
 	defer app.Close()
-	th := app.activeThread()
-	th.IsDemo = false
-	th.Workspace = WorkspaceQuick
-	th.Provider = ProviderCodex
-	th.SessionID = "sess-1"
+	th = app.threadByID(th.ID)
 	th.pendingGoal = "goal.pause"
 	th.resumeOnQuota = true
 	app.Sync()
 	tester.Frame()
 
-	eng := app.ensureEngine()
+	ctx := context.Background()
 	oldGoal := &agent.Goal{ID: "g-1", Objective: "Old objective", Status: "active"}
-	th.goal = oldGoal
+	oldSaved := config.SavedGoal(*oldGoal)
+	app.muteEngineEcho(func() {
+		if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &oldSaved); err != nil {
+			t.Fatalf("SetThreadGoal seed: %v", err)
+		}
+	})
+	app.renderThreadFromEngine(th.ID)
 	newGoal := &agent.Goal{ID: "g-2", Objective: "Ship hooks", Status: "active"}
 	saved := config.SavedGoal(*newGoal)
 	app.muteEngineEcho(func() {
-		if _, err := eng.PatchThread(th.ID, core.ThreadPatch{Goal: &saved}); err != nil {
-			t.Fatalf("PatchThread goal: %v", err)
+		if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &saved); err != nil {
+			t.Fatalf("SetThreadGoal new: %v", err)
 		}
 	})
 	beforeRev := th.goalRev.Peek()

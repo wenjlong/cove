@@ -1356,7 +1356,11 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 func TestModelPickerPopoverAndPropagation(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	origThread := app.activeThread()
-	origThread.SessionID = "claude-sess-orig"
+	app.setThreadSession(origThread, "claude-sess-orig")
+	if origThread.SessionID != "claude-sess-orig" {
+		t.Fatalf("seeding session through workspace seam failed: %q", origThread.SessionID)
+	}
+	tester.Frame()
 
 	// 1. Active session is bound to Claude: clicking "Claude ▾" shows Claude models
 	//    with Thinking effort submenu + handoff row.

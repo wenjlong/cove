@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
 )
@@ -40,12 +41,16 @@ type workspaceMutator interface {
 	RegisterThread(ctx context.Context, in core.Thread) (core.Thread, error)
 	UpdateThread(ctx context.Context, threadID string, in core.UpdateThreadInput) (core.Thread, error)
 	RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error)
+	SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (core.Thread, error)
 	SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error)
+	SetThreadServiceTier(ctx context.Context, threadID, tier string) (core.Thread, error)
+	SetThreadContextWindow(ctx context.Context, threadID, windowID string) (core.Thread, error)
 	SetThreadPermission(ctx context.Context, threadID, mode string) (core.Thread, error)
 	SetThreadSession(ctx context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error)
+	SetThreadHandoff(ctx context.Context, threadID string, in threadHandoff) (core.Thread, error)
+	SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error)
 	SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error)
 	SetThreadPinned(ctx context.Context, threadID string, pinned bool) (core.Thread, error)
-	SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error)
 	SetThreadBranch(ctx context.Context, threadID, branch string) (core.Thread, error)
 	SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error)
 	SetThreadReviewNotes(ctx context.Context, threadID string, notes []config.SavedReviewNote) (core.Thread, error)
@@ -54,6 +59,7 @@ type workspaceMutator interface {
 	RecordMessageCIWatch(ctx context.Context, threadID, messageID string, watch config.SavedCI) (core.Message, error)
 	SetMessageCreatedPR(ctx context.Context, threadID, messageID string, pr *config.SavedPRBadge) (core.Message, error)
 	SetMessageApprovals(ctx context.Context, threadID, messageID string, approvals []config.SavedApproval) (core.Message, error)
+	ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (core.Thread, error)
 	UpdateThreadPermissions(threadID string, permissions []core.PermissionOption) bool
 	SetThreadCacheGeneration(threadID, generation string)
 	PatchThread(threadID string, in core.ThreadPatch) (core.Thread, error)
@@ -78,10 +84,16 @@ type workspaceMutator interface {
 }
 
 type threadModelSelection struct {
+	Provider    string
 	ModelID     string
 	ModelLabel  string
 	Effort      string
 	ServiceTier string
+}
+
+type threadHandoff struct {
+	Source string
+	Goal   string
 }
 
 // workspace combines the read and mutation seams. Views depend only on
@@ -311,50 +323,136 @@ func (w *engineWorkspaceAdapter) UpdateThread(ctx context.Context, threadID stri
 }
 
 func (w *engineWorkspaceAdapter) RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error) {
-	title := customTitle
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{CustomTitle: &title})
-}
-
-func (w *engineWorkspaceAdapter) SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error) {
-	tier := in.ServiceTier
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{
-		ModelID: in.ModelID, ModelLabel: in.ModelLabel, Effort: in.Effort, ServiceTier: &tier,
-	})
-}
-
-func (w *engineWorkspaceAdapter) SetThreadPermission(ctx context.Context, threadID, mode string) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{PermissionMode: &mode})
-}
-
-func (w *engineWorkspaceAdapter) SetThreadSession(_ context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error) {
 	eng, err := w.active()
 	if err != nil {
 		return core.Thread{}, err
 	}
-	if _, err := eng.PatchThread(threadID, core.ThreadPatch{SessionID: &sessionID, ForkPending: &forkPending}); err != nil {
+	if _, err := eng.RenameThread(normalizeWorkspaceContext(ctx), threadID, customTitle); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadGeneratedTitle(normalizeWorkspaceContext(ctx), threadID, title); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadModel(normalizeWorkspaceContext(ctx), threadID, core.ThreadModelInput{
+		Provider: in.Provider, ModelID: in.ModelID, ModelLabel: in.ModelLabel, Effort: in.Effort, ServiceTier: in.ServiceTier,
+	}); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadServiceTier(ctx context.Context, threadID, tier string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadServiceTier(normalizeWorkspaceContext(ctx), threadID, tier); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadContextWindow(ctx context.Context, threadID, windowID string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadContextWindow(normalizeWorkspaceContext(ctx), threadID, windowID); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadPermission(ctx context.Context, threadID, mode string) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadPermission(normalizeWorkspaceContext(ctx), threadID, mode); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadSession(ctx context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadSession(normalizeWorkspaceContext(ctx), threadID, sessionID, forkPending); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadHandoff(ctx context.Context, threadID string, in threadHandoff) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadHandoff(normalizeWorkspaceContext(ctx), threadID, core.ThreadHandoffInput{
+		Source: in.Source, Goal: in.Goal,
+	}); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadGoal(normalizeWorkspaceContext(ctx), threadID, goal); err != nil {
 		return core.Thread{}, err
 	}
 	return w.canonicalThread(threadID)
 }
 
 func (w *engineWorkspaceAdapter) SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{Unread: &unread})
-}
-
-func (w *engineWorkspaceAdapter) SetThreadPinned(ctx context.Context, threadID string, pinned bool) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{Pinned: &pinned})
-}
-
-func (w *engineWorkspaceAdapter) SetThreadGoal(_ context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
 	eng, err := w.active()
 	if err != nil {
 		return core.Thread{}, err
 	}
-	patch := core.ThreadPatch{ClearGoal: goal == nil}
-	if goal != nil {
-		patch.Goal = goal
+	if _, err := eng.SetThreadUnread(normalizeWorkspaceContext(ctx), threadID, unread); err != nil {
+		return core.Thread{}, err
 	}
-	if _, err := eng.PatchThread(threadID, patch); err != nil {
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) SetThreadPinned(ctx context.Context, threadID string, pinned bool) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.SetThreadPinned(normalizeWorkspaceContext(ctx), threadID, pinned); err != nil {
+		return core.Thread{}, err
+	}
+	return w.canonicalThread(threadID)
+}
+
+func (w *engineWorkspaceAdapter) ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (core.Thread, error) {
+	eng, err := w.active()
+	if err != nil {
+		return core.Thread{}, err
+	}
+	if _, err := eng.ApplyThreadSessionConfig(normalizeWorkspaceContext(ctx), threadID, in); err != nil {
 		return core.Thread{}, err
 	}
 	return w.canonicalThread(threadID)

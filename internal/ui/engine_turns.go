@@ -93,11 +93,15 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 			if titleSrc == "" && len(atts) > 0 {
 				titleSrc = atts[0].Name
 			}
-			t.Title = promptTitle(titleSrc)
+			if !a.setThreadGeneratedTitleUI(t, promptTitle(titleSrc)) {
+				return true, false
+			}
 		}
 	}
 	if msg.PermissionMode != "" {
-		t.Mode = msg.PermissionMode
+		if !a.setThreadPermissionUI(t, string(msg.PermissionMode)) {
+			return true, false
+		}
 	}
 	eng := a.prepareEngineThreadForTurn(t)
 	if eng == nil {
@@ -112,7 +116,7 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 		return true, false
 	}
 	_ = eng
-	a.renderThreadFromEngine(t.ID)
+	a.reloadThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
 	if tab != nil {
 		tab.ForceScrollBottom = true

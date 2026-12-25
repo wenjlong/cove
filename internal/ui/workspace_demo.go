@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"reflect"
 	"slices"
@@ -615,56 +616,445 @@ func (w *demoWorkspaceAdapter) UpdateThread(_ context.Context, threadID string, 
 	return cloneCoreThreadView(th), nil
 }
 
-func (w *demoWorkspaceAdapter) RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{CustomTitle: &customTitle})
+func (w *demoWorkspaceAdapter) renameThreadLocked(th *core.Thread, customTitle string) (core.Thread, bool) {
+	title := strings.TrimSpace(customTitle)
+	if th.CustomTitle == title {
+		return cloneCoreThreadView(*th), false
+	}
+	th.CustomTitle = title
+	return cloneCoreThreadView(*th), true
 }
 
-func (w *demoWorkspaceAdapter) SetThreadModel(ctx context.Context, threadID string, in threadModelSelection) (core.Thread, error) {
-	tier := in.ServiceTier
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{ModelID: in.ModelID, ModelLabel: in.ModelLabel, Effort: in.Effort, ServiceTier: &tier})
-}
-
-func (w *demoWorkspaceAdapter) SetThreadPermission(ctx context.Context, threadID, mode string) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{PermissionMode: &mode})
-}
-
-func (w *demoWorkspaceAdapter) SetThreadSession(_ context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error) {
+func (w *demoWorkspaceAdapter) RenameThread(_ context.Context, threadID, customTitle string) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]
 	if !ok {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
-	th.SessionID = sessionID
-	th.ForkPending = forkPending
+	updated, changed := w.renameThreadLocked(&th, customTitle)
+	if changed {
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return updated, nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadGeneratedTitle(_ context.Context, threadID, title string) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	title = strings.TrimSpace(title)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.Title == title {
+		return cloneCoreThreadView(th), nil
+	}
+	th.Title = title
 	w.threads[threadID] = th
 	w.bumpThreadRevision(threadID)
 	return cloneCoreThreadView(th), nil
 }
 
-func (w *demoWorkspaceAdapter) SetThreadUnread(ctx context.Context, threadID string, unread bool) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{Unread: &unread})
+func demoModelLabel(provider agent.Provider, modelID, label, fallback string) string {
+	if label = strings.TrimSpace(label); label != "" {
+		return label
+	}
+	if modelID != "" {
+		return modelID
+	}
+	return fallback
 }
 
-func (w *demoWorkspaceAdapter) SetThreadPinned(ctx context.Context, threadID string, pinned bool) (core.Thread, error) {
-	return w.UpdateThread(ctx, threadID, core.UpdateThreadInput{Pinned: &pinned})
+func applyDemoThreadModel(th *core.Thread, in threadModelSelection) bool {
+	changed := false
+	provider := core.NormalizeProvider(th.Provider)
+	if raw := strings.TrimSpace(in.Provider); raw != "" {
+		next := core.NormalizeProvider(raw)
+		if next != provider {
+			provider = next
+			th.Provider = string(provider)
+			th.ServiceTier = ""
+			th.ServiceTiers = nil
+			th.CurrentTier = ""
+			th.ContextWindowID = ""
+			th.ContextOptions = nil
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+			th.PermissionMode = agent.NormalizePermissionMode(provider, th.PermissionMode)
+			changed = true
+		}
+	}
+	modelID := strings.TrimSpace(in.ModelID)
+	if th.ModelID != modelID {
+		th.ServiceTier = ""
+		if provider == agent.ProviderCodeBuddy {
+			th.ContextWindowID = ""
+			th.ContextOptions = nil
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+		}
+		th.ModelID = modelID
+		changed = true
+	}
+	if label := demoModelLabel(provider, modelID, in.ModelLabel, th.Model); th.Model != label {
+		th.Model = label
+		changed = true
+	}
+	if effort := strings.TrimSpace(in.Effort); th.Effort != effort {
+		th.Effort = effort
+		changed = true
+	}
+	if tier := strings.TrimSpace(in.ServiceTier); th.ServiceTier != tier {
+		th.ServiceTier = tier
+		changed = true
+	}
+	return changed
 }
 
-func (w *demoWorkspaceAdapter) SetThreadGoal(_ context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
+func (w *demoWorkspaceAdapter) SetThreadModel(_ context.Context, threadID string, in threadModelSelection) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	th, ok := w.threads[threadID]
 	if !ok {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
-	if goal == nil {
-		th.Goal = nil
-	} else {
-		cp := *goal
-		th.Goal = &cp
+	if applyDemoThreadModel(&th, in) {
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
 	}
-	w.threads[threadID] = th
-	w.bumpThreadRevision(threadID)
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadServiceTier(_ context.Context, threadID, tier string) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	tier = strings.TrimSpace(tier)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if tier != "" && len(th.ServiceTiers) > 0 && !agent.HasServiceTier(th.ServiceTiers, tier) {
+		return core.Thread{}, errors.New("service tier is not available for this thread")
+	}
+	if th.ServiceTier != tier {
+		th.ServiceTier = tier
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadContextWindow(_ context.Context, threadID, windowID string) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	windowID = strings.TrimSpace(windowID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if windowID != "" && th.ContextOptions != nil && len(th.ContextOptions.Choices) > 0 {
+		valid := false
+		for _, choice := range th.ContextOptions.Choices {
+			if strings.TrimSpace(choice.Value) == windowID {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return core.Thread{}, errors.New("context window choice is not available for this thread")
+		}
+	}
+	if th.ContextWindowID != windowID {
+		th.ContextWindowID = windowID
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadPermission(_ context.Context, threadID, mode string) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	next := agent.NormalizePermissionMode(core.NormalizeProvider(th.Provider), core.ParsePermissionMode(mode))
+	if th.PermissionMode != next {
+		th.PermissionMode = next
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadSession(_ context.Context, threadID, sessionID string, forkPending bool) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		forkPending = false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	changed := false
+	if th.SessionID != sessionID {
+		prev := th.SessionID
+		provider := core.NormalizeProvider(th.Provider)
+		th.SessionID = sessionID
+		if prev != "" && provider != agent.ProviderPi && provider != agent.ProviderZCode {
+			th.AvailableCommands = nil
+		}
+		th.Goal = nil
+		th.ServiceTiers = nil
+		th.CurrentTier = ""
+		th.ContextOptions = nil
+		if provider == agent.ProviderCodeBuddy {
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+		}
+		th.Permissions = nil
+		if prev != "" {
+			th.CacheGeneration = rand.Text()
+		}
+		changed = true
+	}
+	if th.ForkPending != forkPending {
+		th.ForkPending = forkPending
+		changed = true
+	}
+	if changed {
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadHandoff(_ context.Context, threadID string, in threadHandoff) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	source := strings.TrimSpace(in.Source)
+	goal := strings.TrimSpace(in.Goal)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if source != "" && source == th.ID {
+		return core.Thread{}, errors.New("handoff source cannot be the same thread")
+	}
+	if th.HandoffSource != source || th.HandoffGoal != goal {
+		th.HandoffSource = source
+		th.HandoffGoal = goal
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadGoal(_ context.Context, threadID string, goal *config.SavedGoal) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	var next *config.SavedGoal
+	if goal != nil {
+		cp := *goal
+		cp.ID = strings.TrimSpace(cp.ID)
+		cp.Objective = strings.TrimSpace(cp.Objective)
+		cp.Status = strings.TrimSpace(cp.Status)
+		provider := core.NormalizeProvider(th.Provider)
+		if prev := th.Goal; prev != nil && prev.ID == cp.ID && prev.Objective == cp.Objective &&
+			cp.TimeUsedSeconds == 0 && (provider == agent.ProviderClaude || provider == agent.ProviderOpenCode) {
+			cp.TimeUsedSeconds = prev.TimeUsedSeconds
+		}
+		next = &cp
+	}
+	prev := th.Goal
+	changed := (prev == nil) != (next == nil) || prev != nil && next != nil && *prev != *next
+	if changed {
+		th.Goal = next
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadUnread(_ context.Context, threadID string, unread bool) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.Unread != unread {
+		th.Unread = unread
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func (w *demoWorkspaceAdapter) SetThreadPinned(_ context.Context, threadID string, pinned bool) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if th.Pinned != pinned {
+		th.Pinned = pinned
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
+	return cloneCoreThreadView(th), nil
+}
+
+func cloneContextWindowConfig(in *agent.ContextWindowConfig) *agent.ContextWindowConfig {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.Choices = append([]agent.ContextWindowChoice(nil), in.Choices...)
+	return &cp
+}
+
+func contextWindowConfigEqual(a, b *agent.ContextWindowConfig) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if a.Current != b.Current || len(a.Choices) != len(b.Choices) {
+		return false
+	}
+	for i := range a.Choices {
+		if a.Choices[i] != b.Choices[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func applyDemoThreadSessionConfig(th *core.Thread, in agent.SessionConfig) bool {
+	changed := false
+	provider := core.NormalizeProvider(th.Provider)
+	if choices := agent.WorkspacePermissions(provider, in.Modes); len(choices) > 0 {
+		perms := core.ConvertPermissions(choices, func(key string) string { return key })
+		if len(th.Permissions) != len(perms) {
+			th.Permissions = perms
+			changed = true
+		} else {
+			for i := range perms {
+				if th.Permissions[i] != perms[i] {
+					th.Permissions = perms
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	tiers := append([]agent.ServiceTier(nil), in.ServiceTiers...)
+	current := strings.TrimSpace(in.CurrentTier)
+	if provider == agent.ProviderHermes {
+		if len(th.ServiceTiers) != len(tiers) || th.CurrentTier != current {
+			th.ServiceTiers = tiers
+			th.CurrentTier = current
+			changed = true
+		} else {
+			for i := range tiers {
+				if th.ServiceTiers[i] != tiers[i] {
+					th.ServiceTiers = tiers
+					th.CurrentTier = current
+					changed = true
+					break
+				}
+			}
+		}
+		if !agent.HasServiceTier(th.ServiceTiers, th.ServiceTier) && th.ServiceTier != "" {
+			th.ServiceTier = ""
+			changed = true
+		}
+	} else if len(tiers) > 0 || current != "" {
+		if len(th.ServiceTiers) != len(tiers) || th.CurrentTier != current {
+			th.ServiceTiers = tiers
+			th.CurrentTier = current
+			changed = true
+		} else {
+			for i := range tiers {
+				if th.ServiceTiers[i] != tiers[i] {
+					th.ServiceTiers = tiers
+					th.CurrentTier = current
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if provider == agent.ProviderCodeBuddy && in.ContextWindow != nil {
+		window := cloneContextWindowConfig(in.ContextWindow)
+		if !contextWindowConfigEqual(th.ContextOptions, window) {
+			th.ContextOptions = window
+			changed = true
+		}
+		if size, err := strconv.Atoi(strings.TrimSpace(window.Current)); err == nil && size > 0 && th.ContextWindow != size {
+			th.ContextWindow = size
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (w *demoWorkspaceAdapter) ApplyThreadSessionConfig(_ context.Context, threadID string, in agent.SessionConfig) (core.Thread, error) {
+	if w == nil {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	th, ok := w.threads[threadID]
+	if !ok {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	if applyDemoThreadSessionConfig(&th, in) {
+		w.threads[threadID] = th
+		w.bumpThreadRevision(threadID)
+	}
 	return cloneCoreThreadView(th), nil
 }
 

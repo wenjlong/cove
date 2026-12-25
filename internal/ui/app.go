@@ -2281,7 +2281,10 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 		}
 		tab.pendingSwitch = nil
 		tab.ComposerInput, tab.QuotedRefs, tab.Attachments = "", nil, nil
-		a.switchAgent(t, h)
+		if !a.switchAgent(t, h) {
+			a.Sync()
+			return
+		}
 		a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts, handoff: h})
 		a.Sync()
 		return
@@ -2529,8 +2532,8 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		}
 	}
 
-	if msg.PermissionMode != "" {
-		t.Mode = msg.PermissionMode
+	if msg.PermissionMode != "" && !a.setThreadPermissionUI(t, string(msg.PermissionMode)) {
+		return
 	}
 	displayText := formatPromptDisplay(text, msg.QuotedRefs)
 
@@ -2542,7 +2545,9 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			if titleSrc == "" && len(atts) > 0 {
 				titleSrc = atts[0].Name
 			}
-			t.Title = promptTitle(titleSrc)
+			if !a.setThreadGeneratedTitleUI(t, promptTitle(titleSrc)) {
+				return
+			}
 		}
 	}
 
@@ -3559,9 +3564,9 @@ func (a *App) togglePinThread(id string) {
 		return
 	}
 	next := !t.Pinned
-	if updated, err := a.withEngineThreadEchoMuted(func() (core.Thread, error) {
-		return a.workspaceMutator().SetThreadPinned(context.Background(), id, next)
-	}); err != nil {
+	if updated, ok := a.commitThreadMutation(t, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadPinned(context.Background(), id, next)
+	}); !ok {
 		return
 	} else {
 		t.Pinned = updated.Pinned

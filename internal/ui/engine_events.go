@@ -198,13 +198,9 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 			}
 		})
 	case agent.EventSession:
-		sessionID := strings.TrimSpace(ev.SessionID)
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
 				a.renderThreadFromEngine(threadID)
-				if sessionID != "" {
-					th.SessionID = sessionID
-				}
 				bumpSig(th.terminalRev)
 				bumpSig(th.sessionRev)
 				a.markChat()

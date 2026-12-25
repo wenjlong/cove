@@ -43,7 +43,7 @@ func (th *Thread) cancelLocalTurnForTest() {
 func (th *Thread) cancelTurnForTest() { th.cancelLocalTurnForTest() }
 
 func (a *App) remoteThreadForTest(th *Thread, _ map[string]string, includeDetail bool) core.Thread {
-	rec := engineThreadRecord(a, th)
+	rec := fixtureThreadRecord(a, th)
 	if !includeDetail {
 		rec.Messages = nil
 	} else {
@@ -55,39 +55,9 @@ func (a *App) remoteThreadForTest(th *Thread, _ map[string]string, includeDetail
 }
 
 func remoteMessageForTest(m *Message) core.Message {
-	cm := engineMessageFromView(m)
+	cm := fixtureMessageFromView(m)
 	cm.Tools = slices.DeleteFunc(cm.Tools, func(tool core.ToolCall) bool { return tool.Kind == "reasoning" })
 	return cm
-}
-
-func (a *App) seedEngineForTest(eng *core.Engine) {
-	if a == nil || eng == nil {
-		return
-	}
-	for i := len(a.repos()) - 1; i >= 0; i-- {
-		r := a.repos()[i]
-		if a.engineBackedRepo(r) {
-			eng.UpsertRepo(engineRepoRecord(r))
-		}
-	}
-	for i := len(a.threads()) - 1; i >= 0; i-- {
-		th := a.threads()[i]
-		if th == nil || !a.engineBackedThread(th) {
-			continue
-		}
-		_, _ = eng.RegisterDesktopThread(engineThreadRecord(a, th))
-		if !eng.HasActiveRun(th.ID) {
-			_ = eng.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-			ws := a.workspaceAdapter()
-			for _, q := range engineQueueMessagesFromView(th) {
-				if _, err := ws.AddQueuedMessage(context.Background(), th.ID, core.SendMessageInput{
-					Text: q.Text, QuotedFiles: q.QuotedFiles, PermissionMode: string(q.PermissionMode),
-				}); err != nil {
-					return
-				}
-			}
-		}
-	}
 }
 
 func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
@@ -98,13 +68,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	th.cancelLocalTurnForTest()
 	th.cancelPendingTUISync()
 	if len(th.Messages) > 0 {
-		// Keep synthetic legacy-path transcripts seeded through the workspace
-		// seam so diff/CI metadata mutations address canonical message IDs.
-		if err := a.ensureSeamThread(th); err == nil {
-			if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, engineMessagesFromView(th)); err == nil {
-				a.markThreadViewSynced(th.ID)
-			}
-		}
+		a.seedThreadViewForTest(th)
 	}
 	terminalDone := th.closeAgentTUI()
 	// A preview or failed launch can also hold a now-stale resume command.
@@ -328,7 +292,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 }
 
 func remoteToolForTest(item *ToolCallItem) core.ToolCall {
-	return engineToolFromView(item)
+	return fixtureToolFromView(item)
 }
 
 func (a *App) steerLocalRunImplForTest(tab *ChatTab, t *Thread, liveMsg *Message, prompt QueuedMessage) bool {

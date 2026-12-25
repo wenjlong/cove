@@ -692,35 +692,6 @@ func (a *App) engineThreadActive(t *Thread) bool {
 	return false
 }
 
-// updateEngineThreadFields sends desktop-originated thread metadata mutations
-// (title, pin, unread) through the Engine so persistence and paired-client
-// events stay canonical.
-func (a *App) updateEngineThreadFields(th *Thread, in core.UpdateThreadInput) (core.Thread, bool) {
-	if a == nil || th == nil || !a.engineBackedThread(th) {
-		return core.Thread{}, false
-	}
-	return a.persistEngineThreadUpdate(th, in)
-}
-
-// updateEngineThreadUnread sends explicit desktop unread changes through the
-// Engine, which owns canonical unread state and single-writer persistence.
-func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
-	updated, ok := a.updateEngineThreadFields(th, core.UpdateThreadInput{Unread: &unread})
-	if !ok {
-		return false
-	}
-	if cur := a.threadByID(th.ID); cur != nil {
-		cur.Unread = updated.Unread
-		cur.Status = uiThreadStatusFromCore(updated.Status)
-		if sc := a.sidecarStore().thread(cur.ID); sc != nil {
-			sc.ManualUnread = manual
-		}
-		a.markThreadViewSynced(cur.ID)
-		bumpSig(cur.turnRev)
-	}
-	return true
-}
-
 // deleteEngineThreadRecord removes a host-deleted thread from the Engine (when
 // present) so the Engine owns persistence and workspace.updated delivery.
 func (a *App) deleteEngineThreadRecord(threadID string) bool {

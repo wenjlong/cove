@@ -54,7 +54,10 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 	}
 	goal := &config.SavedGoal{ID: "g-1", Objective: "Ship it", Status: "active"}
 	sessionID, cacheGen := "session-1", "thread-gen-"
-	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sessionID, Goal: goal}); err != nil {
+	if _, err := eng.SetThreadSession(t.Context(), th.ID, sessionID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SetThreadGoal(t.Context(), th.ID, goal); err != nil {
 		t.Fatal(err)
 	}
 	eng.SetThreadCacheGeneration(th.ID, cacheGen)
@@ -217,8 +220,7 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
 	}
-	sess := "sess-1"
-	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sess}); err != nil {
+	if _, err := eng.SetThreadSession(t.Context(), th.ID, "sess-1", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "run"}); err != nil {
@@ -291,8 +293,10 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	goal := &config.SavedGoal{ID: "g1", Objective: "Finish", Status: "paused"}
-	sess := "sess"
-	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sess, Goal: goal}); err != nil {
+	if _, err := eng.SetThreadSession(t.Context(), th.ID, "sess", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SetThreadGoal(t.Context(), th.ID, goal); err != nil {
 		t.Fatal(err)
 	}
 	send := func(text string) agent.RunRequest {
@@ -327,8 +331,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	if req := send("/review something"); req.Prompt != "/review something" {
 		t.Fatalf("codex slash command was rewritten: %q", req.Prompt)
 	}
-	fork := true
-	if _, err := eng.PatchThread(th.ID, ThreadPatch{ForkPending: &fork}); err != nil {
+	if _, err := eng.SetThreadSession(t.Context(), th.ID, "sess", true); err != nil {
 		t.Fatal(err)
 	}
 	if req := send("/goal resume"); !req.ForkSession || req.SessionGoal != nil {
@@ -595,8 +598,7 @@ func TestEngineGoalEventUpdatesThreadGoalForMatchingSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess := "sess"
-	if _, err := eng.PatchThread(th.ID, ThreadPatch{SessionID: &sess}); err != nil {
+	if _, err := eng.SetThreadSession(t.Context(), th.ID, "sess", false); err != nil {
 		t.Fatal(err)
 	}
 	_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())

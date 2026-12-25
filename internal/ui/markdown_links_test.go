@@ -820,7 +820,6 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 		Messages:     []*Message{{ID: "m-1", Text: "参考 #42"}},
 	})
 	app1.ActiveThreadID = "th-1"
-	persistTestThread(t, app1, app1.threads()[0])
 	app1.savePreferences()
 
 	loaded, err := config.Load(prefsPath)

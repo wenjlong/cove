@@ -152,13 +152,9 @@ func TestWorkspaceUIReviewDiffApprovalPersistenceAndFailureFeedback(t *testing.T
 			defer app.Close()
 			_, seeded := seedMetadataUIWorkspace(t, app, "th-review", dir, "main", "")
 			threadID := seeded.ID
-			// Clear the PR-thread message so the review thread has a clean transcript.
-			if err := app.workspaceMutator().ReplaceThreadTranscript(threadID, []core.Message{{ID: "msg-review", Role: "assistant", Text: "Review me"}}); err != nil {
-				t.Fatalf("ReplaceThreadTranscript: %v", err)
-			}
 			app.renderThreadFromEngine(threadID)
 			th := app.threadByID(threadID)
-			frameUntil(t, tester, "review thread rendered", func() bool { return tester.HasText("Review me") })
+			frameUntil(t, tester, "review thread rendered", func() bool { return tester.HasText("Pushed changes") })
 			app.refreshThreadDiffsAsync(th, nil, false)
 			frameUntil(t, tester, "diff metadata canonical and rendered", func() bool {
 				cur, err := app.workspaceReader().ThreadByID(threadID)
@@ -199,7 +195,7 @@ func TestWorkspaceUIReviewDiffApprovalPersistenceAndFailureFeedback(t *testing.T
 			card := &ApprovalCard{ID: "ap-review", ToolID: "tool-1", Headline: "Run checks", State: ApprovalPending}
 			msg.Approvals = []*ApprovalCard{card}
 			app.applyApprovalDecision(th, msg, card, agent.ApprovalAllowOnce)
-			canonicalMsg, err := app.workspaceReader().ThreadMessageByID(threadID, "msg-review")
+			canonicalMsg, err := app.workspaceReader().ThreadMessageByID(threadID, "msg-"+threadID)
 			if err != nil || len(canonicalMsg.Approvals) != 1 || canonicalMsg.Approvals[0].Decision != "approved" {
 				t.Fatalf("canonical approval history = %+v, %v", canonicalMsg.Approvals, err)
 			}

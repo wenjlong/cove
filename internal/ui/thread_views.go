@@ -3,7 +3,10 @@ package coveui
 import (
 	"context"
 	"slices"
+	"strings"
 
+	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 )
 
@@ -249,6 +252,170 @@ func (a *App) installThreadView(th *Thread) *Thread {
 	return th
 }
 
+// initialThreadRecord builds the creation record for a newly created desktop
+// thread. Engine-owned threads start with an empty canonical transcript and
+// queue so the Engine turn path owns all subsequent transcript writes; Demo
+// Fixtures keep their initial transcript in the local adapter.
+func initialThreadRecord(a *App, th *Thread, includeTranscript bool) core.Thread {
+	repoName := ""
+	if a != nil {
+		if r := a.repoByID(th.RepoID); r != nil {
+			repoName = r.Name
+		}
+	}
+	status := "ready"
+	if th.Status == StatusWaiting {
+		status = "waiting"
+	}
+	prNumber, prURL := "", ""
+	if a != nil {
+		if pr := a.currentPR(th); pr != nil {
+			prNumber, prURL = pr.Number, pr.URL
+		}
+	}
+	record := core.Thread{
+		ID:                th.ID,
+		RepoID:            th.RepoID,
+		RepoName:          repoName,
+		Title:             th.Title,
+		CustomTitle:       th.CustomTitle,
+		Branch:            th.Branch,
+		BaseBranch:        th.BaseBranch,
+		WorktreePath:      th.WorktreePath,
+		Workspace:         string(th.Workspace),
+		Provider:          string(th.Provider),
+		Model:             th.ModelLabel,
+		ModelID:           th.ModelID,
+		Effort:            th.Effort,
+		ServiceTier:       th.ServiceTier,
+		ServiceTiers:      slices.Clone(th.ServiceTiers),
+		CurrentTier:       th.CurrentTier,
+		PermissionMode:    th.Mode,
+		SessionID:         th.SessionID,
+		ForkPending:       th.ForkPending,
+		ContextWindowID:   th.ContextWindowID,
+		ContextOptions:    th.ContextOptions,
+		ContextUsed:       th.ContextUsed,
+		ContextWindow:     th.ContextWindow,
+		Goal:              (*config.SavedGoal)(th.goal),
+		AvailableCommands: slices.Clone(th.AvailableCommands),
+		CacheGeneration:   th.cacheGeneration,
+		ImportedDir:       th.ImportedDir,
+		HandoffSource:     th.HandoffSource,
+		HandoffGoal:       th.HandoffGoal,
+		Unread:            th.Unread,
+		Pinned:            th.Pinned,
+		Status:            status,
+		UpdatedAt:         th.updatedAt,
+		PRNumber:          prNumber,
+		PRURL:             prURL,
+		ReviewNotes:       slices.Clone(th.ReviewNotes),
+		Tasks:             slices.Clone(th.tasks),
+		ExternalSource:    th.ExternalSource,
+		ExternalID:        th.ExternalID,
+		ExternalUpdatedAt: th.ExternalUpdatedAt,
+		ExternalMsgCount:  th.ExternalMsgCount,
+	}
+	if record.RepoName == "" && a != nil {
+		if r := a.repoByID(th.RepoID); r != nil {
+			record.RepoName = r.Name
+		}
+	}
+	if len(th.Files) > 0 {
+		record.Diffs = make([]core.DiffFile, 0, len(th.Files))
+		for _, f := range th.Files {
+			if f == nil {
+				continue
+			}
+			record.Diffs = append(record.Diffs, core.DiffFile{
+				ID: f.Path, Name: f.Name, Path: f.Path, ChangeKind: f.ChangeKind,
+				Added: f.Added, Deleted: f.Deleted,
+			})
+		}
+	}
+	if a != nil {
+		if catalog := a.modeCatalog(th.Provider, a.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
+			record.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), a.t)
+		}
+	}
+	if !includeTranscript {
+		return record
+	}
+	for _, m := range th.Messages {
+		if m == nil {
+			continue
+		}
+		role := "assistant"
+		if m.IsUser {
+			role = "user"
+		}
+		cm := core.Message{
+			ID:           m.ID,
+			Role:         role,
+			Text:         m.Text,
+			IsStreaming:  m.ThinkingLive,
+			Outcome:      string(m.outcome),
+			WorkDuration: m.WorkDuration,
+			HandoffFrom:  string(m.HandoffFrom),
+			HandoffTo:    string(m.HandoffTo),
+			Suggestions:  slices.Clone(m.Suggestions),
+			CI:           slices.Clone(m.CI),
+		}
+		for _, att := range m.Attachments {
+			if att.Path != "" {
+				if att.IsImage {
+					cm.ImageFiles = append(cm.ImageFiles, att.Path)
+				} else {
+					cm.AttachmentFiles = append(cm.AttachmentFiles, att.Path)
+				}
+			}
+		}
+		if m.Reasoning != nil {
+			cm.ReasoningDuration = m.Reasoning.Duration
+			cm.ReasoningSteps = slices.Clone(m.Reasoning.Steps)
+		}
+		if m.CreatedPR != nil {
+			cm.CreatedPR = &config.SavedPRBadge{
+				Repo: m.CreatedPR.Repo, Number: m.CreatedPR.Number, Title: m.CreatedPR.Title, URL: m.CreatedPR.URL,
+			}
+		}
+		if m.Usage != nil {
+			usage := *m.Usage
+			cm.Usage = (*config.SavedUsage)(&usage)
+		}
+		for _, card := range m.Approvals {
+			if card == nil {
+				continue
+			}
+			var decision string
+			switch card.State {
+			case ApprovalApproved:
+				decision = "approved"
+			case ApprovalDenied:
+				decision = "denied"
+			case ApprovalCancelled:
+				decision = "cancelled"
+			default:
+				continue
+			}
+			cm.Approvals = append(cm.Approvals, config.SavedApproval{
+				ToolID: card.ToolID, Headline: card.Headline, Decision: decision,
+			})
+		}
+		record.Messages = append(record.Messages, cm)
+	}
+	for _, q := range th.Queue {
+		record.QueuedMessages = append(record.QueuedMessages, core.Message{
+			ID:             q.ID,
+			Role:           "user",
+			Text:           strings.TrimSpace(q.Text),
+			QuotedFiles:    slices.Clone(q.QuotedRefs),
+			PermissionMode: q.PermissionMode,
+		})
+	}
+	return record
+}
+
 // publishNewThread registers a newly created thread in its owning workspace
 // adapter (Demo Fixture adapter for demo IDs, Workspace Engine otherwise) and
 // attaches its transient UI view to the thread Sidecar.
@@ -262,12 +429,10 @@ func (a *App) publishNewThread(th *Thread) *Thread {
 		if ws.ownsDemoRepo(th.RepoID) && ws.engineOwnsThreadForWorktree(th.RepoID, th.WorktreePath) {
 			attachEngine = true
 		}
-		if attachEngine {
-			a.ensureEngine()
-		}
-		record := engineThreadRecord(a, th)
-		if _, err := ws.RegisterThread(context.Background(), record); err != nil && attachEngine {
-			_, _ = ws.adoptRealThread(context.Background(), record)
+		if attachEngine && a.ensureEngine() != nil {
+			_, _ = ws.adoptRealThread(context.Background(), initialThreadRecord(a, th, false))
+		} else {
+			_, _ = ws.demo.RegisterThread(context.Background(), initialThreadRecord(a, th, true))
 		}
 	}
 	return a.installThreadView(th)

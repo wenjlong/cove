@@ -80,6 +80,6 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.engineMu.Unlock()
 	a.workspaceAdapter().setEngine(eng)
 	a.configureEnginePersistence(eng)
-	a.muteEngineEcho(func() { a.adoptDesktopThreadsIntoEngine(eng) })
+	a.muteEngineEcho(func() { a.seedEngineHostSettings(eng) })
 	return eng
 }

@@ -686,3 +686,44 @@ func TestCompositeWorkspaceRoutesMetadataOperationsByOwnership(t *testing.T) {
 		t.Fatalf("persisted review notes = %+v", persisted.Threads[0].ReviewNotes)
 	}
 }
+
+func TestWorkspaceAdapterContractWorktreeAndImportedDirMutations(t *testing.T) {
+	forEachWorkspaceAdapter(t, func(t *testing.T, f *workspaceContractFixture) {
+		seedMetadataContractThread(t, f)
+		ws := f.ws
+		ctx := context.Background()
+
+		before := ws.ThreadRevision("th-meta")
+		updated, err := ws.SetThreadWorktree(ctx, "th-meta", "  /tmp/checkout  ")
+		if err != nil || updated.WorktreePath != "/tmp/checkout" {
+			t.Fatalf("SetThreadWorktree = %+v, %v", updated, err)
+		}
+		if ws.ThreadRevision("th-meta") <= before {
+			t.Fatal("SetThreadWorktree did not advance revision")
+		}
+		before = ws.ThreadRevision("th-meta")
+		same, err := ws.SetThreadWorktree(ctx, "th-meta", "/tmp/checkout")
+		if err != nil || same.WorktreePath != "/tmp/checkout" || ws.ThreadRevision("th-meta") != before {
+			t.Fatalf("idempotent SetThreadWorktree = %+v, %v", same, err)
+		}
+
+		before = ws.ThreadRevision("th-meta")
+		updated, err = ws.SetThreadImportedDir(ctx, "th-meta", "  /tmp/imported  ")
+		if err != nil || updated.ImportedDir == nil || *updated.ImportedDir != "/tmp/imported" {
+			t.Fatalf("SetThreadImportedDir = %+v, %v", updated, err)
+		}
+		if ws.ThreadRevision("th-meta") <= before {
+			t.Fatal("SetThreadImportedDir did not advance revision")
+		}
+		cleared, err := ws.SetThreadImportedDir(ctx, "th-meta", "")
+		if err != nil || cleared.ImportedDir != nil {
+			t.Fatalf("clear SetThreadImportedDir = %+v, %v", cleared, err)
+		}
+		if _, err := ws.SetThreadWorktree(ctx, "missing", "/tmp/x"); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("SetThreadWorktree missing error = %v", err)
+		}
+		if _, err := ws.SetThreadImportedDir(ctx, "missing", "/tmp/x"); !errors.Is(err, core.ErrThreadNotFound) {
+			t.Fatalf("SetThreadImportedDir missing error = %v", err)
+		}
+	})
+}

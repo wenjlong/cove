@@ -260,10 +260,6 @@ func (w *compositeWorkspace) engineOwnsThreadForWorktree(repoID, worktreePath st
 	return false
 }
 
-func (w *compositeWorkspace) UpdateThread(ctx context.Context, threadID string, in core.UpdateThreadInput) (core.Thread, error) {
-	return w.routeThread(threadID).UpdateThread(ctx, threadID, in)
-}
-
 func (w *compositeWorkspace) RenameThread(ctx context.Context, threadID, customTitle string) (core.Thread, error) {
 	return w.routeThread(threadID).RenameThread(ctx, threadID, customTitle)
 }
@@ -316,6 +312,14 @@ func (w *compositeWorkspace) SetThreadBranch(ctx context.Context, threadID, bran
 	return w.routeThread(threadID).SetThreadBranch(ctx, threadID, branch)
 }
 
+func (w *compositeWorkspace) SetThreadWorktree(ctx context.Context, threadID, worktreePath string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadWorktree(ctx, threadID, worktreePath)
+}
+
+func (w *compositeWorkspace) SetThreadImportedDir(ctx context.Context, threadID, dir string) (core.Thread, error) {
+	return w.routeThread(threadID).SetThreadImportedDir(ctx, threadID, dir)
+}
+
 func (w *compositeWorkspace) SetThreadPullRequest(ctx context.Context, threadID, url, number string) (core.Thread, error) {
 	return w.routeThread(threadID).SetThreadPullRequest(ctx, threadID, url, number)
 }
@@ -352,18 +356,6 @@ func (w *compositeWorkspace) SetThreadCacheGeneration(threadID, generation strin
 	w.routeThread(threadID).SetThreadCacheGeneration(threadID, generation)
 }
 
-func (w *compositeWorkspace) PatchThread(threadID string, in core.ThreadPatch) (core.Thread, error) {
-	return w.routeThread(threadID).PatchThread(threadID, in)
-}
-
-func (w *compositeWorkspace) ReplaceThreadTranscript(threadID string, msgs []core.Message) error {
-	return w.routeThread(threadID).ReplaceThreadTranscript(threadID, msgs)
-}
-
-func (w *compositeWorkspace) PatchMessagePresentation(threadID, messageID string, in core.MessagePatch) error {
-	return w.routeThread(threadID).PatchMessagePresentation(threadID, messageID, in)
-}
-
 func (w *compositeWorkspace) AnnounceThreadCreated(threadID string) {
 	w.routeThread(threadID).AnnounceThreadCreated(threadID)
 }
@@ -378,6 +370,10 @@ func (w *compositeWorkspace) DeleteThread(ctx context.Context, threadID string, 
 
 func (w *compositeWorkspace) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
 	return w.routeThread(threadID).SendMessage(ctx, threadID, in)
+}
+
+func (w *compositeWorkspace) RecordLocalTurn(ctx context.Context, threadID string, in localTurnInput) (core.Thread, error) {
+	return w.routeThread(threadID).RecordLocalTurn(ctx, threadID, in)
 }
 
 func (w *compositeWorkspace) EditMessage(ctx context.Context, threadID, messageID string, in core.EditMessageInput) (core.Thread, error) {

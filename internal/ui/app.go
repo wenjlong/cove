@@ -2545,7 +2545,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		replyText = a.tf("reply.updatedFile", map[string]any{"file": targetFile})
 	}
 
-	t.Messages = append(t.Messages, &Message{
+	reply := &Message{
 		ID: a.nextID("msg-a"),
 		Reasoning: &ReasoningBlock{
 			ID:       a.nextID("rs"),
@@ -2565,7 +2565,8 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 				{ID: tgID + "-2", Kind: "file", Label: "Verified tests in worktree", Meta: "1.1s", Detail: "All checks passed."},
 			},
 		},
-	})
+	}
+	t.Messages = append(t.Messages, reply)
 	t.Status = StatusReady
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
 	// Keep UI-local fixture transcripts addressable through the typed workspace
@@ -2573,9 +2574,31 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	// local turn instead of a stale canonical copy.
 	if ws := a.workspaceAdapter(); ws != nil && !ws.engineOwnsThread(t.ID) {
 		if err := a.ensureSeamThread(t); err == nil {
-			_ = ws.ReplaceThreadTranscript(t.ID, engineMessagesFromView(t))
-			_ = ws.CancelThread(t.ID)
-			a.markThreadViewSynced(t.ID)
+			localTurn := localTurnInput{
+				User: core.Message{
+					ID:                user.ID,
+					Role:              "user",
+					Text:              user.Text,
+					AutoHandoff:       user.autoHandoff,
+					HandoffFrom:       string(user.HandoffFrom),
+					HandoffTo:         string(user.HandoffTo),
+					StagedAttachments: savedAttachmentsFromView(user.Attachments),
+				},
+				Assistant: core.Message{
+					ID:                reply.ID,
+					Role:              "assistant",
+					Text:              reply.Text,
+					ReasoningDuration: reply.Reasoning.Duration,
+					ReasoningSteps:    slices.Clone(reply.Reasoning.Steps),
+					Tools: []core.ToolCall{
+						{ID: tgID + "-1", Kind: "edit", Label: "Edited " + targetFile, DurationText: "0.8s", Output: "Applied follow-up changes in worktree."},
+						{ID: tgID + "-2", Kind: "file", Label: "Verified tests in worktree", DurationText: "1.1s", Output: "All checks passed."},
+					},
+				},
+			}
+			if _, err := ws.RecordLocalTurn(context.Background(), t.ID, localTurn); err == nil {
+				a.markThreadViewSynced(t.ID)
+			}
 		}
 	}
 }

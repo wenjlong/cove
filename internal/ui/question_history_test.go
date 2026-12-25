@@ -133,8 +133,8 @@ func TestAsyncQuestionRemote(t *testing.T) {
 	if len(cards) != 1 {
 		t.Fatal("missing async question")
 	}
+	a.seedThreadViewForTest(th)
 	eng := a.ensureEngine()
-	a.seedEngineForTest(eng)
 	err := eng.AnswerQuestion(t.Context(), th.ID, questionCardID(m, cards[0]), core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}})
 	if err != nil || len(th.Queue) != 1 || th.Queue[0].Text != "> Which shape?\n\nSquare" || len(th.pendingQuestionCards(m)) != 0 || !m.ThinkingLive {
 		t.Fatalf("reply %v queue %+v", err, th.Queue)

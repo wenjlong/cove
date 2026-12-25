@@ -90,10 +90,11 @@ func TestWorkspaceAdapterContractPerMessagePullsAndRevisions(t *testing.T) {
 			}
 		}
 
-		// Patching one message advances only that message revision.
+		// Storing presentation metadata for one message advances only that
+		// message revision.
 		changedFiles := []core.DiffFile{{ID: "a.go", Name: "a.go", Path: "a.go", ChangeKind: "M", Added: 1}}
-		if err := ws.PatchMessagePresentation("thread-messages", "msg-2", core.MessagePatch{ChangedFiles: &changedFiles}); err != nil {
-			t.Fatalf("PatchMessagePresentation: %v", err)
+		if _, err := ws.SetMessageChangedFiles(ctx, "thread-messages", "msg-2", changedFiles); err != nil {
+			t.Fatalf("SetMessageChangedFiles: %v", err)
 		}
 		if ws.MessageRevision("thread-messages", "msg-2") == revs["msg-2"] {
 			t.Fatal("patched message revision did not advance")
@@ -106,31 +107,25 @@ func TestWorkspaceAdapterContractPerMessagePullsAndRevisions(t *testing.T) {
 			t.Fatalf("patched msg-2 = %+v, %v", patched, err)
 		}
 
-		// Replacing the transcript leaves semantically unchanged messages on
-		// their existing revisions while changed/new messages advance.
-		beforeReplace := map[string]uint64{}
+		// Deleting a message advances only the removed message revision while
+		// sibling messages keep their existing revisions.
+		beforeDelete := map[string]uint64{}
 		for _, id := range []string{"msg-1", "msg-2", "msg-3"} {
-			beforeReplace[id] = ws.MessageRevision("thread-messages", id)
-			revs[id] = beforeReplace[id]
+			beforeDelete[id] = ws.MessageRevision("thread-messages", id)
 		}
-		unchanged2 := patched
-		if err := ws.ReplaceThreadTranscript("thread-messages", []core.Message{
-			{ID: "msg-1", Role: "user", Text: "first"},
-			unchanged2,
-			{ID: "msg-4", Role: "assistant", Text: "fourth"},
-		}); err != nil {
-			t.Fatalf("ReplaceThreadTranscript: %v", err)
+		if _, err := ws.DeleteMessage(ctx, "thread-messages", "msg-3"); err != nil {
+			t.Fatalf("DeleteMessage: %v", err)
 		}
-		if ws.MessageRevision("thread-messages", "msg-1") != revs["msg-1"] {
-			t.Fatal("unchanged message revision advanced after transcript replacement")
+		if ws.MessageRevision("thread-messages", "msg-1") != beforeDelete["msg-1"] {
+			t.Fatal("surviving message revision advanced after DeleteMessage")
 		}
-		if ws.MessageRevision("thread-messages", "msg-2") != revs["msg-2"] {
-			t.Fatal("unchanged patched message revision advanced after transcript replacement")
+		if ws.MessageRevision("thread-messages", "msg-2") != beforeDelete["msg-2"] {
+			t.Fatal("surviving patched message revision advanced after DeleteMessage")
 		}
-		if ws.MessageRevision("thread-messages", "msg-4") == 0 {
-			t.Fatal("new transcript message has zero revision")
+		if ws.MessageRevision("thread-messages", "msg-3") <= beforeDelete["msg-3"] {
+			t.Fatal("deleted message revision did not advance")
 		}
-		requireStringSlice(t, "message IDs after replacement", ws.ThreadMessageIDs("thread-messages"), []string{"msg-1", "msg-2", "msg-4"})
+		requireStringSlice(t, "message IDs after deletion", ws.ThreadMessageIDs("thread-messages"), []string{"msg-1", "msg-2"})
 		if _, err := ws.ThreadMessageByID("thread-messages", "msg-3"); !core.IsMessageNotFound(err) {
 			t.Fatalf("removed message still readable: %v", err)
 		}

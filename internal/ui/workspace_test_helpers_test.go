@@ -38,7 +38,7 @@ func seedTestRepos(t *testing.T, app *App, replace bool, repos ...Repo) {
 		t.Fatal("workspace engine unavailable")
 	}
 	for _, repo := range repos {
-		if _, err := ws.adoptRealRepo(ctx, engineRepoRecord(repo)); err != nil {
+		if _, err := ws.adoptRealRepo(ctx, fixtureRepoRecord(repo)); err != nil {
 			t.Fatalf("adoptRealRepo(%s): %v", repo.ID, err)
 		}
 	}
@@ -60,7 +60,7 @@ func setTestDemoRepos(t *testing.T, app *App, repos ...Repo) {
 		}
 	}
 	for _, repo := range repos {
-		ws.demo.seedRepo(engineRepoRecord(repo))
+		ws.demo.seedRepo(fixtureRepoRecord(repo))
 	}
 	app.reconcileWorkspaceInvalidation(true)
 }
@@ -72,7 +72,7 @@ func appendTestDemoRepos(t *testing.T, app *App, repos ...Repo) {
 	}
 	ws := app.workspaceAdapter()
 	for _, repo := range repos {
-		ws.demo.seedRepo(engineRepoRecord(repo))
+		ws.demo.seedRepo(fixtureRepoRecord(repo))
 	}
 	app.reconcileWorkspaceInvalidation(true)
 }
@@ -102,7 +102,7 @@ func updateTestRepo(t *testing.T, app *App, id string, update func(*core.Repo)) 
 
 func promoteTestRepo(t *testing.T, app *App, repo Repo, update func(*core.Repo)) {
 	t.Helper()
-	record := engineRepoRecord(repo)
+	record := fixtureRepoRecord(repo)
 	if existing, err := app.workspaceReader().RepoByID(repo.ID); err == nil {
 		record = existing
 	}
@@ -123,7 +123,7 @@ func promoteTestRepo(t *testing.T, app *App, repo Repo, update func(*core.Repo))
 		}
 	}
 	for _, th := range migrate {
-		rec := engineThreadRecord(app, th)
+		rec := fixtureThreadRecord(app, th)
 		if _, err := ws.adoptRealThread(ctx, rec); err != nil {
 			t.Fatalf("adoptRealThread(%s): %v", th.ID, err)
 		}
@@ -163,11 +163,56 @@ func promoteTestRepoPath(t *testing.T, app *App, id, path string) {
 	})
 }
 
+// seedThreadViewForTest re-registers a test thread fixture whose transcript was
+// updated directly on the transient view before driving a legacy UI-only test
+// helper. It goes through the workspace seam's typed creation operation.
+func (a *App) seedThreadViewForTest(th *Thread) {
+	if a == nil || th == nil || th.ID == "" {
+		return
+	}
+	ws := a.workspaceAdapter()
+	ctx := context.Background()
+	rec := fixtureThreadRecord(a, th)
+	if ws.ownsDemoThread(th.ID) {
+		if ws.demo != nil {
+			ws.demo.seedThread(rec)
+		}
+	} else {
+		a.ensureEngine()
+		a.muteEngineEcho(func() {
+			_ = ws.DeleteThread(ctx, th.ID, false, false)
+			_, _ = ws.adoptRealThread(ctx, rec)
+		})
+	}
+	a.installThreadView(th)
+}
+
 func persistTestThread(t *testing.T, app *App, th *Thread) {
 	t.Helper()
-	if !app.persistEngineThreadTranscript(th) {
-		t.Fatalf("persistEngineThreadTranscript(%s) failed", th.ID)
+	if app == nil || th == nil || th.ID == "" {
+		t.Fatal("persistTestThread: missing thread")
 	}
+	ws := app.workspaceAdapter()
+	ctx := context.Background()
+	if ws.ownsDemoThread(th.ID) {
+		if ws.demo != nil {
+			ws.demo.seedThread(fixtureThreadRecord(app, th))
+		}
+		app.installThreadView(th)
+		return
+	}
+	if !ws.engineOwnsThread(th.ID) {
+		app.ensureEngine()
+	}
+	var err error
+	app.muteEngineEcho(func() {
+		_ = ws.DeleteThread(ctx, th.ID, false, false)
+		_, err = ws.adoptRealThread(ctx, fixtureThreadRecord(app, th))
+	})
+	if err != nil {
+		t.Fatalf("persistTestThread(%s): %v", th.ID, err)
+	}
+	app.installThreadView(th)
 }
 
 // promoteTestThread moves a rendered Demo Fixture thread view into the live
@@ -180,7 +225,7 @@ func promoteTestThread(app *App, th *Thread) {
 	app.ensureEngine()
 	ws := app.workspaceAdapter()
 	if ws.ownsDemoThread(th.ID) {
-		_, _ = ws.adoptRealThread(context.Background(), engineThreadRecord(app, th))
+		_, _ = ws.adoptRealThread(context.Background(), fixtureThreadRecord(app, th))
 	}
 	app.installThreadView(th)
 }
@@ -199,8 +244,8 @@ func refreshTestThreadRecord(app *App, th *Thread) {
 				_ = eng.DeleteThread(context.Background(), th.ID, false, false)
 			}
 		})
-		if _, err := ws.adoptRealThread(context.Background(), engineThreadRecord(app, th)); err != nil {
-			_, _ = ws.RegisterThread(context.Background(), engineThreadRecord(app, th))
+		if _, err := ws.adoptRealThread(context.Background(), fixtureThreadRecord(app, th)); err != nil {
+			_, _ = ws.RegisterThread(context.Background(), fixtureThreadRecord(app, th))
 		}
 		app.installThreadView(th)
 		app.reconciledIndexRevision = ws.IndexRevision()
@@ -313,7 +358,7 @@ func seedTestThreadsOrdered(app *App, threads ...*Thread) {
 		}
 		app.ensureEngine()
 		if !ws.HasThread(th.ID) {
-			record := engineThreadRecord(app, th)
+			record := fixtureThreadRecord(app, th)
 			if _, err := ws.adoptRealThread(ctx, record); err != nil {
 				_, _ = ws.RegisterThread(ctx, record)
 			}
@@ -335,7 +380,7 @@ func seedTestDemoThreadsOrdered(app *App, threads ...*Thread) {
 		if th.ID == "" {
 			th.ID = app.nextID("th")
 		}
-		record := engineThreadRecord(app, th)
+		record := fixtureThreadRecord(app, th)
 		if !ws.HasThread(th.ID) {
 			if _, err := ws.demo.RegisterThread(context.Background(), record); err != nil {
 				ws.demo.seedThread(record)

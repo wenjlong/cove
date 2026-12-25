@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/config"
-	"cove/internal/core"
 	"cove/internal/git"
 	"github.com/egoist/mygo/ui"
 )
@@ -113,9 +111,6 @@ func TestPullRequestPanel(t *testing.T) {
 func TestPullRequestPollingAndRecovery(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
 	other := a.threads()[1]
-	if err := a.workspaceMutator().ReplaceThreadTranscript(other.ID, []core.Message{{ID: "other-reply", Role: "assistant", CreatedPR: &config.SavedPRBadge{Number: "42", URL: mockPRURL}}}); err != nil {
-		t.Fatalf("ReplaceThreadTranscript: %v", err)
-	}
 	a.renderThreadFromEngine(other.ID)
 	var reads atomic.Int32
 	a.prs.read = func(_ context.Context, raw string) (git.PullRequest, error) {

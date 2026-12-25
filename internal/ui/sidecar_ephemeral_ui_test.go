@@ -75,22 +75,17 @@ func TestSidecarOwnsTerminalTUIAndDiffStateAcrossUpdates(t *testing.T) {
 				t.Fatal("sidecar TUI cancellation funcs were not the view's cancellation state")
 			}
 
-			// A canonical transcript update must not reset the sidecar-owned
+			// A canonical message update must not reset the sidecar-owned
 			// terminal, TUI, or diff editor state, nor replace the view objects.
-			canonical, err := app.workspaceReader().ThreadByID(th.ID)
-			if err != nil {
-				t.Fatalf("ThreadByID: %v", err)
+			if _, err := app.workspaceMutator().SetMessageChangedFiles(context.Background(), th.ID, "msg-a1", []core.DiffFile{
+				{ID: "sample.go", Name: "sample.go", Path: "sample.go", ChangeKind: "M", Added: 1},
+			}); err != nil {
+				t.Fatalf("SetMessageChangedFiles: %v", err)
 			}
-			next := append([]core.Message(nil), canonical.Messages...)
-			for i := range next {
-				if next[i].ID == "msg-a1" {
-					next[i].Text = "Updated streamed reply"
-				}
-			}
-			if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, next); err != nil {
-				t.Fatalf("ReplaceThreadTranscript: %v", err)
-			}
-			frameUntil(t, tester, "updated reply rendered", func() bool { return tester.HasText("Updated streamed reply") })
+			frameUntil(t, tester, "updated reply rendered", func() bool {
+				cur := app.threadByID(th.ID)
+				return len(cur.Messages) > 1 && cur.Messages[1].InlineDiff != nil && len(cur.Messages[1].InlineDiff.Files) == 1
+			})
 
 			view = app.threadByID(th.ID)
 			if len(view.Files) != 1 || view.Files[0] != editFile || editFile.PanelDiff.ScrollY() != 3 {
@@ -167,22 +162,16 @@ func TestSidecarOwnsWorklogStateAndRichRenderingCaches(t *testing.T) {
 				t.Fatalf("tool rendering cache not owned by message sidecar: %+v", entry)
 			}
 
-			// A streaming/canonical update keeps the expanded worklog and caches.
-			canonical, err := app.workspaceReader().ThreadByID(th.ID)
-			if err != nil {
-				t.Fatalf("ThreadByID: %v", err)
-			}
-			next := append([]core.Message(nil), canonical.Messages...)
-			for i := range next {
-				if next[i].ID == "msg-r2" {
-					next[i].Text += " and more"
-				}
-			}
-			if err := app.workspaceMutator().ReplaceThreadTranscript(th.ID, next); err != nil {
-				t.Fatalf("ReplaceThreadTranscript: %v", err)
+			// A canonical message update keeps the expanded worklog and caches.
+			if _, err := app.workspaceMutator().SetMessageChangedFiles(context.Background(), th.ID, "msg-r2", []core.DiffFile{
+				{ID: "sample.go", Name: "sample.go", Path: "sample.go", ChangeKind: "M", Added: 1},
+			}); err != nil {
+				t.Fatalf("SetMessageChangedFiles: %v", err)
 			}
 			frameUntil(t, tester, "updated assistant rendered", func() bool {
-				return strings.Contains(app.threadByID(th.ID).Messages[1].Text, "and more")
+				cur := app.threadByID(th.ID)
+				return len(cur.Messages) > 1 && cur.Messages[1].InlineDiff != nil &&
+					strings.Contains(cur.Messages[1].Text, "docs")
 			})
 			view = app.threadByID(th.ID)
 			assistant = view.Messages[1]

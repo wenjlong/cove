@@ -66,7 +66,7 @@ func TestWorkspaceUIThreadSidebarTabsPanesComposeFromCanonicalAndSidecars(t *tes
 			seedThreadWorkspaceThread(t, app, core.Thread{
 				ID: "th-b", RepoID: repo.ID, RepoName: repo.Name,
 				Title: "Generated beta", Branch: "feat/beta",
-				WorktreePath: filepath.Join(repo.Path, "beta"), Workspace: "worktree", Status: "ready",
+				WorktreePath: filepath.Join(repo.Path, "beta"), Workspace: "worktree", Status: "waiting",
 			})
 			app.selectThread(thA.ID)
 			frameUntil(t, tester, "seeded threads rendered", func() bool {
@@ -125,14 +125,11 @@ func TestWorkspaceUIThreadSidebarTabsPanesComposeFromCanonicalAndSidecars(t *tes
 			if _, err := app.workspaceMutator().SetThreadPinned(context.Background(), thA.ID, true); err != nil {
 				t.Fatalf("SetThreadPinned: %v", err)
 			}
-			statusWaiting := "waiting"
-			if _, err := app.workspaceMutator().PatchThread(thA.ID, core.ThreadPatch{Status: &statusWaiting}); err != nil {
-				t.Fatalf("PatchThread status: %v", err)
-			}
 			frameUntil(t, tester, "canonical unread pin status rendered", func() bool {
 				row := sidebarRowByKey(t, app, tc.dark, "pin-"+thA.ID)
-				return row.unread && row.pinned && row.status == StatusWaiting &&
-					app.threadByID(thA.ID).Status == StatusWaiting
+				waitingRow := sidebarRowByKey(t, app, tc.dark, "sess-th-b")
+				return row.unread && row.pinned && waitingRow.status == StatusWaiting &&
+					app.threadByID("th-b").Status == StatusWaiting
 			})
 		})
 	}

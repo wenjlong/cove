@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"cove/internal/config"
-	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -29,19 +28,13 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 			setTestRepos(t, app, Repo{ID: "repo", Name: "Example", Path: root})
 			clearTestThreads(app)
-			for _, name := range []string{"empty", "history", "busy", "draft"} {
-				appendTestThreads(app, &Thread{ID: name, RepoID: "repo", Title: name, Branch: name,
-					WorktreePath: filepath.Join(dir, name), Status: StatusReady})
-			}
-			history := app.threadByID("history")
-			history.Messages = []*Message{{ID: "msg", IsUser: true, Text: "Keep this session"}}
-			persistTestThread(t, app, history)
-			app.markThreadViewSynced("history")
-			running := "running"
-			if _, err := app.workspaceMutator().PatchThread("busy", core.ThreadPatch{Status: &running}); err != nil {
-				t.Fatal(err)
-			}
-			app.syncThreadView("busy", false)
+			appendTestThreads(app,
+				&Thread{ID: "empty", RepoID: "repo", Title: "empty", Branch: "empty", WorktreePath: filepath.Join(dir, "empty"), Status: StatusReady},
+				&Thread{ID: "history", RepoID: "repo", Title: "history", Branch: "history", WorktreePath: filepath.Join(dir, "history"), Status: StatusReady,
+					Messages: []*Message{{ID: "msg", IsUser: true, Text: "Keep this session"}}},
+				&Thread{ID: "busy", RepoID: "repo", Title: "busy", Branch: "busy", WorktreePath: filepath.Join(dir, "busy"), Status: StatusWaiting},
+				&Thread{ID: "draft", RepoID: "repo", Title: "draft", Branch: "draft", WorktreePath: filepath.Join(dir, "draft"), Status: StatusReady},
+			)
 			app.resetChatPanes()
 			app.selectThread("draft")
 			app.activeTab().ComposerInput = "unfinished"
@@ -273,7 +266,6 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			savePNG(t, filepath.Join(dir, "cove-worktree-protected-"+mode+".png"), tester.Image())
 		}
 		eng := app.ensureEngine()
-		app.seedEngineForTest(eng)
 		deleteThread := func(discardIgnored bool) error {
 			result := make(chan error, 1)
 			go func() { result <- eng.DeleteThread(t.Context(), thread.ID, true, discardIgnored) }()

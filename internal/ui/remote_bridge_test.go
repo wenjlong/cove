@@ -376,8 +376,7 @@ func TestDesktopEngineSSEDeliversCoalescedEventsOnce(t *testing.T) {
 	}
 	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
-	eng := app.ensureEngine()
-	app.seedEngineForTest(eng)
+	app.ensureEngine()
 
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
 	if err != nil {
@@ -758,7 +757,7 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 	app.applyDesktopEventForTest(thread, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 		{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
 	}}, nil, false)
-	app.seedEngineForTest(app.ensureEngine())
+	app.seedThreadViewForTest(thread)
 	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -815,7 +814,6 @@ func TestDesktopPhoneAttachmentMessage(t *testing.T) {
 	defer app.Close()
 
 	eng := app.ensureEngine()
-	app.seedEngineForTest(eng)
 	msg, err := eng.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
 		Attachments: []core.AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}},
 	})
@@ -1376,8 +1374,8 @@ func TestCanceledDiffRefreshDoesNotStartWork(t *testing.T) {
 	promoteTestThread(a, th)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	a.seedThreadViewForTest(th)
 	eng := a.ensureEngine()
-	a.seedEngineForTest(eng)
 	if _, err := eng.RefreshThreadDiffs(ctx, th.ID); err != context.Canceled {
 		t.Fatalf("canceled refresh should exit before starting Git, got %v", err)
 	}
@@ -1515,8 +1513,8 @@ func TestRemoteWorkspaceModesPublishesThreadUpdated(t *testing.T) {
 
 	runner := newWBContractRunner()
 	a.Runner = runner
+	a.seedThreadViewForTest(th)
 	eng := a.ensureEngine()
-	a.seedEngineForTest(eng)
 
 	bus := a.ensureRemoteBus()
 	_, _, events, unsub := bus.Subscribe(bus.Seq())

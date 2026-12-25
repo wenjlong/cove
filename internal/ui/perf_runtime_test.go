@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 )
 
 func TestAgentInstallCommandPreviewCachesLookPathCalls(t *testing.T) {
@@ -156,6 +157,7 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	app.PrefsPath = prefsPath
+	app.Runner = &featureCaptureRunner{}
 	th := &Thread{
 		ID:        "th-save-quick",
 		Title:     "Quick Save",
@@ -174,17 +176,20 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 		t.Fatalf("unexpected initial persisted messages: %+v", loaded.Threads)
 	}
 
-	// Mutating message text is persisted through the Engine mutation path.
-	th.Messages[0].Text = "updated reply text"
-	if !app.persistEngineThreadTranscript(th) {
-		t.Fatal("transcript mutation was rejected by Engine")
+	// A semantic message edit is persisted through the Engine mutation path.
+	if _, err := app.workspaceMutator().EditMessage(context.Background(), th.ID, "m1", core.EditMessageInput{Text: "updated reply text"}); err != nil {
+		t.Fatalf("EditMessage: %v", err)
 	}
+	waitUntil(t, "edited turn finished", func() bool {
+		cur, err := app.workspaceReader().ThreadByID(th.ID)
+		return err == nil && cur.Status == "ready" && len(cur.Messages) == 2 && cur.Messages[0].Text == "updated reply text"
+	})
 	app.savePreferences()
 	loaded, err = config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 || loaded.Threads[0].Messages[0].Text != "updated reply text" {
+	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 2 || loaded.Threads[0].Messages[0].Text != "updated reply text" {
 		t.Fatalf("unexpected persisted messages: %+v", loaded.Threads)
 	}
 }

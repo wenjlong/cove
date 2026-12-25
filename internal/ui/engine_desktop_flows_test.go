@@ -235,8 +235,10 @@ func TestDesktopGoalControlSteersLiveEngineTurn(t *testing.T) {
 	defer app.Close()
 	runner := newDesktopEngineRunner()
 	app.Runner = runner
-	th, tab := prepareEngineTurnTestThread(app)
-	th.Provider = ProviderCodex
+	th, tab := prepareEngineTurnThread(app, &Thread{
+		ID: "th-goal-control", Title: "Goal control", Workspace: WorkspaceQuick,
+		Provider: ProviderCodex, ModelLabel: "Codex", Mode: agent.ModeAsk, Status: StatusReady,
+	})
 	tester.Frame()
 
 	tab.ComposerInput = "/goal finish the synthetic task"

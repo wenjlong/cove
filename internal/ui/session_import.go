@@ -211,8 +211,7 @@ func (a *App) checkHistoryDir(th *Thread, proceed func()) {
 				return
 			}
 			if dir != *original {
-				th.ImportedDir = new(dir)
-				a.persistEngineThreadPatch(th, core.ThreadPatch{ImportedDir: &dir})
+				a.setThreadImportedDirCanonical(th, dir)
 				a.savePreferences()
 			}
 			proceed()

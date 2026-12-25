@@ -183,16 +183,8 @@ func TestEditLastMessageGuards(t *testing.T) {
 		t.Fatal("expected attachment-only last prompt")
 	}
 	tester.Type("Revised")
-	canonical, err := a.workspaceReader().ThreadByID(th.ID)
-	if err != nil {
-		t.Fatalf("ThreadByID: %v", err)
-	}
-	next := append([]core.Message(nil), canonical.Messages...)
-	next = append(next, core.Message{ID: "a3", Role: "assistant", Text: "Later event"})
-	if err := a.workspaceMutator().ReplaceThreadTranscript(th.ID, next); err != nil {
-		t.Fatalf("ReplaceThreadTranscript: %v", err)
-	}
-	a.renderThreadFromEngine(th.ID)
+	th.Messages = append(th.Messages, &Message{ID: "a3", Text: "Later event"})
+	a.installThreadView(th)
 	tester.Key(0, ui.KeyEnter)
 	if tab.ComposerInput != "Revised" || len(th.Messages) != 4 || th.Messages[3].ID != "a3" || th.Messages[1] != latest {
 		t.Fatal("stale edit removed new activity")

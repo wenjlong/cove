@@ -10,8 +10,7 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 - **Native UI only.** Do not add WebView pages, HTML/JS frontends, Node, or Bun runtime dependencies. All UI is written in Go using `github.com/egoist/mygo/ui`, `ui/editor`, `ui/markdown`, and `plugins/terminal`.
 - **Prefer Lucide for icons.** Reuse existing icons when possible. For new general-purpose UI icons, search [Lucide](https://lucide.dev/icons/) first. If no icon fits, use a matching alternative. Preserve official brand marks.
 - **Keep review screenshots out of the repository.** Save previews and test screenshots in a temporary directory outside the project. Attach them directly to the PR if useful. Only commit screenshots when explicitly requested.
-- **Strict package boundary.** `internal/components` is Cove's reusable, domain-agnostic native UI kit. It must never import `internal/ui` or reference Cove domain types (`Repo`, `Thread`, `ChatTab`). Dependency flow is strictly unidirectional:
-  `main` -> `internal/ui` -> (`internal/components`, `internal/core`, `internal/agent`, `internal/bots`, `internal/remote`, `internal/git`, `internal/config`, `internal/i18n`, `internal/extsync`, `internal/diagram`, `internal/process`, `internal/pty`, `internal/updater`) -> `github.com/egoist/mygo/ui`.
+- **Strict package boundary.** `internal/components` is Cove's reusable, domain-agnostic native UI kit. It must never import `internal/ui` or reference Cove domain types (`Repo`, `Thread`, `ChatTab`). Dependency flow is strictly unidirectional (`main` -> `internal/ui` -> other `internal/*` packages -> `github.com/egoist/mygo/ui`); see [docs/agents/architecture.md](docs/agents/architecture.md) for the package map.
 - **Unique keys everywhere.** Every dynamic list item, tab, split pane, menu item, and per-tab input must use a stable, unique `c.Key(...)`. Remember that two split panes can render simultaneously; scope per-pane and per-tab widget keys with `pane.ID` / `tab.ID`. `ui.NewTester` panics on duplicate keys under the same parent.
 - **Never block the UI frame.** Run `git`, `gh`, CLI agent streams, update checks/downloads, local hook servers, and Engine persistence on background goroutines, then post UI state updates through `app.postOnUI`/`app.runOnUI` (backed by `app.Win.Update` or the headless UI frame queue). Engine mutations validate, persist, and commit before publishing invalidation; UI observers render from canonical workspace reads plus Sidecars.
 - **Keep headless tests deterministic and isolated.** Never spawn real PTY shells or hit the public internet in unit tests (use `httptest.NewServer` for HTTP logic). Tests must call `app.DisableLiveTerminal()` and use synthetic fixtures only.
@@ -20,7 +19,7 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 
 ## Commands
 
-Run all commands from the repository root:
+Run all commands from the repository root. On Windows PowerShell 5.1, set env vars (`$env:CGO_ENABLED = '0'`, `$env:COVE_SCREENSHOT_DIR = "$env:TEMP\cove-shots"`) instead of POSIX prefixes; see [CONTRIBUTING.md](CONTRIBUTING.md#desktop-and-headless-host).
 
 ```sh
 # Launch the native desktop app
@@ -30,8 +29,11 @@ CGO_ENABLED=0 go run .
 CGO_ENABLED=0 go build ./...
 CGO_ENABLED=0 go vet ./...
 
-# Run all headless UI and component unit tests
-CGO_ENABLED=0 go test -v ./...
+# Run all headless UI and component unit tests (matches CI)
+CGO_ENABLED=0 go test -count=1 ./...
+
+# Debug a single test with verbose output
+CGO_ENABLED=0 go test -v -run TestName ./pkg
 
 # Render Light/Dark workspace, split-pane, and context-menu PNG snapshots for visual review
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
@@ -42,12 +44,16 @@ COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 1. **Reusable UI first:** Before styling a new control inline in `internal/ui`, check `internal/components` and add a reusable primitive there if it is domain-agnostic.
 2. **Test behavior changes with `ui.NewTester`:** Exercise clicks, right-clicks (`tester.RightClick`), tab/pane transitions, and both Light (`ThemeMode = 1`) and Dark (`ThemeMode = 2`) themes.
 3. **Wait for async UI work with `frameUntil`:** Never sleep in tests. For Engine turns, SSE streams, and other async work, wait via `frameUntil` (or `waitUntil` without a mounted tester) on observable state (for example `len(runner.reqs) == 1 && th.Status == StatusReady`). `RunHandle` is not a desktop-turn completion signal, and a single `tester.Frame()` is not a wait. See [CODING_STANDARDS.md](CODING_STANDARDS.md).
-4. **Verify before finishing:** Always run `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -v ./...`, and inspect rendered PNG frames whenever changing layout, spacing, overlays, or typography.
+4. **Verify before finishing:** Always run `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...`, and inspect rendered PNG frames whenever changing layout, spacing, overlays, or typography.
 5. **Coding standards:** Follow [CODING_STANDARDS.md](CODING_STANDARDS.md); the `code-review` Standards axis reads it.
 
 ## Architecture & Directory Map
 
 See [docs/agents/architecture.md](docs/agents/architecture.md) before navigating the codebase or adding an internal package.
+
+## Mobile Companions
+
+When modifying Android or iOS companion code under `mobile/`, read [docs/agents/mobile.md](docs/agents/mobile.md) for CI commands, Kotlin/Swift pitfalls, and locale parity checks. Skip it for Go-only changes.
 
 ## Versioning & Release Convention
 

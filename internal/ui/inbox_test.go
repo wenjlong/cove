@@ -403,7 +403,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 	<-done
 	frameUntil(t, tt, "synthetic launch turn to settle", func() bool {
-		return th.Status == StatusReady && th.RunHandle == nil
+		return th.Status == StatusReady && msg.Text != ""
 	})
 	tt.Frame()
 

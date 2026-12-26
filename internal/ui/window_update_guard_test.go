@@ -18,8 +18,8 @@ import (
 // allowedDirectWindowUpdates lists the only production functions in internal/ui
 // permitted to call Win.Update / win.Update directly.
 var allowedDirectWindowUpdates = map[string]bool{
-	"(*App).postOnUI":    true,
-	"(*App).runOnUISync": true,
+	"(*App).postToWindow": true,
+	"(*App).runOnUISync":  true,
 }
 
 func funcDeclKey(fn *ast.FuncDecl) string {
@@ -157,8 +157,8 @@ func f(b struct{ app struct{ Win interface{ Update(func()) } } }) {
 			name: "allows intentional central dispatch and sync bridge helpers including closures",
 			src: `package p
 type App struct{ Win interface{ Update(func()) } }
-func (a *App) postOnUI(fn func()) {
-	a.Win.Update(fn)
+func (a *App) postToWindow(win interface{ Update(func()) }, fn func()) {
+	win.Update(fn)
 }
 func (a *App) runOnUISync(fn func()) {
 	go func() { a.Win.Update(fn) }()
@@ -170,12 +170,12 @@ func (a *App) runOnUISync(fn func()) {
 			name: "does not allow same method name on another receiver or top level",
 			src: `package p
 type Other struct{ Win interface{ Update(func()) } }
-func (o *Other) postOnUI(fn func()) { o.Win.Update(fn) }
-func postOnUI(win interface{ Update(func()) }) { win.Update(func() {}) }
+func (o *Other) postToWindow(win interface{ Update(func()) }, fn func()) { win.Update(fn) }
+func postToWindow(win interface{ Update(func()) }) { win.Update(func() {}) }
 `,
 			want: []string{
-				"sample.go:3: (*Other).postOnUI",
-				"sample.go:4: postOnUI",
+				"sample.go:3: (*Other).postToWindow",
+				"sample.go:4: postToWindow",
 			},
 		},
 		{

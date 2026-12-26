@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,6 +113,71 @@ func TestAsyncTestWaitGuardRules(t *testing.T) {
 		}
 	})
 
+	t.Run("flags same-function aliases of RunHandle.Done in internal/ui", func(t *testing.T) {
+		root := t.TempDir()
+		src := `package coveui
+type T struct{ RunHandle *H }
+type H struct{}
+func (*H) Done() <-chan struct{} { return nil }
+func start() (*H, error) { return nil, nil }
+func TestShortDecl(th *T) {
+	h := th.RunHandle
+	<-h.Done()
+}
+func TestAssign(th *T) {
+	var h *H
+	h = th.RunHandle
+	<-h.Done()
+}
+func TestVarSpec(th *T) {
+	var h = th.RunHandle
+	<-h.Done()
+}
+func TestClosureCapture(th *T) {
+	h := th.RunHandle
+	_ = func() { <-h.Done() }
+}
+func TestNonRunHandle() {
+	handle, _ := start()
+	<-handle.Done()
+}
+func TestShadowedParam(th *T, other *H) {
+	h := th.RunHandle
+	_ = func(h *H) { <-h.Done() }
+	_ = h
+	_ = other
+}
+func TestReassigned(th *T, other *H) {
+	h := th.RunHandle
+	h = other
+	<-h.Done()
+}
+`
+		writeFile(t, root, "internal/ui/alias_test.go", src)
+		writeFile(t, root, "internal/ui/desktop_turn_fixture_test.go", src)
+		writeFile(t, root, "internal/other/alias_test.go", src)
+
+		violations, err := scanAsyncWaitViolations(root, nil, runHandleDoneExemptFiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(violations, "\n")
+		wantLines := []string{
+			"internal/ui/alias_test.go:8:",
+			"internal/ui/alias_test.go:13:",
+			"internal/ui/alias_test.go:17:",
+			"internal/ui/alias_test.go:21:",
+		}
+		for _, want := range wantLines {
+			if !strings.Contains(joined, want) {
+				t.Errorf("missing expected violation %q in:\n%s", want, joined)
+			}
+		}
+		if len(violations) != len(wantLines) {
+			t.Fatalf("expected %d violations, got %d:\n%s", len(wantLines), len(violations), joined)
+		}
+	})
+
 	t.Run("enforces one-way time.Sleep ratchet", func(t *testing.T) {
 		root := t.TempDir()
 		writeFile(t, root, "pkg/unlisted_test.go", "package pkg\nimport \"time\"\nfunc TestA() { time.Sleep(0) }\n")
@@ -197,15 +263,23 @@ func scanAsyncWaitViolations(root string, sleepAllowlist map[string]int, exemptR
 			if !ok {
 				return true
 			}
-			pos := fset.Position(call.Pos())
 			if isTimeSleepCall(call, timeAliases, dotTime) {
-				sleepLines[rel] = append(sleepLines[rel], pos.Line)
-			}
-			if checkRunHandle && isRunHandleDoneCall(call) {
-				violations = append(violations, fmt.Sprintf("%s:%d: desktop UI test must not call RunHandle.Done(); wait on observable state via frameUntil or waitUntil", rel, pos.Line))
+				sleepLines[rel] = append(sleepLines[rel], fset.Position(call.Pos()).Line)
 			}
 			return true
 		})
+		if checkRunHandle {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				walkRunHandleDone(fn.Body, map[string]bool{}, func(call *ast.CallExpr) {
+					pos := fset.Position(call.Pos())
+					violations = append(violations, fmt.Sprintf("%s:%d: desktop UI test must not call RunHandle.Done(); wait on observable state via frameUntil or waitUntil", rel, pos.Line))
+				})
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -287,13 +361,110 @@ func isTimeSleepCall(call *ast.CallExpr, aliases map[string]bool, dotImport bool
 	}
 }
 
-func isRunHandleDoneCall(call *ast.CallExpr) bool {
+func isRunHandleExpr(expr ast.Expr, aliases map[string]bool) bool {
+	switch x := expr.(type) {
+	case *ast.SelectorExpr:
+		return x.Sel.Name == "RunHandle"
+	case *ast.Ident:
+		return aliases[x.Name]
+	default:
+		return false
+	}
+}
+
+func isRunHandleDoneCall(call *ast.CallExpr, aliases map[string]bool) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "Done" {
 		return false
 	}
-	inner, ok := sel.X.(*ast.SelectorExpr)
-	return ok && inner.Sel.Name == "RunHandle"
+	return isRunHandleExpr(sel.X, aliases)
+}
+
+func shadowFieldList(aliases map[string]bool, list *ast.FieldList) {
+	if list == nil {
+		return
+	}
+	for _, field := range list.List {
+		for _, name := range field.Names {
+			delete(aliases, name.Name)
+		}
+	}
+}
+
+func walkRunHandleDone(node ast.Node, aliases map[string]bool, onViolation func(*ast.CallExpr)) {
+	if node == nil {
+		return
+	}
+	ast.Inspect(node, func(n ast.Node) bool {
+		if n == nil {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			inner := maps.Clone(aliases)
+			if inner == nil {
+				inner = map[string]bool{}
+			}
+			if x.Type != nil {
+				shadowFieldList(inner, x.Type.Params)
+				shadowFieldList(inner, x.Type.Results)
+			}
+			walkRunHandleDone(x.Body, inner, onViolation)
+			return false
+		case *ast.AssignStmt:
+			for _, rhs := range x.Rhs {
+				walkRunHandleDone(rhs, aliases, onViolation)
+			}
+			for _, lhs := range x.Lhs {
+				walkRunHandleDone(lhs, aliases, onViolation)
+			}
+			if len(x.Lhs) == len(x.Rhs) {
+				updates := make(map[string]bool, len(x.Lhs))
+				for i := range x.Lhs {
+					ident, ok := x.Lhs[i].(*ast.Ident)
+					if !ok || ident.Name == "_" {
+						continue
+					}
+					updates[ident.Name] = isRunHandleExpr(x.Rhs[i], aliases)
+				}
+				for name, isAlias := range updates {
+					if isAlias {
+						aliases[name] = true
+					} else {
+						delete(aliases, name)
+					}
+				}
+			}
+			return false
+		case *ast.ValueSpec:
+			for _, val := range x.Values {
+				walkRunHandleDone(val, aliases, onViolation)
+			}
+			if len(x.Names) == len(x.Values) {
+				updates := make(map[string]bool, len(x.Names))
+				for i, ident := range x.Names {
+					if ident.Name == "_" {
+						continue
+					}
+					updates[ident.Name] = isRunHandleExpr(x.Values[i], aliases)
+				}
+				for name, isAlias := range updates {
+					if isAlias {
+						aliases[name] = true
+					} else {
+						delete(aliases, name)
+					}
+				}
+			}
+			return false
+		case *ast.CallExpr:
+			if isRunHandleDoneCall(x, aliases) {
+				onViolation(x)
+			}
+			return true
+		}
+		return true
+	})
 }
 
 func formatLineList(lines []int) string {

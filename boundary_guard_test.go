@@ -161,12 +161,12 @@ func TestFindCGOImporters(t *testing.T) {
 }
 
 func TestModuleIsPureGo(t *testing.T) {
-	pkgs, err := loadListedPackages("cove/...")
+	pkgs, err := loadListedPackages("./...")
 	if err != nil {
 		t.Fatalf("load module packages: %v", err)
 	}
 	if len(pkgs) == 0 {
-		t.Fatal("expected at least one package for cove/...")
+		t.Fatal("expected at least one package for ./...")
 	}
 	violations, err := findCGOImporters(pkgs)
 	if err != nil {
@@ -255,18 +255,20 @@ func TestFindForbiddenDeps(t *testing.T) {
 }
 
 func TestComponentsDoesNotDependOnUI(t *testing.T) {
-	pkgs, err := loadListedPackages("./internal/components")
+	pkgs, err := loadListedPackages("./internal/components/...")
 	if err != nil {
-		t.Fatalf("load internal/components: %v", err)
+		t.Fatalf("load internal/components/...: %v", err)
 	}
-	if len(pkgs) != 1 {
-		t.Fatalf("expected 1 package for ./internal/components, got %d", len(pkgs))
+	if len(pkgs) == 0 {
+		t.Fatal("expected at least one package for ./internal/components/...")
 	}
-	if pkgs[0].Error != nil {
-		t.Fatalf("go list error for %s: %s", pkgs[0].ImportPath, pkgs[0].Error.Err)
+	for _, pkg := range pkgs {
+		if pkg.Error != nil {
+			t.Fatalf("go list error for %s: %s", pkg.ImportPath, pkg.Error.Err)
+		}
 	}
 	if violations := findForbiddenDeps(pkgs, "cove/internal/ui"); len(violations) > 0 {
-		t.Fatalf("internal/components must not depend on internal/ui:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("internal/components/... must not depend on internal/ui:\n%s", strings.Join(violations, "\n"))
 	}
 }
 
@@ -341,6 +343,15 @@ func findDomainTypeRefs(filename string, src any, forbidden ...string) ([]domain
 		case *ast.KeyValueExpr:
 			// Skip struct literal field keys; inspect the value expression.
 			walk(n.Value, false)
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
+				walk(sel, true)
+			} else {
+				walk(n.Fun, false)
+			}
+			for _, arg := range n.Args {
+				walk(arg, false)
+			}
 		case *ast.SelectorExpr:
 			walk(n.X, false)
 			if inType {
@@ -448,6 +459,9 @@ var e otherpkg.Repo
 
 func f(r Repo) Thread {
 	var _ = ChatTab(nil)
+	var _ = otherpkg.Repo(nil)
+	var _ = otherpkg.Thread(nil)
+	var _ = otherpkg.ChatTab(nil)
 	var _ = otherpkg.ChatTab{}
 	var _ = any(r).(Repo)
 	return ""
@@ -476,11 +490,14 @@ type holder struct {
 		{File: "positive.go", Line: 14, Name: "Repo"},
 		{File: "positive.go", Line: 14, Name: "Thread"},
 		{File: "positive.go", Line: 15, Name: "ChatTab"},
-		{File: "positive.go", Line: 16, Name: "ChatTab"},
-		{File: "positive.go", Line: 17, Name: "Repo"},
-		{File: "positive.go", Line: 21, Name: "Repo"},
+		{File: "positive.go", Line: 16, Name: "Repo"},
+		{File: "positive.go", Line: 17, Name: "Thread"},
+		{File: "positive.go", Line: 18, Name: "ChatTab"},
+		{File: "positive.go", Line: 19, Name: "ChatTab"},
+		{File: "positive.go", Line: 20, Name: "Repo"},
 		{File: "positive.go", Line: 24, Name: "Repo"},
-		{File: "positive.go", Line: 25, Name: "Thread"},
+		{File: "positive.go", Line: 27, Name: "Repo"},
+		{File: "positive.go", Line: 28, Name: "Thread"},
 	}
 	if len(refs) != len(wantPairs) {
 		t.Fatalf("got %d refs %+v, want %d %+v", len(refs), refs, len(wantPairs), wantPairs)

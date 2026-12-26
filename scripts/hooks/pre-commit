@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+staged=$(mktemp)
+unformatted=$(mktemp)
+blob=$(mktemp)
+trap 'rm -f "$staged" "$unformatted" "$blob"' EXIT HUP INT TERM
+
+git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR -- '*.go' > "$staged"
+
+if [ ! -s "$staged" ]; then
+  exit 0
+fi
+
+if ! command -v gofmt >/dev/null 2>&1; then
+  echo "error: gofmt not found in PATH" >&2
+  exit 1
+fi
+
+while IFS= read -r file; do
+  [ -z "$file" ] && continue
+  git show ":$file" > "$blob"
+  out=$(gofmt -l < "$blob")
+  if [ -n "$out" ]; then
+    printf '%s\n' "$file" >> "$unformatted"
+  fi
+done < "$staged"
+
+if [ -s "$unformatted" ]; then
+  echo "error: staged Go files are not formatted with gofmt:" >&2
+  while IFS= read -r file; do
+    printf '  %s\n' "$file" >&2
+  done < "$unformatted"
+  echo "" >&2
+  echo 'Run `gofmt -w` on the files above, then re-stage them with `git add`.' >&2
+  exit 1
+fi

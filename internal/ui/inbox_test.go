@@ -402,11 +402,10 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 		t.Fatalf("turn launch did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}
 	<-done
+	frameUntil(t, tt, "synthetic launch turn to settle", func() bool {
+		return th.Status == StatusReady && th.RunHandle == nil
+	})
 	tt.Frame()
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-		tt.Frame()
-	}
 
 	m := &Message{ID: "m-events", ThinkingLive: true}
 	th.Status, th.Messages, th.runningMessage = StatusRunning, []*Message{m}, m

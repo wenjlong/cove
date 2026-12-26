@@ -43,7 +43,7 @@ func (th *Thread) cancelLocalTurnForTest() {
 func (th *Thread) cancelTurnForTest() { th.cancelLocalTurnForTest() }
 
 func (a *App) remoteThreadForTest(th *Thread, _ map[string]string, includeDetail bool) core.Thread {
-	rec := engineThreadRecord(a, th)
+	rec := fixtureThreadRecord(a, th)
 	if !includeDetail {
 		rec.Messages = nil
 	} else {
@@ -55,39 +55,21 @@ func (a *App) remoteThreadForTest(th *Thread, _ map[string]string, includeDetail
 }
 
 func remoteMessageForTest(m *Message) core.Message {
-	cm := engineMessageFromView(m)
+	cm := fixtureMessageFromView(m)
 	cm.Tools = slices.DeleteFunc(cm.Tools, func(tool core.ToolCall) bool { return tool.Kind == "reasoning" })
 	return cm
 }
 
-func (a *App) seedEngineForTest(eng *core.Engine) {
-	if a == nil || eng == nil {
-		return
-	}
-	for _, r := range a.Repos {
-		if !r.IsDemo {
-			eng.UpsertRepo(engineRepoRecord(r))
-		}
-	}
-	for _, th := range a.Threads {
-		if th == nil || th.IsDemo {
-			continue
-		}
-		_, _ = eng.RegisterDesktopThread(engineThreadRecord(a, th))
-		if !eng.HasActiveRun(th.ID) {
-			_ = eng.ReplaceThreadTranscript(th.ID, engineMessagesFromView(th))
-			_ = eng.ReplaceThreadQueue(th.ID, engineQueueMessagesFromView(th))
-		}
-	}
-}
-
 func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
-	useBackground := a.BackgroundRuns && a.background.client != nil && !th.IsDemo && a.PrefsPath != ""
+	useBackground := a.usingBackgroundClient()
 	if a.Runner == nil && !useBackground {
 		return
 	}
 	th.cancelLocalTurnForTest()
 	th.cancelPendingTUISync()
+	if len(th.Messages) > 0 {
+		a.seedThreadViewForTest(th)
+	}
 	terminalDone := th.closeAgentTUI()
 	// A preview or failed launch can also hold a now-stale resume command.
 	th.AgentTermCmd = ""
@@ -111,7 +93,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	hasGitDiffs := a.threadHasGitDiffs(th)
 	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
 	baseBranch := th.BaseBranch
-	isDemo := th.IsDemo
+	engineBacked := a.engineBackedThread(th)
 	req := agent.RunRequest{
 		MonitorTasks: true,
 		Provider:     agent.Provider(th.Provider),
@@ -129,7 +111,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 
 		RequireResume:          th.ImportedDir != nil && th.SessionID != "",
 		ContextWindow:          th.ContextWindowID,
-		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+		SessionCacheGeneration: a.backgroundSessionCacheGeneration() + th.cacheGeneration,
 	}
 	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
 		req.SessionGoal = th.goal
@@ -149,7 +131,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 	startedAt := th.StartedAt
 	captureBaseline := func(ctx context.Context) turnDiffBaseline {
 		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if !isDemo && hasGitDiffs && wtPath != "" {
+		if engineBacked && hasGitDiffs && wtPath != "" {
 			if acquireDiffWorker(ctx) != nil {
 				return baseline
 			}
@@ -261,7 +243,7 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 				}
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyBackgroundClientEvent(th, targetMsg, ev, baseline)
+					a.applyStreamFixtureEvent(th, targetMsg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)
@@ -310,11 +292,11 @@ func (a *App) launchLocalTurnWithImagesImplForTest(th *Thread, msg *Message, pro
 }
 
 func remoteToolForTest(item *ToolCallItem) core.ToolCall {
-	return engineToolFromView(item)
+	return fixtureToolFromView(item)
 }
 
 func (a *App) steerLocalRunImplForTest(tab *ChatTab, t *Thread, liveMsg *Message, prompt QueuedMessage) bool {
-	if t == nil || t.IsDemo || t.RunHandle == nil || !t.RunHandle.CanSteer() {
+	if t == nil || !a.engineBackedThread(t) || t.RunHandle == nil || !t.RunHandle.CanSteer() {
 		return false
 	}
 	text := strings.TrimSpace(prompt.Text)
@@ -400,8 +382,7 @@ func (a *App) steerLocalRunImplForTest(tab *ChatTab, t *Thread, liveMsg *Message
 						if prompt.ID == "" {
 							prompt.ID = a.nextID("qm")
 						}
-						t.Queue = slices.Insert(t.Queue, 0, prompt)
-						a.publishQueue(t)
+						_, _ = a.addQueuedMessage(t, prompt)
 						a.markChat()
 						return
 					}

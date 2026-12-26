@@ -2,10 +2,13 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -14,192 +17,546 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-type backgroundFixture struct {
-	started      chan string
-	watchStarted chan struct{}
-	approved     chan struct{}
-	saved        chan struct{}
+// scriptedJournal is a synthetic background-run service used to exercise the
+// Engine journal adapter exactly like a real detached desktop run.
+type scriptedJournal struct {
+	mu      sync.Mutex
+	starts  []remote.DesktopRunRequest
+	startID []string
+	actions []remote.DesktopAction
+	acks    []string
+	closes  []string
+	watches int
+
+	startFn  func(context.Context, string, remote.DesktopRunRequest) error
+	watchFn  func(context.Context, string, func(remote.DesktopEvent)) error
+	actionFn func(context.Context, string, remote.DesktopAction) error
 }
 
-func (b *backgroundFixture) Start(_ context.Context, id string, _ remote.DesktopRunRequest) error {
-	b.started <- id
-	return nil
-}
-
-func (b *backgroundFixture) Watch(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "synthetic-approval"}})
-	emit(remote.DesktopEvent{Steered: &remote.DesktopSteer{ID: "synthetic-steer", Text: "second prompt"}})
-	b.watchStarted <- struct{}{}
-	select {
-	case <-b.approved:
-		emit(remote.DesktopEvent{ApprovalID: "synthetic-approval", Decision: agent.ApprovalAllowOnce})
-		emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " second"}})
-		emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (b *backgroundFixture) Action(_ context.Context, _ string, action remote.DesktopAction) error {
-	if action.ApprovalID == "synthetic-approval" {
-		close(b.approved)
+func (s *scriptedJournal) Start(ctx context.Context, id string, req remote.DesktopRunRequest) error {
+	s.mu.Lock()
+	s.starts = append(s.starts, req)
+	s.startID = append(s.startID, id)
+	s.mu.Unlock()
+	if s.startFn != nil {
+		return s.startFn(ctx, id, req)
 	}
 	return nil
 }
 
-func (b *backgroundFixture) Acknowledge(string) { b.saved <- struct{}{} }
-func (b *backgroundFixture) CloseThread(string) {}
-
-type streamingBackgroundFixture struct{ backgroundFixture }
-
-func (*streamingBackgroundFixture) Watch(_ context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Background output"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "sample-action"}})
-	emit(remote.DesktopEvent{Steered: &remote.DesktopSteer{ID: "sample-steer", Text: "Sample follow-up"}})
-	emit(remote.DesktopEvent{ApprovalID: "sample-action", Decision: agent.ApprovalAllowOnce})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Follow-up output"}})
+func (s *scriptedJournal) Watch(ctx context.Context, id string, emit func(remote.DesktopEvent)) error {
+	s.mu.Lock()
+	s.watches++
+	s.mu.Unlock()
+	if s.watchFn != nil {
+		return s.watchFn(ctx, id, emit)
+	}
+	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "journal reply"}})
+	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
 	return nil
 }
 
-func TestSidebarClickDuringBackgroundOutput(t *testing.T) {
-	app, tester := newHeadlessApp(false, "en")
-	app.NotifyApproval = false
-	app.EnableBackgroundRuns(&streamingBackgroundFixture{})
-	defer app.background.disconnect()
-	th := app.activeThread()
-	msg := &Message{ID: "mock-response", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
-	th.Messages = []*Message{msg}
-	run := app.attachBackgroundRun(th, msg)
-	app.Sync()
-	tester.Advance(300 * time.Millisecond)
-
-	clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), func() {
-		app.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, false, nil)
-	})
-	if !app.ProjectsSectionCollapsed || !tester.HasText("Background output") {
-		t.Fatal("the projects section should collapse while the background reply renders")
+func (s *scriptedJournal) Action(ctx context.Context, id string, action remote.DesktopAction) error {
+	s.mu.Lock()
+	s.actions = append(s.actions, action)
+	s.mu.Unlock()
+	if s.actionFn != nil {
+		return s.actionFn(ctx, id, action)
 	}
-	if !tester.HasText("Follow-up output") || th.Status != StatusRunning || len(msg.Approvals) != 1 || msg.Approvals[0].State != ApprovalApproved {
-		t.Fatal("the follow-up and the earlier approval should both update")
-	}
+	return nil
 }
 
-type questionBackgroundClient struct {
-	backgroundFixture
-	err error
+func (s *scriptedJournal) Acknowledge(id string) {
+	s.mu.Lock()
+	s.acks = append(s.acks, id)
+	s.mu.Unlock()
 }
 
-func (b *questionBackgroundClient) Action(_ context.Context, _ string, action remote.DesktopAction) error {
-	if action.Steer == nil || action.Steer.Text != "> Which shape?\n\nSquare" || action.Prompt != action.Steer.Text {
-		return context.Canceled
-	}
-	return b.err
+func (s *scriptedJournal) CloseThread(id string) {
+	s.mu.Lock()
+	s.closes = append(s.closes, id)
+	s.mu.Unlock()
 }
 
-func TestCodexAsyncQuestionBackgroundFailure(t *testing.T) {
+func (s *scriptedJournal) snapshot() (starts []remote.DesktopRunRequest, startIDs []string, actions []remote.DesktopAction, acks []string, closes []string, watches int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]remote.DesktopRunRequest(nil), s.starts...),
+		append([]string(nil), s.startID...),
+		append([]remote.DesktopAction(nil), s.actions...),
+		append([]string(nil), s.acks...),
+		append([]string(nil), s.closes...),
+		s.watches
+}
+
+func newJournalFlowApp(t *testing.T, dark bool, client backgroundClient) (*App, *ui.Tester, string) {
+	t.Helper()
+	app, tester := newHeadlessApp(dark, "en")
+	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	app.BackgroundRuns = true
+	app.EnableBackgroundRuns(client)
+	return app, tester, app.PrefsPath
+}
+
+func TestBackgroundJournalSteerUsesEngineLifecycle(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		err    error
-		queued bool
-	}{
-		{"unavailable", remote.ErrDesktopActionUnavailable, true},
-		{"unconfirmed", context.DeadlineExceeded, false},
-	} {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			app, tester := newHeadlessApp(false, "en")
-			app.EnableBackgroundRuns(&questionBackgroundClient{err: tc.err})
+			steerActions := make(chan remote.DesktopAction, 4)
+			finish := make(chan struct{})
+			client := &scriptedJournal{
+				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
+					select {
+					case action := <-steerActions:
+						emit(remote.DesktopEvent{Steered: &remote.DesktopSteer{ID: action.Steer.ID, Text: action.Steer.Text}})
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "after steer"}})
+					select {
+					case <-finish:
+						emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+				actionFn: func(_ context.Context, _ string, action remote.DesktopAction) error {
+					if action.Steer != nil {
+						steerActions <- action
+					}
+					return nil
+				},
+			}
+			app, tester, prefsPath := newJournalFlowApp(t, tc.dark, client)
 			defer app.Close()
-			th := app.activeThread()
-			th.IsDemo, th.Provider = false, ProviderCodex
-			msg := &Message{ID: "mock-reply", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
-			th.Messages = []*Message{msg}
-			run := app.attachBackgroundRun(th, msg)
-			close(run.ready)
-			app.applyDesktopEventForTest(th, msg, mockAsyncQuestion(), nil, false)
+			th, tab := prepareEngineTurnTestThread(app)
+			tester.Frame()
+
+			tab.ComposerInput = "initial prompt"
 			app.Sync()
 			tester.Frame()
-			card := msg.LiveQuestions[0]
-			card.toggleOption(0, 1)
-			app.submitQuestionCard(app.focusedPane(), app.activeTab(), th, card)
-			frameUntil(t, tester, "steer failure", func() bool { return len(run.steering) == 0 })
-			if run.stop.Load() || !msg.ThinkingLive || card.Submitted != tc.queued ||
-				(len(th.Queue) == 1) != tc.queued || !card.Answers[0].Selected[1] {
-				t.Fatalf("unexpected background outcome: submitted=%t queue=%+v", card.Submitted, th.Queue)
+			app.sendMessageInTab(app.focusedPane(), tab)
+			frameUntil(t, tester, "journal initial reply", func() bool {
+				return th.Status == StatusRunning && len(th.Messages) == 2 && th.Messages[1].Text == "first"
+			})
+
+			tab.ComposerInput = "steer follow-up"
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(app.t("chat.steer")); err != nil {
+				t.Fatalf("click steer: %v", err)
+			}
+			frameUntil(t, tester, "journal steered turn", func() bool {
+				if len(th.Messages) != 4 || th.Messages[2].Text != "steer follow-up" || th.Messages[3].Text != "after steer" {
+					return false
+				}
+				starts, _, actions, _, _, _ := client.snapshot()
+				return len(starts) == 1 && len(actions) == 1 && actions[0].Steer != nil
+			})
+			if th.RunHandle != nil {
+				t.Fatal("steered background journal turn owned a local RunHandle")
+			}
+			starts, _, actions, _, _, _ := client.snapshot()
+			if actions[0].Prompt != "steer follow-up" || actions[0].Steer.ID == "" || actions[0].Steer.Text != "steer follow-up" {
+				t.Fatalf("journal steer action = %+v", actions[0])
+			}
+			canonical, err := app.workspaceReader().ThreadByID(th.ID)
+			if err != nil || len(canonical.Messages) != 4 ||
+				canonical.Messages[2].Role != "user" || canonical.Messages[2].Text != "steer follow-up" ||
+				canonical.Messages[3].Role != "assistant" || canonical.Messages[3].Text != "after steer" {
+				t.Fatalf("canonical steered thread = %+v, %v", canonical, err)
+			}
+			if len(starts) != 1 {
+				t.Fatalf("steer started a second background run: %d", len(starts))
+			}
+
+			close(finish)
+			frameUntil(t, tester, "steered journal turn finished", func() bool {
+				_, _, _, acks, _, _ := client.snapshot()
+				return th.Status == StatusReady && len(acks) == 1
+			})
+			saved, err := config.LoadThreadMessages(prefsPath, th.ID)
+			if err != nil || len(saved) != 4 || saved[2].Text != "steer follow-up" || saved[3].Text != "after steer" {
+				t.Fatalf("persisted steered messages = %+v, %v", saved, err)
+			}
+			if len(saved) > 1 && saved[len(saved)-1].BackgroundRun != nil {
+				t.Fatalf("finished journal run remained pending: %+v", saved[len(saved)-1])
 			}
 		})
 	}
 }
 
-func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
-	next := func(ch <-chan struct{}) {
-		t.Helper()
-		select {
-		case <-ch:
-		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for the background chat")
-		}
-	}
-	client := &backgroundFixture{
-		started: make(chan string, 1), watchStarted: make(chan struct{}, 1),
-		approved: make(chan struct{}), saved: make(chan struct{}, 1),
-	}
-	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	prefs := config.DefaultPreferences()
-	prefs.Threads = []config.SavedThread{{
-		ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(ProviderCodex),
-		Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "synthetic prompt"}, {ID: "msg-a-3"}},
-	}}
-	newApp := func(prefs config.Preferences) *App {
-		app := NewApp()
-		app.DisableLiveTerminal()
-		app.ApplyPreferences(prefsPath, prefs)
-		app.EnableBackgroundRuns(client)
-		return app
-	}
-	first := newApp(prefs)
-	thread := first.threadByID("th-1")
-	first.launchBackgroundClientTurn(thread, thread.Messages[1], "synthetic prompt", nil)
-	next(client.watchStarted)
-	id := <-client.started
-	first.Close()
-	prefs, err := config.Load(prefsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pending := prefs.Threads[0].Messages[1].BackgroundRun; pending == nil || pending.ID != id {
-		t.Fatalf("pending background run was lost: %+v", pending)
-	}
-	disabled := false
-	prefs.BackgroundRuns = &disabled
-	second := newApp(prefs)
-	defer second.Close()
-	second.ResumeBackgroundRuns()
-	next(client.watchStarted)
-	second.runOnUI(func() {
-		thread := second.threadByID("th-1")
-		message := thread.Messages[1]
-		if thread.Status != StatusWaiting || len(message.Approvals) != 1 {
-			t.Errorf("restored status = %v, approvals = %+v", thread.Status, message.Approvals)
-			return
-		}
-		second.approveToolCall(thread, message, message.Approvals[0], false)
-	})
-	next(client.saved)
-	prefs, err = config.Load(prefsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := prefs.Threads[0].Messages[1]
-	if len(prefs.Threads[0].Messages) != 4 || prefs.Threads[0].Messages[3].Text != " second" ||
-		message.Text != "first" || message.BackgroundRun != nil || len(message.Approvals) != 1 ||
-		message.Approvals[0].Decision != "approved" || len(client.started) != 0 {
-		t.Fatalf("finished background run = %+v, repeated starts = %d", message, len(client.started))
+func TestBackgroundJournalStructuredQuestionUsesEngineLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			answers := make(chan remote.DesktopAction, 4)
+			finish := make(chan struct{})
+			client := &scriptedJournal{
+				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Pick one."}})
+					emit(remote.DesktopEvent{
+						Agent: &agent.Event{
+							Kind:       agent.EventQuestions,
+							QuestionID: "journal-question",
+							Questions: []agent.QuestionItem{{
+								Prompt: "Which shape?", Required: true,
+								Options: []agent.QuestionOption{{Number: 1, Label: "Circle"}, {Number: 2, Label: "Square"}},
+							}},
+						},
+						StructuredQuestion: true,
+					})
+					select {
+					case action := <-answers:
+						if action.QuestionID != "journal-question" || len(action.Answers) != 1 || len(action.Answers[0].Selected) != 1 || action.Answers[0].Selected[0] != 1 {
+							return errors.New("unexpected journal question action")
+						}
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " follow-up"}})
+					select {
+					case <-finish:
+						emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+				actionFn: func(_ context.Context, _ string, action remote.DesktopAction) error {
+					if action.QuestionID != "" {
+						answers <- action
+					}
+					return nil
+				},
+			}
+			app, tester, _ := newJournalFlowApp(t, tc.dark, client)
+			defer app.Close()
+			th, tab := prepareEngineTurnTestThread(app)
+			th.Provider = ProviderCodex
+			tester.Frame()
+
+			tab.ComposerInput = "ask me"
+			app.Sync()
+			tester.Frame()
+			app.sendMessageInTab(app.focusedPane(), tab)
+			frameUntil(t, tester, "journal question card", func() bool {
+				if th.Status != StatusWaiting || len(th.Messages) != 2 {
+					return false
+				}
+				last := th.Messages[1]
+				return (last.Questions != nil && last.Questions.engineQuestionID != "" ||
+					len(last.LiveQuestions) == 1 && last.LiveQuestions[0].engineQuestionID != "") &&
+					tester.HasText("Which shape?")
+			})
+			if !threadMatchesSidebarFilter(th, 1, "") {
+				t.Fatal("waiting journal question missing from Waiting sidebar filter")
+			}
+			if err := tester.Click("2. Square"); err != nil {
+				t.Fatalf("select question option: %v", err)
+			}
+			tester.Frame()
+			if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
+				t.Fatalf("submit question: %v", err)
+			}
+			frameUntil(t, tester, "journal question answered", func() bool {
+				return th.Status == StatusRunning && tester.HasText("follow-up")
+			})
+			canonical, err := app.workspaceReader().ThreadByID(th.ID)
+			if err != nil || len(canonical.Messages) != 2 {
+				t.Fatalf("canonical journal question thread = %+v, %v", canonical, err)
+			}
+			history := canonical.Messages[1].QuestionHistory
+			if len(history) != 1 || !history[0].Submitted || history[0].Skipped || len(history[0].Answers) != 1 || len(history[0].Answers[0].Selected) != 1 || history[0].Answers[0].Selected[0] != 1 {
+				t.Fatalf("canonical question history = %+v", history)
+			}
+			_, _, actions, _, _, _ := client.snapshot()
+			if len(actions) != 1 || actions[0].QuestionID != "journal-question" {
+				t.Fatalf("journal question actions = %+v", actions)
+			}
+			close(finish)
+			frameUntil(t, tester, "journal question turn finished", func() bool {
+				_, _, _, acks, _, _ := client.snapshot()
+				return th.Status == StatusReady && len(acks) == 1
+			})
+		})
 	}
 }
 
-func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
+func TestBackgroundJournalAsyncQuestionFollowsEngineQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			finish := make(chan struct{})
+			watchCalls := 0
+			ev := mockAsyncQuestion()
+			client := &scriptedJournal{
+				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+					watchCalls++
+					if watchCalls == 1 {
+						emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text}})
+						emit(remote.DesktopEvent{Agent: &ev})
+						select {
+						case <-finish:
+							emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "follow-up done"}})
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+					return nil
+				},
+			}
+			app, tester, _ := newJournalFlowApp(t, tc.dark, client)
+			defer app.Close()
+			th, tab := prepareEngineTurnTestThread(app)
+			th.Provider = ProviderCodex
+			tester.Frame()
+			tab.ComposerInput = "ask"
+			app.Sync()
+			tester.Frame()
+			app.sendMessageInTab(app.focusedPane(), tab)
+			frameUntil(t, tester, "journal async question card", func() bool {
+				if len(th.Messages) < 2 || th.Status != StatusRunning {
+					return false
+				}
+				msg := th.Messages[1]
+				return len(msg.LiveQuestions) == 1 && msg.LiveQuestions[0].engineQuestionID != "" &&
+					tester.HasText(app.t("chat.questionSubmit"))
+			})
+			if err := tester.Click("2. Square"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			const want = "> Which shape?\n\nSquare"
+			frameUntil(t, tester, "journal async answer queued through Engine", func() bool {
+				if len(th.Queue) != 1 || th.Queue[0].Text != want || th.Status != StatusRunning {
+					return false
+				}
+				msg := th.Messages[len(th.Messages)-1]
+				return len(msg.LiveQuestions) == 1 && msg.LiveQuestions[0].Submitted
+			})
+			close(finish)
+			frameUntil(t, tester, "journal async follow-up started", func() bool {
+				starts, _, _, _, _, watches := client.snapshot()
+				return watches >= 2 && len(starts) == 2 && len(th.Messages) >= 4
+			})
+			frameUntil(t, tester, "journal async follow-up finished", func() bool {
+				current, err := app.workspaceReader().ThreadByID(th.ID)
+				return err == nil && th.Status == StatusReady && current.Status == "ready" &&
+					len(current.Messages) >= 2 && current.Messages[len(current.Messages)-1].Text == "follow-up done" &&
+					current.Messages[len(current.Messages)-2].Text == want
+			})
+		})
+	}
+}
+
+func TestBackgroundJournalCancellationUsesEngineCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			client := &scriptedJournal{
+				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "working"}})
+					close(started)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			}
+			app, tester, prefsPath := newJournalFlowApp(t, tc.dark, client)
+			defer app.Close()
+			th, tab := prepareEngineTurnTestThread(app)
+			tester.Frame()
+
+			tab.ComposerInput = "long task"
+			app.Sync()
+			tester.Frame()
+			app.sendMessageInTab(app.focusedPane(), tab)
+			frameUntil(t, tester, "journal watch started", func() bool {
+				select {
+				case <-started:
+					return true
+				default:
+					return false
+				}
+			})
+			frameUntil(t, tester, "journal turn running", func() bool {
+				return th.Status == StatusRunning && len(th.Messages) == 2 && th.Messages[1].Text == "working"
+			})
+			if err := tester.Click(app.t("chat.stop")); err != nil {
+				t.Fatalf("click stop: %v", err)
+			}
+			frameUntil(t, tester, "journal cancel action", func() bool {
+				_, _, actions, _, _, _ := client.snapshot()
+				return len(actions) == 1 && actions[0].Cancel
+			})
+			frameUntil(t, tester, "journal turn cancelled", func() bool {
+				return th.Status == StatusReady && th.RunHandle == nil
+			})
+			canonical, err := app.workspaceReader().ThreadByID(th.ID)
+			if err != nil || canonical.Status != "ready" || len(canonical.Messages) != 2 || canonical.Messages[1].IsStreaming {
+				t.Fatalf("canonical cancelled thread = %+v, %v", canonical, err)
+			}
+			saved, err := config.LoadThreadMessages(prefsPath, th.ID)
+			if err != nil || len(saved) != 2 || saved[1].BackgroundRun != nil {
+				t.Fatalf("persisted cancelled messages = %+v, %v", saved, err)
+			}
+		})
+	}
+}
+
+func TestBackgroundJournalRecoveryAndResubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		missing   bool
+		wantStart int
+	}{{"resume existing run", false, 0}, {"resubmit missing run", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+			first := &scriptedJournal{
+				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
+					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "recover-approval", ApprovalHeadline: "Run recovery check"}})
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			}
+			app := NewApp()
+			app.DisableLiveTerminal()
+			app.PrefsPath = prefsPath
+			app.BackgroundRuns = true
+			app.EnableBackgroundRuns(first)
+			tester := ui.NewTester(app.View, 1320, 840)
+			tester.SetLocale("en")
+			th, tab := prepareEngineTurnTestThread(app)
+			app.Sync()
+			tester.Frame()
+			tab.ComposerInput = "survive restart"
+			app.Sync()
+			tester.Frame()
+			app.sendMessageInTab(app.focusedPane(), tab)
+			frameUntil(t, tester, "first journal run pending approval", func() bool {
+				_, _, _, _, _, watches := first.snapshot()
+				return watches >= 1 && th.Status == StatusWaiting && len(th.Messages) == 2 && len(th.Messages[1].Approvals) == 1
+			})
+			threadID := th.ID
+			app.Close()
+			saved, err := config.LoadThreadMessages(prefsPath, threadID)
+			if err != nil || len(saved) != 2 || saved[1].BackgroundRun == nil {
+				t.Fatalf("pending background run was lost on close: %+v, %v", saved, err)
+			}
+			savedRun := *saved[1].BackgroundRun
+			_, _, firstActions, firstAcks, _, _ := first.snapshot()
+			if len(firstActions) != 0 || len(firstAcks) != 0 {
+				t.Fatalf("closing desktop cancelled/acknowledged journal run: actions=%+v acks=%v", firstActions, firstAcks)
+			}
+
+			prefs, err := config.Load(prefsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			disabled := false
+			prefs.BackgroundRuns = &disabled
+			approvalAction := make(chan remote.DesktopAction, 1)
+			second := &scriptedJournal{}
+			second.actionFn = func(_ context.Context, _ string, action remote.DesktopAction) error {
+				if action.ApprovalID == "recover-approval" {
+					select {
+					case approvalAction <- action:
+					default:
+					}
+				}
+				return nil
+			}
+			watchCalls := 0
+			second.watchFn = func(ctx context.Context, id string, emit func(remote.DesktopEvent)) error {
+				watchCalls++
+				if tc.missing && watchCalls == 1 {
+					return remote.ErrDesktopRunMissing
+				}
+				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
+				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "recover-approval", ApprovalHeadline: "Run recovery check"}})
+				select {
+				case action := <-approvalAction:
+					emit(remote.DesktopEvent{ApprovalID: "recover-approval", Decision: action.Decision})
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " second"}})
+				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+				return nil
+			}
+
+			reopened := NewApp()
+			reopened.DisableLiveTerminal()
+			defer reopened.Close()
+			reopenedTester := ui.NewTester(reopened.View, 1320, 840)
+			reopenedTester.SetLocale("en")
+			reopened.ApplyPreferences(prefsPath, prefs)
+			reopened.EnableBackgroundRuns(second)
+			reopened.ResumeBackgroundRuns()
+			reopened.Sync()
+			reopenedTester.Frame()
+			reopenedThread := reopened.threadByID(threadID)
+			if reopenedThread == nil {
+				t.Fatalf("restored thread %s missing", threadID)
+			}
+			frameUntil(t, reopenedTester, "resumed background run waiting for approval", func() bool {
+				_, _, _, _, _, watches := second.snapshot()
+				return watches >= 1 && reopenedThread.Status == StatusWaiting &&
+					len(reopenedThread.Messages) >= 2 && len(reopenedThread.Messages[1].Approvals) == 1 &&
+					reopenedTester.HasText("Run recovery check")
+			})
+			if err := reopenedTester.Click(reopened.t("chat.approveToolLabel")); err != nil {
+				t.Fatalf("approve resumed turn: %v", err)
+			}
+			frameUntil(t, reopenedTester, "recovered journal turn finished", func() bool {
+				_, _, _, acks, _, _ := second.snapshot()
+				return reopenedThread.Status == StatusReady && len(acks) == 1 &&
+					len(reopenedThread.Messages) >= 2 && reopenedThread.Messages[1].Text == "first second"
+			})
+			starts, startIDs, actions, acks, _, _ := second.snapshot()
+			if len(starts) != tc.wantStart {
+				t.Fatalf("resubmitted starts = %d, want %d", len(starts), tc.wantStart)
+			}
+			if tc.wantStart > 0 && (startIDs[0] != savedRun.ID || starts[0].Prompt != "survive restart" || starts[0].ThreadID != threadID) {
+				t.Fatalf("resubmitted request = id %q req %+v, want id %q", startIDs[0], starts[0], savedRun.ID)
+			}
+			if len(actions) == 0 || actions[0].ApprovalID != "recover-approval" || actions[0].Decision != agent.ApprovalAllowOnce {
+				t.Fatalf("resumed approval action = %+v", actions)
+			}
+			if acks[0] != savedRun.ID {
+				t.Fatalf("acknowledged id = %q, want %q", acks[0], savedRun.ID)
+			}
+			persisted, err := config.LoadThreadMessages(prefsPath, threadID)
+			if err != nil || len(persisted) != 2 || persisted[1].Text != "first second" || persisted[1].BackgroundRun != nil ||
+				len(persisted[1].Approvals) != 1 || persisted[1].Approvals[0].Decision != "approved" {
+				t.Fatalf("persisted recovered messages = %+v, %v", persisted, err)
+			}
+			if starts != nil && len(startIDs) > 1 {
+				t.Fatalf("unexpected repeated resubmissions: %v", startIDs)
+			}
+		})
+	}
+}
+
+func TestBackgroundJournalSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	prefs := config.DefaultPreferences()
 	prefs.Onboarded = true
@@ -208,7 +565,7 @@ func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 		ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(ProviderCodex),
 		Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "synthetic prompt"}, {ID: "msg-a-3"}},
 	}}
-	client := &backgroundFixture{started: make(chan string, 1), watchStarted: make(chan struct{}, 1)}
+	client := &scriptedJournal{}
 	newApp := func(p config.Preferences) *App {
 		app := NewApp()
 		app.DisableLiveTerminal()
@@ -217,29 +574,19 @@ func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 		return app
 	}
 	app := newApp(prefs)
-	defer app.Close()
+	before := app.engineSnapshot().SessionCacheGeneration()
 	app.OpenSettings()
 	tester := ui.NewTester(app.View, 1320, 840)
 	tester.SetLocale("en")
 	if !app.BackgroundRuns {
 		t.Fatal("existing preferences should enable background runs")
 	}
-	before := app.background.sessionCacheGeneration
-	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		savePNG(t, filepath.Join(dir, "cove-background-setting-light.png"), tester.Image())
-	}
 	if err := tester.Click("Run chat tasks in the background"); err != nil {
 		t.Fatal(err)
 	}
-	if before == "" || app.background.sessionCacheGeneration == before {
-		t.Fatal("the switch should invalidate ACP processes from the previous execution mode")
-	}
-	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		if err := tester.Click("Dark"); err != nil {
-			t.Fatal(err)
-		}
-		tester.Advance(260 * time.Millisecond)
-		savePNG(t, filepath.Join(dir, "cove-background-setting-dark.png"), tester.Image())
+	after := app.engineSnapshot().SessionCacheGeneration()
+	if before == "" || after == before {
+		t.Fatalf("toggle did not rotate Engine session cache generation: %q -> %q", before, after)
 	}
 	persisted, err := config.Load(path)
 	if err != nil {
@@ -248,313 +595,82 @@ func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 	if app.BackgroundRuns || persisted.BackgroundRuns == nil || *persisted.BackgroundRuns {
 		t.Fatal("the switch did not persist the disabled setting")
 	}
+	app.Close()
 
 	reopened := newApp(persisted)
 	defer reopened.Close()
-	finished := make(chan struct{}, 1)
-	local := &captureRunner{finished: finished}
+	local := &captureRunner{}
 	reopened.Runner = local
 	thread := reopened.threadByID("th-1")
 	if thread == nil {
 		t.Fatal("restored thread missing")
 	}
 	reopened.dispatchQueuedMessage(reopened.activeTab(), thread, QueuedMessage{Text: "synthetic prompt"})
-	select {
-	case <-finished:
-		waitUntil(t, "local Engine reply projection", func() bool {
-			msgs := thread.Messages
-			return len(msgs) >= 2 && msgs[len(msgs)-1].Text == "Synthetic reply for synthetic prompt"
-		})
-		if got := thread.Messages[len(thread.Messages)-1].Text; got != "Synthetic reply for synthetic prompt" {
-			t.Fatalf("local reply = %q", got)
-		}
-		if len(local.requests) == 0 {
-			t.Fatal("local turn never reached Engine runner")
-		}
-		if got := local.requests[0].SessionCacheGeneration; got != reopened.background.sessionCacheGeneration ||
-			got == "" || got == app.background.sessionCacheGeneration {
-			t.Fatalf("local turn did not receive a fresh cache generation after reopening: %q", got)
-		}
-	case <-client.started:
-		t.Fatal("a new turn was sent to the background service with the switch off")
-	case <-time.After(3 * time.Second):
-		t.Fatal("local turn did not finish")
+	waitUntil(t, "local Engine reply projection", func() bool {
+		msgs := thread.Messages
+		return len(msgs) >= 2 && msgs[len(msgs)-1].Text == "Synthetic reply for synthetic prompt"
+	})
+	if got := thread.Messages[len(thread.Messages)-1].Text; got != "Synthetic reply for synthetic prompt" {
+		t.Fatalf("local reply = %q", got)
+	}
+	req, ok := local.lastRequest()
+	if !ok {
+		t.Fatal("local turn never reached Engine runner")
+	}
+	gen := reopened.engineSnapshot().SessionCacheGeneration()
+	if got := req.SessionCacheGeneration; got == "" || got == after || !strings.HasPrefix(got, gen) {
+		t.Fatalf("local turn session cache generation = %q, fresh prefix = %q, previous = %q", got, gen, after)
+	}
+	if starts, _, _, _, _, _ := client.snapshot(); len(starts) != 0 {
+		t.Fatalf("background client received %d turns while disabled", len(starts))
 	}
 }
 
-type pendingBackgroundFixture struct {
-	backgroundFixture
-	startRequests chan remote.DesktopRunRequest
-	missing       bool
-}
-
-func (b *pendingBackgroundFixture) Start(ctx context.Context, id string, req remote.DesktopRunRequest) error {
-	b.startRequests <- req
-	if b.missing {
-		b.missing = false
-		return nil
+func TestLegacyUIBackgroundPathRemoved(t *testing.T) {
+	forbidden := []*regexp.Regexp{
+		regexp.MustCompile(`\bbackgroundRuntime\b`),
+		regexp.MustCompile(`\bbackgroundRun\b`),
+		regexp.MustCompile(`\battachBackgroundRun\b`),
+		regexp.MustCompile(`\bwatchBackgroundRun\b`),
+		regexp.MustCompile(`\bfinishBackgroundRun\b`),
+		regexp.MustCompile(`\blaunchBackgroundRun\b`),
+		regexp.MustCompile(`\blaunchBackgroundClientTurn\b`),
+		regexp.MustCompile(`\bapplyBackgroundClientEvent\b`),
+		regexp.MustCompile(`\bapplyBackgroundSteer\b`),
+		regexp.MustCompile(`\bapplyBackgroundDecision\b`),
+		regexp.MustCompile(`\bsteerBackgroundRun\b`),
+		regexp.MustCompile(`\bsendBackgroundAction\b`),
+		regexp.MustCompile(`\bpersistBackgroundThreadState\b`),
+		regexp.MustCompile(`\bstopBackgroundBefore\b`),
+		regexp.MustCompile(`\bcloseBackgroundThread\b`),
+		regexp.MustCompile(`\bbackgroundReplies\b`),
+		regexp.MustCompile(`\bbackgroundQuestion\b`),
+		regexp.MustCompile(`\bbackgroundPending\b`),
+		regexp.MustCompile(`\b(?:a|t|th|msg|thread)\.background\b`),
+		regexp.MustCompile(`\bbackgroundRun\s*:`),
+		regexp.MustCompile(`\bmessage\.backgroundRun\b`),
 	}
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (b *pendingBackgroundFixture) Watch(ctx context.Context, id string, emit func(remote.DesktopEvent)) error {
-	if b.missing {
-		return remote.ErrDesktopRunMissing
-	}
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "finished"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
-	return nil
-}
-
-func TestBackgroundChatResubmitsPendingStartAfterReopen(t *testing.T) {
-	wait := func(ch <-chan remote.DesktopRunRequest) remote.DesktopRunRequest {
-		t.Helper()
-		select {
-		case result := <-ch:
-			return result
-		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for the submitted request")
-			return remote.DesktopRunRequest{}
-		}
-	}
-	path := filepath.Join(t.TempDir(), "preferences.json")
-	prefs := config.DefaultPreferences()
-	prefs.Threads = []config.SavedThread{{
-		ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(ProviderCodex),
-		Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "synthetic prompt"}, {ID: "msg-a-3"}},
-	}}
-	firstClient := &pendingBackgroundFixture{startRequests: make(chan remote.DesktopRunRequest, 1)}
-	first := NewApp()
-	first.DisableLiveTerminal()
-	first.ApplyPreferences(path, prefs)
-	first.EnableBackgroundRuns(firstClient)
-	thread := first.threadByID("th-1")
-	first.launchBackgroundClientTurn(thread, thread.Messages[1], "synthetic prompt", nil)
-	wait(firstClient.startRequests)
-	first.Close()
-	prefs, err := config.Load(path)
+	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondClient := &pendingBackgroundFixture{
-		startRequests: make(chan remote.DesktopRunRequest, 1), missing: true,
-		backgroundFixture: backgroundFixture{saved: make(chan struct{}, 1)},
+	if _, err := os.Stat("background.go"); !os.IsNotExist(err) {
+		t.Fatalf("legacy background.go still exists: %v", err)
 	}
-	second := NewApp()
-	defer second.Close()
-	second.DisableLiveTerminal()
-	second.ApplyPreferences(path, prefs)
-	second.EnableBackgroundRuns(secondClient)
-	second.ResumeBackgroundRuns()
-	if req := wait(secondClient.startRequests); req.Prompt != "synthetic prompt" || req.ThreadID != "th-1" {
-		t.Fatalf("resubmitted request = %+v", req)
-	}
-	select {
-	case <-secondClient.saved:
-	case <-time.After(3 * time.Second):
-		t.Fatal("waiting for recovered run completion")
-	}
-}
-
-func TestBackgroundGoalAcknowledgement(t *testing.T) {
-	a := NewApp()
-	a.DisableLiveTerminal()
-	defer a.Close()
-	run := &backgroundRun{steering: map[string]QueuedMessage{
-		"old": {Text: "/goal pause"}, "current": {Text: "/goal resume"},
-	}}
-	th := &Thread{ID: "mock", Provider: ProviderCodex, background: run, pendingGoal: "goal.resume"}
-	a.applyBackgroundSteer(th, run, remote.DesktopSteer{ID: "old", Text: "/goal pause"})
-	if th.pendingGoal != "goal.resume" || len(run.steering) != 1 {
-		t.Error("a late pause acknowledgement unlocked resume")
-	}
-	a.applyBackgroundSteer(th, run, remote.DesktopSteer{ID: "current", Text: "/goal resume"})
-	if th.pendingGoal != "" || len(run.steering) != 0 {
-		t.Error("current action is still pending")
-	}
-}
-
-type sleepRunner struct {
-	captureRunner
-	enabled bool
-}
-
-func (r *sleepRunner) SetPreventSleep(on bool) { r.enabled = on }
-
-func TestPreventSleepSetting(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "preferences.json")
-	prefs := config.DefaultPreferences()
-	prefs.Onboarded = true
-	for i, locale := range []string{"en", "zh-Hans"} {
-		app := NewApp()
-		app.DisableLiveTerminal()
-		defer app.Close()
-		runner := &sleepRunner{}
-		app.Runner = runner
-		prefs.ThemeMode = i + 1
-		app.ApplyPreferences(path, prefs)
-		app.EnableBackgroundRuns(&backgroundFixture{})
-		app.SetLocale(locale)
-		app.OpenSettings()
-		tester := ui.NewTester(app.View, 1320, 840)
-		tester.SetLocale(locale)
-		if runner.enabled != (i == 1) {
-			t.Fatalf("unexpected initial state in %s", locale)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-			savePNG(t, filepath.Join(dir, "cove-prevent-sleep-"+locale+".png"), tester.Image())
-		}
-		app.SettingsSearch = []string{"sleep", "休眠"}[i]
-		app.Sync()
-		tester.Frame()
-		if err := tester.Click(app.t("settings.general.preventSleep")); err != nil {
+		data, err := os.ReadFile(name)
+		if err != nil {
 			t.Fatal(err)
 		}
-		var err error
-		prefs, err = config.Load(path)
-		if err != nil || prefs.PreventSleep != (i == 0) || runner.enabled != prefs.PreventSleep {
-			t.Fatalf("saved=%v runner=%v error=%v", prefs.PreventSleep, runner.enabled, err)
+		source := string(data)
+		for _, pattern := range forbidden {
+			if loc := pattern.FindStringIndex(source); loc != nil {
+				t.Fatalf("legacy UI background path %q remains in %s", pattern.String(), name)
+			}
 		}
 	}
-}
-
-type slowCancelBackgroundClient struct {
-	cancelStarted chan struct{}
-	releaseDone   chan struct{}
-	actionErr     error
-	saved         chan struct{}
-}
-
-func (c *slowCancelBackgroundClient) Start(context.Context, string, remote.DesktopRunRequest) error {
-	return nil
-}
-
-func (c *slowCancelBackgroundClient) Watch(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	select {
-	case <-c.releaseDone:
-		emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}})
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (c *slowCancelBackgroundClient) Action(_ context.Context, _ string, action remote.DesktopAction) error {
-	if action.Cancel {
-		select {
-		case c.cancelStarted <- struct{}{}:
-		default:
-		}
-		return c.actionErr
-	}
-	return nil
-}
-
-func (c *slowCancelBackgroundClient) Acknowledge(string) {
-	if c.saved != nil {
-		select {
-		case c.saved <- struct{}{}:
-		default:
-		}
-	}
-}
-
-func (c *slowCancelBackgroundClient) CloseThread(string) {}
-
-func TestStopBackgroundRunGivesImmediateFeedbackAndCancelsCapture(t *testing.T) {
-	t.Run("cancels pre-launch capture immediately", func(t *testing.T) {
-		app, tester := newHeadlessApp(false, "en")
-		app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
-		client := &slowCancelBackgroundClient{
-			cancelStarted: make(chan struct{}, 1),
-			releaseDone:   make(chan struct{}),
-		}
-		app.EnableBackgroundRuns(client)
-		defer app.Close()
-
-		th := app.activeThread()
-		th.IsDemo = false
-		msg := &Message{ID: "mock-reply"}
-		th.Messages = []*Message{{ID: "mock-prompt", IsUser: true, Text: "Synthetic prompt"}, msg}
-
-		captureEntered := make(chan struct{})
-		captureCancelled := make(chan struct{})
-		app.launchBackgroundRun(th, msg, agent.RunRequest{ThreadID: th.ID, Prompt: "Synthetic prompt"}, nil, func(ctx context.Context) turnDiffBaseline {
-			close(captureEntered)
-			<-ctx.Done()
-			close(captureCancelled)
-			return turnDiffBaseline{}
-		})
-		app.Sync()
-		tester.Frame()
-
-		select {
-		case <-captureEntered:
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for capture to start")
-		}
-
-		if err := tester.Click(app.t("chat.stop")); err != nil {
-			t.Fatalf("click stop: %v", err)
-		}
-		select {
-		case <-captureCancelled:
-		case <-time.After(500 * time.Millisecond):
-			t.Fatal("clicking stop did not cancel pre-launch capture promptly")
-		}
-		frameUntil(t, tester, "background run settles after pre-launch stop", func() bool {
-			return th.background == nil && th.RunHandle == nil && th.Status == StatusReady
-		})
-	})
-
-	t.Run("shows stopping immediately without full workspace rebuild", func(t *testing.T) {
-		for _, dark := range []bool{false, true} {
-			app, tester := newHeadlessApp(dark, "en")
-			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
-			client := &slowCancelBackgroundClient{
-				cancelStarted: make(chan struct{}, 1),
-				releaseDone:   make(chan struct{}),
-				saved:         make(chan struct{}, 1),
-			}
-			app.EnableBackgroundRuns(client)
-			defer app.Close()
-
-			th := app.activeThread()
-			th.IsDemo = false
-			msg := &Message{ID: "mock-reply", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
-			th.Messages = []*Message{{ID: "mock-prompt", IsUser: true, Text: "Synthetic prompt"}, msg}
-			run := app.attachBackgroundRun(th, msg)
-			run.started.Store(true)
-			close(run.ready)
-			go app.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, false, nil)
-			app.Sync()
-			tester.Frame()
-
-			chatRevBefore := app.sig.chatRev.Peek()
-			diffRevBefore := app.sig.diffRev.Peek()
-
-			if err := tester.Click(app.t("chat.stop")); err != nil {
-				t.Fatalf("click stop: %v", err)
-			}
-			if !tester.HasText(app.t("chat.stopping")) {
-				t.Fatalf("expected immediate %q feedback after clicking stop", app.t("chat.stopping"))
-			}
-			if app.sig.chatRev.Peek() != chatRevBefore || app.sig.diffRev.Peek() != diffRevBefore {
-				t.Fatalf("clicking stop triggered unnecessary global rebuild: chatRev %d->%d diffRev %d->%d",
-					chatRevBefore, app.sig.chatRev.Peek(), diffRevBefore, app.sig.diffRev.Peek())
-			}
-
-			select {
-			case <-client.cancelStarted:
-			case <-time.After(2 * time.Second):
-				t.Fatal("cancel action was not sent to background service")
-			}
-
-			close(client.releaseDone)
-			frameUntil(t, tester, "background run completes after cancel", func() bool {
-				return th.background == nil && th.RunHandle == nil && th.Status == StatusReady
-			})
-		}
-	})
 }

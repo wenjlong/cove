@@ -282,12 +282,13 @@ func botProjectLabel(ref string) string {
 }
 
 func (a *App) localBotProjects(grants []string) []Repo {
+	repos := a.repos()
 	names := make(bots.RepoNames)
-	for _, repo := range a.Repos {
+	for _, repo := range repos {
 		names.Add(repo.Name)
 	}
-	projects := make([]Repo, 0, len(a.Repos))
-	for _, repo := range a.Repos {
+	projects := make([]Repo, 0, len(repos))
+	for _, repo := range repos {
 		// A previously granted path must remain revocable if the other copy disappears.
 		if repo.Path != "" && slices.Contains(grants, repo.Path) {
 			repo.Name = repo.Path

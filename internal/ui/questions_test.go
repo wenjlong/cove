@@ -85,9 +85,9 @@ func TestQuestionCardRenderAndSubmitFlow(t *testing.T) {
 			app.ShowDiff = false
 
 			th := app.activeThread()
-			th.IsDemo = false
 			th.Provider = ProviderAntigravity
 			th.Status = StatusReady
+			promoteTestThread(app, th)
 			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
 				agent.ProviderAntigravity: {
 					Provider:  agent.ProviderAntigravity,
@@ -180,15 +180,15 @@ func TestCodexQuestionCardRepliesDuringTurn(t *testing.T) {
 			app, tester := newHeadlessApp(dark, "en")
 			app.ShowDiff = false
 			th := app.activeThread()
-			th.IsDemo = false
 			th.Provider = ProviderCodex
 			th.Status = StatusRunning
 			msg := &Message{ID: "codex-question", ThinkingLive: true}
 			th.Messages = []*Message{msg}
+			promoteTestThread(app, th)
 			const text = "Which preview?\n- Desktop preview\n- Mobile preview\n\nWhich size?\n- [1] Small\n- [2] Large"
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: text}, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: text}, nil, false)
 			reply := &captureQuestionReply{pending: true}
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind: agent.EventQuestions, QuestionID: "mock-question", QuestionRequest: reply,
 				Questions: []agent.QuestionItem{{
 					Prompt: "Choose a color", Required: true,
@@ -212,7 +212,7 @@ func TestCodexQuestionCardRepliesDuringTurn(t *testing.T) {
 				t.Fatal("answer changed the active turn")
 			}
 
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 			tester.Frame()
 			tester.Advance(time.Second)
 			if !tester.HasText("Desktop preview") || !tester.HasText("[1] Small") {
@@ -326,10 +326,11 @@ func TestCodexAsyncQuestionAfterTurn(t *testing.T) {
 	th.Provider, th.Status = ProviderCodex, StatusRunning
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages = []*Message{msg}
+	persistTestThread(t, app, th)
 	ev := mockAsyncQuestion()
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
-	app.applyDesktopEventForTest(th, msg, ev, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, ev, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	app.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
@@ -344,7 +345,11 @@ func TestCodexAsyncQuestionAfterTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(th.Messages) < 2 || th.Messages[1].Text != "> Which shape?\n\nTriangle" {
-		t.Fatalf("expected custom answer as a follow-up, got %+v", th.Messages)
+		var texts []string
+		for _, m := range th.Messages {
+			texts = append(texts, m.ID+":"+m.Text)
+		}
+		t.Fatalf("expected custom answer as a follow-up, got %+v (%q)", th.Messages, texts)
 	}
 }
 
@@ -355,8 +360,8 @@ func TestCodexAsyncQuestionSkip(t *testing.T) {
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages = []*Message{msg}
 	ev := mockAsyncQuestion()
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
-	app.applyDesktopEventForTest(th, msg, ev, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, ev, nil, false)
 	app.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
@@ -372,18 +377,19 @@ func TestCodexAsyncQuestionSkip(t *testing.T) {
 func TestCodexAsyncAnswerPreservesPendingRPC(t *testing.T) {
 	app, _ := newHeadlessApp(false, "en")
 	th := app.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+	th.Provider, th.Status = ProviderCodex, StatusRunning
 	msg := &Message{ID: "mock-reply", ThinkingLive: true}
 	th.Messages, th.runningMessage = []*Message{msg}, msg
+	promoteTestThread(app, th)
 	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(string, []string) bool {
 		t.Error("must not steer past a pending question")
 		return true
 	})
 	ev := mockAsyncQuestion()
 	ev.Questions = append(ev.Questions, agent.QuestionItem{Prompt: "Which shade?"})
-	app.applyDesktopEventForTest(th, msg, ev, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, ev, nil, false)
 	reply := &captureQuestionReply{pending: true}
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventQuestions, QuestionID: "rpc", QuestionRequest: reply,
 		Questions: []agent.QuestionItem{{Prompt: "Choose a size"}},
 	}, nil, false)
@@ -406,7 +412,7 @@ func TestLiveQuestionCardRepliesDuringRunningTurn(t *testing.T) {
 	msg := &Message{ID: "live-question", ThinkingLive: true}
 	th.Messages = []*Message{msg}
 	reply := &captureQuestionReply{pending: true}
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventQuestions, QuestionRequest: reply,
 		Questions: []agent.QuestionItem{{
 			Prompt: "Which color?", Required: true, HasOther: true,
@@ -444,7 +450,7 @@ func TestSecretQuestionDoesNotShowTypedAnswer(t *testing.T) {
 		message := &Message{ID: "secret-question", ThinkingLive: true}
 		thread.Messages = []*Message{message}
 		reply := &captureQuestionReply{pending: true}
-		app.applyDesktopEventForTest(thread, message, agent.Event{
+		app.applyStreamFixtureEventForTest(thread, message, agent.Event{
 			Kind: agent.EventQuestions, QuestionRequest: reply,
 			Questions: []agent.QuestionItem{{Prompt: "Enter a test value", Required: true, IsSecret: true}},
 		}, nil, false)
@@ -507,7 +513,7 @@ func TestTypedQuestionCard(t *testing.T) {
 			msg := &Message{ID: "mock-form", ThinkingLive: true}
 			th.Messages = []*Message{msg}
 			reply := &captureQuestionReply{pending: true}
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 				{Prompt: "Show labels?", Required: true, HasOther: true, Options: []agent.QuestionOption{{Number: 1, Label: "Yes", LabelKey: "chat.questionYes"}, {Number: 2, Label: "No", LabelKey: "chat.questionNo"}}},
 				{Prompt: "Copies", Number: &agent.QuestionNumber{Integer: true}},
 			}}, nil, false)
@@ -549,7 +555,7 @@ func TestPiEditorQuestion(t *testing.T) {
 		th.Messages = []*Message{msg}
 		reply := &captureQuestionReply{pending: true}
 		const initial = "  First line\nSecond line\n"
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 			{Prompt: "Edit note", Required: true, TextInput: &agent.QuestionTextInput{Multiline: true, Prefill: initial}},
 		}}, nil, false)
 		app.Sync()
@@ -590,7 +596,7 @@ func TestPiSelectCustomOtherQuestion(t *testing.T) {
 		msg := &Message{ID: "mock-pi-other", ThinkingLive: true}
 		th.Messages = []*Message{msg}
 		reply := &captureQuestionReply{pending: true}
-		app.applyDesktopEventForTest(th, msg, agent.Event{
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 			Kind:            agent.EventQuestions,
 			QuestionRequest: reply,
 			Questions: []agent.QuestionItem{{
@@ -649,14 +655,14 @@ func TestACPQuestionToolEcho(t *testing.T) {
 		if reverse {
 			first, second = second, first
 		}
-		app.applyDesktopEventForTest(thread, msg, first, nil, false)
-		app.applyDesktopEventForTest(thread, msg, second, nil, false)
+		app.applyStreamFixtureEventForTest(thread, msg, first, nil, false)
+		app.applyStreamFixtureEventForTest(thread, msg, second, nil, false)
 		msg.ThinkingLive = false
 		if _, card, _ := resolveMessageQuestions(thread, msg, ""); card != nil || len(msg.LiveQuestions) != 1 {
 			t.Fatal("duplicate fallback after the live question")
 		}
 		tool.ToolID = "different"
-		app.applyDesktopEventForTest(thread, msg, tool, nil, false)
+		app.applyStreamFixtureEventForTest(thread, msg, tool, nil, false)
 		if _, card, _ := resolveMessageQuestions(thread, msg, ""); card == nil {
 			t.Fatal("lost unrelated fallback")
 		}
@@ -679,13 +685,13 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 			app.ShowDiff = false
 			th := app.activeThread()
-			th.IsDemo = false
 			th.Provider = ProviderAntigravity
 			th.Status = StatusRunning
 			msg := &Message{ID: "timeline-live-q", ThinkingLive: true}
 			th.Messages = []*Message{msg}
+			promoteTestThread(app, th)
 
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind:       agent.EventToolEnd,
 				ToolID:     "tool-before",
 				ToolAction: agent.ToolActionRead,
@@ -693,7 +699,7 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 			}, nil, false)
 
 			reply := &captureQuestionReply{pending: true}
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind:            agent.EventQuestions,
 				QuestionRequest: reply,
 				Questions: []agent.QuestionItem{
@@ -735,14 +741,14 @@ func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
 				t.Fatal("expected submitted live question card to auto-collapse")
 			}
 
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind:        agent.EventToolStart,
 				ToolID:      "tool-after",
 				ToolAction:  agent.ToolActionCommand,
 				ToolTarget:  "go test ./...",
 				ToolSummary: "Run verification suite",
 			}, nil, false)
-			app.applyDesktopEventForTest(th, msg, agent.Event{
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 				Kind: agent.EventText,
 				Text: "Waiting for the verification suite to finish.",
 			}, nil, false)

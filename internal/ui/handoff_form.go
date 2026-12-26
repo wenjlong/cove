@@ -98,7 +98,7 @@ func (a *App) submitHandoff(f *handoffForm) {
 			a.toast(a.t("handoff.empty"))
 			return
 		}
-		if !f.src.IsDemo {
+		if a.engineBackedThread(f.src) {
 			a.prepareReview(f, true)
 			return
 		}
@@ -140,7 +140,7 @@ func (a *App) prepareReview(f *handoffForm, submit bool) {
 		}
 		files = append(files, file{git.FileChange{Path: d.Path, ChangeKind: d.ChangeKind}, d.PanelDiff.Old.Snapshot(), d.PanelDiff.New.Snapshot()})
 	}
-	dir, base, demo := expandHome(t.WorktreePath), t.BaseBranch, t.IsDemo
+	dir, base, engineBacked := expandHome(t.WorktreePath), t.BaseBranch, a.engineBackedThread(t)
 	multi, subs := a.threadMultiSubRepos(t)
 	added := f.added.Peek()
 	// A click authorizes this recipient and these instructions only. Git
@@ -169,14 +169,14 @@ func (a *App) prepareReview(f *handoffForm, submit bool) {
 		}
 		var selected []git.FileChange
 		var root string
-		if !demo {
+		if engineBacked {
 			root, _ = filepath.EvalSymlinks(dir)
 		}
 		for _, d := range changes {
 			if d.ChangeKind == "A" && !added {
 				continue
 			}
-			if !demo && d.ChangeKind != "D" {
+			if engineBacked && d.ChangeKind != "D" {
 				path := filepath.Join(dir, d.Path)
 				real, e := filepath.EvalSymlinks(path)
 				if e != nil || root == "" || !filepath.IsLocal(d.Path) || real != filepath.Join(root, d.Path) {

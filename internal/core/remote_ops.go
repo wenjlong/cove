@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,252 +25,48 @@ const (
 	maxRemoteFileWriteBytes = 2 * 1024 * 1024
 )
 
-// UpdateQueue promotes, steers (cancels current run and starts queued prompt), or
-// removes a queued follow-up message on a headless engine thread.
+// UpdateQueue maps the remote queue action wire contract onto the typed
+// semantic queue mutations owned by the Workspace Engine.
 func (e *Engine) UpdateQueue(ctx context.Context, threadID, messageID, action string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "promote":
+		return e.PromoteQueuedMessage(ctx, threadID, messageID)
+	case "remove":
+		return e.RemoveQueuedMessage(ctx, threadID, messageID)
+	case "send":
+		return e.SendQueuedMessage(ctx, threadID, messageID)
+	case "steer":
+		return e.SteerQueuedMessage(ctx, threadID, messageID)
+	default:
+		return false, fmt.Errorf("unsupported queue action %q", action)
+	}
+}
+
+// ClearQueue removes every queued follow-up message on threadID atomically.
+func (e *Engine) ClearQueue(ctx context.Context, threadID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	e.mu.Lock()
 	th := e.findThreadLocked(threadID)
 	if th == nil {
 		e.mu.Unlock()
 		return false, ErrThreadNotFound
 	}
-	idx := -1
-	for i, q := range th.queue {
-		if q.message.ID == messageID {
-			idx = i
-			break
-		}
+	if len(th.queue) == 0 {
+		e.mu.Unlock()
+		return true, nil
 	}
-	if idx < 0 {
+	threadSnap := cloneThreadForRollback(th)
+	th.queue = nil
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
 		e.mu.Unlock()
-		return false, nil
+		return false, err
 	}
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "promote":
-		if idx > 0 {
-			item := th.queue[idx]
-			th.queue = append([]queuedMessage{item}, append(th.queue[:idx], th.queue[idx+1:]...)...)
-		}
-		e.persistLocked()
-		e.mu.Unlock()
-		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-		return true, nil
-	case "remove":
-		th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
-		e.persistLocked()
-		e.mu.Unlock()
-		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-		return true, nil
-	case "steer":
-		if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
-			e.mu.Unlock()
-			return false, ErrWorktreeBusy
-		}
-		if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
-			e.mu.Unlock()
-			return false, ErrQuestionPending
-		}
-		item := th.queue[idx]
-		active := e.activeRuns[threadID]
-		var handle *agent.RunHandle
-		if active != nil {
-			handle = active.handle
-		}
-		allowSteer := true
-		if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
-			provider := NormalizeProvider(th.Provider)
-			want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-			if want != th.PermissionMode {
-				allowSteer = false
-			}
-		}
-		if !allowSteer || active == nil || handle == nil || !handle.CanSteer() {
-			e.mu.Unlock()
-			return false, nil
-		}
-		prompt := item.message.Text
-		if len(item.input.QuotedFiles) > 0 {
-			prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
-		}
-		prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
-		e.mu.Unlock()
-		if !handle.Steer(prompt, images) {
-			return false, nil
-		}
-		e.mu.Lock()
-		th = e.findThreadLocked(threadID)
-		if th == nil {
-			e.mu.Unlock()
-			return false, ErrThreadNotFound
-		}
-		if e.activeRuns[threadID] != active {
-			e.mu.Unlock()
-			return false, nil
-		}
-		idx = -1
-		for i, q := range th.queue {
-			if q.message.ID == messageID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			e.mu.Unlock()
-			return true, nil
-		}
-		th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
-		now := time.Now().UTC()
-		if n := len(th.Messages); n > 0 && th.Messages[n-1].Role == "assistant" {
-			th.Messages[n-1].IsStreaming = false
-		}
-		assistantID := "msg-" + randomHex(4)
-		th.Messages = append(th.Messages, item.message, Message{
-			ID: assistantID, Role: "assistant", IsStreaming: true,
-		})
-		th.Status = "running"
-		th.Snippet = "工作中…"
-		th.UpdatedAt = now
-		active.messageID = assistantID
-		active.stream = agent.TurnStream{}
-		active.userMsg = item.message
-		active.input = item.input
-		active.attachments = item.attachments
-		_ = e.persistThreadMessagesLocked(th)
-		e.persistLocked()
-		e.mu.Unlock()
-		e.deltas.flushThread(threadID)
-		e.publishEvent("message.created", map[string]any{"thread_id": threadID, "message": item.message})
-		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-		return true, nil
-	case "send":
-		if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
-			e.mu.Unlock()
-			return false, ErrWorktreeBusy
-		}
-		if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
-			e.mu.Unlock()
-			return false, ErrQuestionPending
-		}
-		steer := e.onQueueSteer
-		e.mu.Unlock()
-		if steer != nil && steer(ctx, threadID, messageID) {
-			e.mu.Lock()
-			if th = e.findThreadLocked(threadID); th != nil {
-				th.queue = slices.DeleteFunc(th.queue, func(q queuedMessage) bool { return q.message.ID == messageID })
-				e.persistLocked()
-			}
-			e.mu.Unlock()
-			e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-			return true, nil
-		}
-		e.mu.Lock()
-		th = e.findThreadLocked(threadID)
-		if th == nil {
-			e.mu.Unlock()
-			return false, ErrThreadNotFound
-		}
-		idx = -1
-		for i, q := range th.queue {
-			if q.message.ID == messageID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			e.mu.Unlock()
-			return false, nil
-		}
-		item := th.queue[idx]
-		th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
-		active := e.activeRuns[threadID]
-		var handle *agent.RunHandle
-		if active != nil {
-			handle = active.handle
-		}
-		// A queued prompt with a different permission mode must start a fresh turn.
-		allowSteer := true
-		if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
-			provider := NormalizeProvider(th.Provider)
-			want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-			if want != th.PermissionMode {
-				allowSteer = false
-			}
-		}
-		e.persistLocked()
-		// Try native live steering before cancelling the active turn.
-		if allowSteer && handle != nil {
-			prompt := item.message.Text
-			if len(item.input.QuotedFiles) > 0 {
-				prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
-			}
-			prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
-			e.mu.Unlock()
-			if handle.Steer(prompt, images) {
-				e.mu.Lock()
-				if th = e.findThreadLocked(threadID); th != nil {
-					now := time.Now().UTC()
-					if n := len(th.Messages); n > 0 && th.Messages[n-1].Role == "assistant" {
-						th.Messages[n-1].IsStreaming = false
-					}
-					assistantID := "msg-" + randomHex(4)
-					th.Messages = append(th.Messages, item.message, Message{
-						ID: assistantID, Role: "assistant", IsStreaming: true,
-					})
-					th.Status = "running"
-					th.Snippet = "工作中…"
-					th.UpdatedAt = now
-					if cur := e.activeRuns[threadID]; cur == active {
-						cur.messageID = assistantID
-						cur.stream = agent.TurnStream{}
-						cur.userMsg = item.message
-						cur.input = item.input
-						cur.attachments = item.attachments
-					}
-					_ = e.persistThreadMessagesLocked(th)
-					e.persistLocked()
-				}
-				e.mu.Unlock()
-				e.deltas.flushThread(threadID)
-				e.publishEvent("message.created", map[string]any{"thread_id": threadID, "message": item.message})
-				e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-				return true, nil
-			}
-			e.mu.Lock()
-			th = e.findThreadLocked(threadID)
-			if th == nil {
-				e.mu.Unlock()
-				return false, ErrThreadNotFound
-			}
-			active = e.activeRuns[threadID]
-		}
-		if active != nil {
-			delete(e.activeRuns, threadID)
-			th.Status = "ready"
-			if len(th.Messages) > 0 {
-				last := &th.Messages[len(th.Messages)-1]
-				last.IsStreaming = false
-				cancelPendingQuestions(last.Questions)
-				last.Questions = nil
-			}
-		} else if len(th.Messages) > 0 {
-			if last := &th.Messages[len(th.Messages)-1]; last.IsStreaming {
-				last.IsStreaming = false
-				cancelPendingQuestions(last.Questions)
-				last.Questions = nil
-			}
-		}
-		startErr := e.startTurnLocked(ctx, th, item.message, item.input, item.attachments, false)
-		active.stop()
-		if startErr != nil {
-			e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-			return true, startErr
-		}
-		e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
-		return true, nil
-	default:
-		e.mu.Unlock()
-		return false, fmt.Errorf("unsupported queue action %q", action)
-	}
+	e.mu.Unlock()
+	e.publishEvent("thread.queue", map[string]any{"thread_id": threadID})
+	e.publishEvent("thread.updated", map[string]any{"thread_id": threadID})
+	return true, nil
 }
 
 // MoveQueuedMessage reorders a queued follow-up to final position index.
@@ -302,8 +99,12 @@ func (e *Engine) MoveQueuedMessage(ctx context.Context, threadID, messageID stri
 	if index > len(next) {
 		index = len(next)
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.queue = slices.Insert(next, index, item)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return false, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.queue", map[string]string{"thread_id": threadID})
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
@@ -344,7 +145,9 @@ func (e *Engine) StopTask(threadID, taskID string) bool {
 	return handle.StopTask(taskID)
 }
 
-// RemoveRepo unregisters a repository from the workspace without deleting files on disk.
+// RemoveRepo unregisters a repository from the workspace without deleting files
+// on disk. Threads that belong to the removed repository are removed from the
+// canonical index as well so desktop and remote views never show orphans.
 func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	e.mu.Lock()
 	idx := -1
@@ -358,10 +161,66 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		e.mu.Unlock()
 		return ErrRepoNotFound
 	}
+	persistSnap := e.snapshotPersistLocked()
+	prevRepos := cloneReposForRollback(e.repos)
+	prevThreads := slices.Clone(e.threads)
+	prevRuns := make(map[string]*activeRun, len(e.activeRuns))
+	for id, run := range e.activeRuns {
+		prevRuns[id] = run
+	}
+	removedRepo := e.repos[idx]
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
-	e.persistLocked()
+	var removedThreadIDs []string
+	var stoppedRuns []*activeRun
+	removeThread := func(id string) {
+		if id == "" {
+			return
+		}
+		removedThreadIDs = append(removedThreadIDs, id)
+		if run := e.activeRuns[id]; run != nil {
+			stoppedRuns = append(stoppedRuns, run)
+		}
+		delete(e.activeRuns, id)
+		delete(e.dirtyThreads, id)
+	}
+	e.threads = slices.DeleteFunc(e.threads, func(t *Thread) bool {
+		matches := t.RepoID == removedRepo.ID || t.RepoID == repoID ||
+			(removedRepo.Name != "" && (t.RepoName == removedRepo.Name || t.RepoID == removedRepo.Name))
+		if matches {
+			removeThread(t.ID)
+		}
+		return matches
+	})
+	e.prunePending = true
+	if err := e.persistLocked(); err != nil {
+		e.repos = prevRepos
+		e.threads = prevThreads
+		e.activeRuns = prevRuns
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return wrapPersistFailure(err)
+	}
+	e.bumpRepoRevision(removedRepo.ID)
+	e.bumpIndexRevision()
+	for _, id := range removedThreadIDs {
+		e.bumpThreadRevision(id)
+	}
 	e.mu.Unlock()
-	e.publishEvent("repo.removed", map[string]string{"repo_id": repoID})
+	for _, run := range stoppedRuns {
+		run.stop()
+	}
+	if closer, ok := e.journal.(interface{ CloseThread(string) }); ok {
+		for _, id := range removedThreadIDs {
+			closer.CloseThread(id)
+		}
+	}
+	e.publishEvent("repo.removed", map[string]string{"repo_id": removedRepo.ID})
+	if len(removedThreadIDs) > 0 {
+		slices.Sort(removedThreadIDs)
+		e.publishEvent("workspace.updated", map[string]any{
+			"deleted_thread_ids": removedThreadIDs,
+		})
+	}
 	return nil
 }
 
@@ -678,10 +537,14 @@ func (e *Engine) UpsertReviewNote(_ context.Context, threadID string, note confi
 		e.mu.Unlock()
 		return nil, ErrThreadNotFound
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.reviewNotes = UpsertReviewNoteSlice(th.reviewNotes, note)
 	th.ReviewNotes = slices.Clone(th.reviewNotes)
 	out := slices.Clone(th.reviewNotes)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return out, nil
@@ -709,10 +572,14 @@ func (e *Engine) DeleteReviewNote(_ context.Context, threadID, noteID string) ([
 		e.mu.Unlock()
 		return nil, ErrThreadNotFound
 	}
+	threadSnap := cloneThreadForRollback(th)
 	th.reviewNotes = DeleteReviewNoteSlice(th.reviewNotes, noteID)
 	th.ReviewNotes = slices.Clone(th.reviewNotes)
 	out := slices.Clone(th.reviewNotes)
-	e.persistLocked()
+	if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
 	e.mu.Unlock()
 	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return out, nil
@@ -810,9 +677,13 @@ func (e *Engine) ThreadPR(ctx context.Context, threadID string, _ bool) (PRDetai
 	if discovered != nil {
 		e.mu.Lock()
 		if cur := e.findThreadLocked(threadID); cur != nil {
+			threadSnap := cloneThreadForRollback(cur)
 			cur.PRURL = discovered.URL
 			cur.PRNumber = discovered.Number
-			e.persistLocked()
+			if persistErr := e.commitThreadLocked(cur, threadSnap, false); persistErr != nil {
+				e.mu.Unlock()
+				return details, persistErr
+			}
 		}
 		e.mu.Unlock()
 		e.publishEvent("pr.updated", map[string]string{"thread_id": threadID, "pr_url": discovered.URL})
@@ -885,8 +756,17 @@ func ApplyHostSettingsUpdate(prefs *config.Preferences, in HostSettingsUpdate) {
 // UpdateHostSettings applies partial updates to host workspace/agent settings.
 func (e *Engine) UpdateHostSettings(_ context.Context, in HostSettingsUpdate) (HostSettings, error) {
 	e.mu.Lock()
+	persistSnap := e.snapshotPersistLocked()
+	prevPrefs := e.prefs
+	prevDefaultModels := maps.Clone(e.prefs.DefaultModels)
 	ApplyHostSettingsUpdate(&e.prefs, in)
-	e.persistLocked()
+	if err := e.persistLocked(); err != nil {
+		e.prefs = prevPrefs
+		e.prefs.DefaultModels = prevDefaultModels
+		e.restorePersistLocked(persistSnap)
+		e.mu.Unlock()
+		return HostSettings{}, wrapPersistFailure(err)
+	}
 	out := BuildHostSettings(e.prefs)
 	e.mu.Unlock()
 	e.publishEvent("settings.updated", map[string]any{"host": e.host.Name})

@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,30 +14,33 @@ import (
 )
 
 func TestDesktopGoalStatusHookUpdatesSidecarView(t *testing.T) {
-	app, tester := newHeadlessApp(false, "en")
+	th := &Thread{
+		ID: "th-goal-hook", Workspace: WorkspaceQuick, Provider: ProviderCodex,
+		SessionID: "sess-1", Status: StatusReady,
+	}
+	app, tester := newWorkspaceHeadlessApp(t, false, "en", th)
 	defer app.Close()
-	th := app.activeThread()
-	th.IsDemo = false
-	th.Workspace = WorkspaceQuick
-	th.Provider = ProviderCodex
-	th.SessionID = "sess-1"
+	th = app.threadByID(th.ID)
 	th.pendingGoal = "goal.pause"
 	th.resumeOnQuota = true
 	app.Sync()
 	tester.Frame()
 
-	eng := app.ensureEngine()
+	ctx := context.Background()
 	oldGoal := &agent.Goal{ID: "g-1", Objective: "Old objective", Status: "active"}
-	th.goal = oldGoal
+	oldSaved := config.SavedGoal(*oldGoal)
+	if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &oldSaved); err != nil {
+		t.Fatalf("SetThreadGoal seed: %v", err)
+	}
+	app.renderThreadFromEngine(th.ID)
+	tester.Frame()
 	newGoal := &agent.Goal{ID: "g-2", Objective: "Ship hooks", Status: "active"}
 	saved := config.SavedGoal(*newGoal)
-	app.muteEngineEcho(func() {
-		if _, err := eng.PatchThread(th.ID, core.ThreadPatch{Goal: &saved}); err != nil {
-			t.Fatalf("PatchThread goal: %v", err)
-		}
-	})
 	beforeRev := th.goalRev.Peek()
 	app.onEngineGoal(th.ID, "m-1", newGoal, "goal unsupported")
+	if _, err := app.workspaceMutator().SetThreadGoal(ctx, th.ID, &saved); err != nil {
+		t.Fatalf("SetThreadGoal new: %v", err)
+	}
 	frameUntil(t, tester, "goal status hook applied", func() bool {
 		return th.goal != nil && th.goal.ID == "g-2" && th.goalUnsupported && th.pendingGoal == "" && !th.resumeOnQuota
 	})
@@ -52,9 +56,9 @@ func TestDesktopPlanAndTaskHooksUpdateSidecarsOnly(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
 	th := app.activeThread()
-	th.IsDemo = false
 	th.Workspace = WorkspaceQuick
 	th.Messages = []*Message{{ID: "m-hook", ThinkingLive: true}}
+	promoteTestThread(app, th)
 	app.Sync()
 	tester.Frame()
 	app.ensureEngine()
@@ -101,9 +105,9 @@ func TestDesktopToolFinishedHookRendersPRBadgeSidecarOnly(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
 	th := app.activeThread()
-	th.IsDemo = false
 	th.Workspace = WorkspaceQuick
 	th.Messages = []*Message{{ID: "m-tool", ThinkingLive: true}}
+	promoteTestThread(app, th)
 	app.Sync()
 	tester.Frame()
 	eng := app.ensureEngine()
@@ -122,8 +126,9 @@ func TestDesktopToolFinishedHookRendersPRBadgeSidecarOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(canonical.Messages) != 1 || canonical.Messages[0].CreatedPR != nil {
-		t.Fatalf("desktop PR hook mutated canonical transcript: %+v", canonical.Messages)
+	if len(canonical.Messages) != 1 || canonical.Messages[0].CreatedPR == nil ||
+		canonical.Messages[0].CreatedPR.Number != "12" || canonical.Messages[0].CreatedPR.Title != "Hook PR" {
+		t.Fatalf("PR discovery did not persist canonical badge: %+v", canonical.Messages)
 	}
 }
 
@@ -166,7 +171,7 @@ func TestDemoFixturesStayOutsideEnginePersistenceAndRemoteState(t *testing.T) {
 	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 	app.Runner = newDesktopEngineRunner()
 	th := app.activeThread()
-	if !th.IsDemo {
+	if !app.workspaceAdapter().ownsDemoThread(th.ID) {
 		t.Fatal("expected seeded demo fixture thread")
 	}
 	eng := app.ensureEngine()
@@ -179,7 +184,7 @@ func TestDemoFixturesStayOutsideEnginePersistenceAndRemoteState(t *testing.T) {
 	tester.Frame()
 	app.sendMessageInTab(app.focusedPane(), tab)
 	frameUntil(t, tester, "demo preview reply", func() bool {
-		return th.IsDemo && len(th.Messages) >= 2
+		return app.workspaceAdapter().ownsDemoThread(th.ID) && len(th.Messages) >= 2
 	})
 	app.savePreferences()
 	app.persistWG.Wait()

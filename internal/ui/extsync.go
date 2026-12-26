@@ -185,30 +185,65 @@ func isSupportedProvider(p Provider) bool {
 	return false
 }
 
+func externalMessagesInput(src []extsync.MessageSnapshot) []core.ExternalMessageInput {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]core.ExternalMessageInput, 0, len(src))
+	for _, sm := range src {
+		msg := core.ExternalMessageInput{
+			ID:             sm.ID,
+			IsUser:         sm.IsUser,
+			Text:           sm.Text,
+			ReasoningSteps: append([]string(nil), sm.ReasoningSteps...),
+		}
+		for _, t := range sm.Tools {
+			msg.Tools = append(msg.Tools, core.ExternalToolInput{
+				ID:       t.ID,
+				Kind:     t.Kind,
+				Label:    t.Label,
+				Command:  t.Command,
+				Detail:   t.Detail,
+				ExitCode: t.ExitCode,
+				Failed:   t.Failed,
+			})
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
 // applyExternalSnapshot merges one-way pulled repos and threads idempotently
-// into Cove's workspace state without overwriting local Cove edits or running turns.
+// into Cove's workspace state through typed Engine operations without
+// overwriting local Cove edits or running turns.
 func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 	var summary ExternalSyncSummary
 	if len(snap.Repos) == 0 && len(snap.Threads) == 0 {
 		return summary
 	}
+	ws := a.workspaceAdapter()
 
-	// Build lookup maps for existing non-demo repos.
-	repoIdxByExt := make(map[string]int, len(a.Repos))
-	repoIdxByPath := make(map[string]int, len(a.Repos))
-	for i, r := range a.Repos {
-		if r.IsDemo {
-			continue
-		}
-		if r.ExternalSource != "" && r.ExternalID != "" {
-			repoIdxByExt[r.ExternalSource+"\x00"+r.ExternalID] = i
-		}
-		if np := normalizeDirPath(r.Path); np != "" {
-			repoIdxByPath[np] = i
+	// Build lookup maps for existing non-demo repos by ID.
+	repoIDByExt := make(map[string]string)
+	repoIDByPath := make(map[string]string)
+	indexRepos := func() {
+		repoIDByExt = make(map[string]string)
+		repoIDByPath = make(map[string]string)
+		for _, r := range a.workspaceReader().Repos() {
+			if !a.engineBackedRepoID(r.ID) {
+				continue
+			}
+			if r.ExternalSource != "" && r.ExternalID != "" {
+				repoIDByExt[r.ExternalSource+"\x00"+r.ExternalID] = r.ID
+			}
+			if np := normalizeDirPath(r.Path); np != "" {
+				repoIDByPath[np] = r.ID
+			}
 		}
 	}
+	indexRepos()
 
-	var newRepos []Repo
+	var newRepoIDs []string
 	ensureRepo := func(src extsync.Source, extID, name, rawPath string, nonGit bool) (string, bool) {
 		np := normalizeDirPath(rawPath)
 		if !isExistingDir(np) {
@@ -216,18 +251,19 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		}
 		extKey := string(src) + "\x00" + extID
 		if extID != "" {
-			if idx, ok := repoIdxByExt[extKey]; ok {
-				return a.Repos[idx].ID, true
+			if id, ok := repoIDByExt[extKey]; ok {
+				return id, true
 			}
 		}
-		if idx, ok := repoIdxByPath[np]; ok {
-			if a.Repos[idx].ExternalSource == "" && extID != "" {
-				a.Repos[idx].ExternalSource = string(src)
-				a.Repos[idx].ExternalID = extID
-				repoIdxByExt[extKey] = idx
-				a.persistEngineRepo(a.Repos[idx])
+		if id, ok := repoIDByPath[np]; ok {
+			if cr, err := a.workspaceReader().RepoByID(id); err == nil && cr.ExternalSource == "" && extID != "" {
+				cr.ExternalSource = string(src)
+				cr.ExternalID = extID
+				if out, err := a.upsertRepoCanonical(cr); err == nil {
+					repoIDByExt[extKey] = out.ID
+				}
 			}
-			return a.Repos[idx].ID, true
+			return id, true
 		}
 		if strings.TrimSpace(name) == "" {
 			name = filepath.Base(np)
@@ -242,7 +278,7 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		} else {
 			base = ""
 		}
-		r := Repo{
+		cr := core.Repo{
 			ID:             a.nextID("repo"),
 			Name:           strings.TrimSpace(name),
 			Path:           np,
@@ -251,33 +287,24 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 			NonGit:         nonGit,
 			ExternalSource: string(src),
 			ExternalID:     extID,
-			IsDemo:         false,
 		}
 		// Strip demo seed fixtures before adding the first real imported repo.
 		if summary.ReposAdded == 0 && summary.ThreadsAdded == 0 {
 			a.clearDemoData()
-			// Re-index existing repos after clearing demo entries.
-			repoIdxByExt = make(map[string]int, len(a.Repos))
-			repoIdxByPath = make(map[string]int, len(a.Repos))
-			for i, ex := range a.Repos {
-				if ex.ExternalSource != "" && ex.ExternalID != "" {
-					repoIdxByExt[ex.ExternalSource+"\x00"+ex.ExternalID] = i
-				}
-				if p := normalizeDirPath(ex.Path); p != "" {
-					repoIdxByPath[p] = i
-				}
-			}
+			indexRepos()
 		}
-		a.Repos = append(a.Repos, r)
-		a.persistEngineRepo(r)
-		idx := len(a.Repos) - 1
+		a.ensureEngine()
+		out, err := ws.adoptRealRepo(context.Background(), cr)
+		if err != nil {
+			return "", false
+		}
 		if extID != "" {
-			repoIdxByExt[extKey] = idx
+			repoIDByExt[extKey] = out.ID
 		}
-		repoIdxByPath[np] = idx
-		newRepos = append(newRepos, r)
+		repoIDByPath[np] = out.ID
+		newRepoIDs = append(newRepoIDs, out.ID)
 		summary.ReposAdded++
-		return r.ID, true
+		return out.ID, true
 	}
 
 	// 1. Merge projects / repos.
@@ -285,22 +312,26 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		ensureRepo(r.Source, r.ExternalID, r.Name, r.Path, r.NonGit)
 	}
 
-	// Build lookup maps for existing threads.
-	threadByExt := make(map[string]*Thread, len(a.Threads))
-	threadBySession := make(map[string]*Thread, len(a.Threads))
-	for _, th := range a.Threads {
-		if th.IsDemo {
+	// Build lookup maps for existing canonical threads.
+	threadByExt := make(map[string]string)
+	threadBySession := make(map[string]string)
+	for _, id := range a.workspaceReader().ThreadIDs() {
+		if !a.engineOwnsThreadID(id) {
+			continue
+		}
+		th, err := a.workspaceReader().ThreadByID(id)
+		if err != nil {
 			continue
 		}
 		if th.ExternalSource != "" && th.ExternalID != "" {
-			threadByExt[th.ExternalSource+"\x00"+th.ExternalID] = th
+			threadByExt[th.ExternalSource+"\x00"+th.ExternalID] = id
 		}
 		if th.SessionID != "" {
-			threadBySession[th.SessionID+"\x00"+normalizeDirPath(th.WorktreePath)] = th
+			threadBySession[th.SessionID+"\x00"+normalizeDirPath(th.WorktreePath)] = id
 		}
 	}
 
-	var newThreads []*Thread
+	var newThreadIDs []string
 	for _, ext := range snap.Threads {
 		wtPath := normalizeDirPath(ext.WorktreePath)
 		repoPath := normalizeDirPath(ext.RepoPath)
@@ -316,26 +347,21 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		var repo *Repo
 		extRepoKey := string(ext.Source) + "\x00" + ext.RepoExternalID
 		if ext.RepoExternalID != "" {
-			if idx, ok := repoIdxByExt[extRepoKey]; ok {
-				repoID = a.Repos[idx].ID
-				repo = &a.Repos[idx]
+			if id, ok := repoIDByExt[extRepoKey]; ok {
+				repoID = id
+				repo = a.repoByID(id)
 			}
 		}
 		if repo == nil && repoPath != "" {
-			if idx, ok := repoIdxByPath[repoPath]; ok {
-				repoID = a.Repos[idx].ID
-				repo = &a.Repos[idx]
+			if id, ok := repoIDByPath[repoPath]; ok {
+				repoID = id
+				repo = a.repoByID(id)
 			}
 		}
 		if repo == nil && repoPath != "" && isExistingDir(repoPath) {
 			if id, ok := ensureRepo(ext.Source, ext.RepoExternalID, filepath.Base(repoPath), repoPath, false); ok {
 				repoID = id
-				for i := range a.Repos {
-					if a.Repos[i].ID == id {
-						repo = &a.Repos[i]
-						break
-					}
-				}
+				repo = a.repoByID(id)
 			}
 		}
 
@@ -351,88 +377,37 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 
 		// Match existing thread by external identity or native session ID in the same directory.
 		extKey := string(ext.Source) + "\x00" + ext.ExternalID
-		existing := threadByExt[extKey]
-		if existing == nil && ext.NativeSessionID != "" {
-			existing = threadBySession[ext.NativeSessionID+"\x00"+wtPath]
+		existingID := threadByExt[extKey]
+		if existingID == "" && ext.NativeSessionID != "" {
+			existingID = threadBySession[ext.NativeSessionID+"\x00"+wtPath]
 		}
 
-		if existing != nil {
-			// Never mutate an actively streaming turn in Cove.
-			if existing.Status == StatusRunning || existing.runningMessage != nil {
+		if existingID != "" {
+			result, err := a.workspaceMutator().SyncExternalThread(context.Background(), existingID, core.ExternalThreadSyncInput{
+				Title:             ext.Title,
+				Branch:            ext.Branch,
+				ModelID:           ext.ModelID,
+				ModelLabel:        modelLabelFor(Provider(ext.Provider)),
+				Effort:            ext.Effort,
+				ServiceTier:       ext.ServiceTier,
+				NativeSessionID:   ext.NativeSessionID,
+				ExternalSource:    string(ext.Source),
+				ExternalID:        ext.ExternalID,
+				ExternalUpdatedAt: extUpdated,
+				UpdatedAt:         ext.UpdatedAt,
+				Messages:          externalMessagesInput(ext.Messages),
+			})
+			if err != nil {
+				a.reportMutationFailure(a.threadByID(existingID), err)
 				continue
 			}
-			changed := false
-			transcriptChanged := false
-			if existing.ExternalSource == "" {
-				existing.ExternalSource = string(ext.Source)
-				existing.ExternalID = ext.ExternalID
-				threadByExt[extKey] = existing
-				changed = true
-			}
-			if existing.SessionID == "" && ext.NativeSessionID != "" {
-				existing.SessionID = ext.NativeSessionID
-				threadBySession[existing.SessionID+"\x00"+wtPath] = existing
-				changed = true
-			}
-			if existing.Branch == "" && ext.Branch != "" {
-				existing.Branch = ext.Branch
-				changed = true
-			}
-			if existing.ModelID == "" && ext.ModelID != "" {
-				existing.ModelID = ext.ModelID
-				changed = true
-			}
-			if existing.Effort == "" && ext.Effort != "" {
-				existing.Effort = ext.Effort
-				changed = true
-			}
-			if existing.ServiceTier == "" && ext.ServiceTier != "" {
-				existing.ServiceTier = ext.ServiceTier
-				changed = true
-			}
-			if existing.CustomTitle == "" && ext.Title != "" && existing.Title != ext.Title {
-				existing.Title = ext.Title
-				changed = true
-			}
-			// Refresh transcript only when the user has not appended local Cove turns
-			// beyond what was previously synced from the external workspace.
-			localUntouched := len(existing.Messages) == 0 || len(existing.Messages) <= existing.ExternalMsgCount
-			if localUntouched && len(ext.Messages) > 0 {
-				hasNewer := len(ext.Messages) > len(existing.Messages) ||
-					(extUpdated != "" && extUpdated != existing.ExternalUpdatedAt && len(ext.Messages) >= len(existing.Messages))
-				if hasNewer {
-					existing.Messages = a.buildImportedMessages(ext.Messages)
-					existing.ExternalMsgCount = len(existing.Messages)
-					existing.ExternalUpdatedAt = extUpdated
-					bumpSig(existing.turnRev)
-					changed = true
-					transcriptChanged = true
+			if result.Updated {
+				a.renderThreadFromEngine(existingID)
+				if result.Thread.ExternalSource != "" {
+					threadByExt[extKey] = existingID
 				}
-			}
-			if changed {
-				if !existing.IsDemo {
-					a.prepareEngineThreadForTurn(existing)
-					patch := core.ThreadPatch{}
-					if existing.ExternalSource != "" {
-						v := existing.ExternalSource
-						patch.ExternalSource = &v
-					}
-					if existing.ExternalID != "" {
-						v := existing.ExternalID
-						patch.ExternalID = &v
-					}
-					if existing.ExternalUpdatedAt != "" {
-						v := existing.ExternalUpdatedAt
-						patch.ExternalUpdatedAt = &v
-					}
-					if existing.ExternalMsgCount != 0 {
-						v := existing.ExternalMsgCount
-						patch.ExternalMsgCount = &v
-					}
-					a.persistEngineThreadPatch(existing, patch)
-					if transcriptChanged {
-						a.persistEngineThreadTranscript(existing)
-					}
+				if result.Thread.SessionID != "" {
+					threadBySession[result.Thread.SessionID+"\x00"+wtPath] = existingID
 				}
 				summary.ThreadsUpdated++
 			}
@@ -460,38 +435,43 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 				title = filepath.Base(wtPath)
 			}
 		}
-		msgs := a.buildImportedMessages(ext.Messages)
-		th := &Thread{
+		repoName := ""
+		if repo != nil {
+			repoName = repo.Name
+		}
+		out, err := a.workspaceMutator().ImportExternalThread(context.Background(), core.ExternalThreadInput{
 			ID:                a.nextID("th"),
 			RepoID:            repoID,
+			RepoName:          repoName,
 			Title:             title,
 			Branch:            ext.Branch,
 			BaseBranch:        baseBranch,
 			WorktreePath:      wtPath,
-			Workspace:         wsMode,
-			Provider:          prov,
+			Workspace:         string(wsMode),
+			Provider:          string(prov),
 			ModelID:           ext.ModelID,
+			ModelLabel:        modelLabelFor(prov),
 			Effort:            ext.Effort,
 			ServiceTier:       ext.ServiceTier,
-			ModelLabel:        modelLabelFor(prov),
 			SessionID:         ext.NativeSessionID,
-			Mode:              a.defaultModeFor(prov),
-			Status:            StatusReady,
+			PermissionMode:    string(a.defaultModeFor(prov)),
 			Pinned:            ext.Pinned,
-			IsDemo:            false,
-			Messages:          msgs,
 			ExternalSource:    string(ext.Source),
 			ExternalID:        ext.ExternalID,
 			ExternalUpdatedAt: extUpdated,
-			ExternalMsgCount:  len(msgs),
+			UpdatedAt:         ext.UpdatedAt,
+			Messages:          externalMessagesInput(ext.Messages),
+		})
+		if err != nil {
+			a.reportMutationFailure(nil, err)
+			continue
 		}
-		a.Threads = append(a.Threads, th)
-		a.registerEngineThread(th)
-		threadByExt[extKey] = th
-		if th.SessionID != "" {
-			threadBySession[th.SessionID+"\x00"+wtPath] = th
+		a.renderThreadFromEngine(out.ID)
+		threadByExt[extKey] = out.ID
+		if out.SessionID != "" {
+			threadBySession[out.SessionID+"\x00"+wtPath] = out.ID
 		}
-		newThreads = append(newThreads, th)
+		newThreadIDs = append(newThreadIDs, out.ID)
 		summary.ThreadsAdded++
 	}
 
@@ -500,11 +480,13 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 		a.markSidebar()
 		a.markChat()
 		if a.Win != nil && a.Runner != nil {
-			for _, r := range newRepos {
-				a.syncRealRepoAsync(r)
+			for _, id := range newRepoIDs {
+				if r := a.repoByID(id); r != nil {
+					a.syncRealRepoAsync(*r)
+				}
 			}
-			for _, th := range newThreads {
-				if a.threadHasGitDiffs(th) {
+			for _, id := range newThreadIDs {
+				if th := a.threadByID(id); th != nil && a.threadHasGitDiffs(th) {
 					a.refreshThreadDiffsAsync(th, nil, false)
 				}
 			}
@@ -512,48 +494,4 @@ func (a *App) applyExternalSnapshot(snap extsync.Snapshot) ExternalSyncSummary {
 	}
 
 	return summary
-}
-
-func (a *App) buildImportedMessages(src []extsync.MessageSnapshot) []*Message {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]*Message, 0, len(src))
-	for _, sm := range src {
-		msg := &Message{
-			ID:     a.nextID("msg"),
-			IsUser: sm.IsUser,
-			Text:   sm.Text,
-		}
-		if len(sm.ReasoningSteps) > 0 {
-			msg.Reasoning = &ReasoningBlock{
-				ID:       a.nextID("rs"),
-				Duration: "1s",
-				Steps:    append([]string(nil), sm.ReasoningSteps...),
-			}
-		}
-		if len(sm.Tools) > 0 {
-			items := make([]*ToolCallItem, 0, len(sm.Tools))
-			for _, t := range sm.Tools {
-				items = append(items, &ToolCallItem{
-					ID:       a.nextID("tc"),
-					Kind:     t.Kind,
-					Label:    t.Label,
-					command:  t.Command,
-					Detail:   t.Detail,
-					ExitCode: t.ExitCode,
-					Failed:   t.Failed,
-				})
-			}
-			tg := &ToolCallGroup{
-				ID:    a.nextID("tg"),
-				Open:  false,
-				Items: items,
-			}
-			updateToolGroupLabel(tg)
-			msg.Tools = tg
-		}
-		out = append(out, msg)
-	}
-	return out
 }

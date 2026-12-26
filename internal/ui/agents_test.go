@@ -192,8 +192,8 @@ func TestAgentsPageHistoryImport(t *testing.T) {
 			click(a.t("history.choose"))
 			click("Example")
 			click(a.t("history.selected"))
-			frameUntil(t, tt, "selected session", func() bool { return len(a.Threads) == 1 })
-			if th := a.Threads[0]; th.SessionID != "sample" || th.Provider != ProviderCodex || !th.isQuickChat() {
+			frameUntil(t, tt, "selected session", func() bool { return len(a.threads()) == 1 })
+			if th := a.threads()[0]; th.SessionID != "sample" || th.Provider != ProviderCodex || !th.isQuickChat() {
 				t.Fatalf("wrong session %+v", th)
 			}
 		})

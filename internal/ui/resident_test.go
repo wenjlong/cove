@@ -1,10 +1,12 @@
 package coveui
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/remote"
 )
 
@@ -34,7 +36,14 @@ func TestResidentQueuedPromptRoundTrip(t *testing.T) {
 	p.Onboarded = true
 	p.Threads = []config.SavedThread{{ID: "thread", Workspace: "quick", Provider: "codex"}}
 	app.ApplyPreferences(path, p)
-	app.enqueueMessage(app.Threads[0], QueuedMessage{ID: "msg-24", Text: "synthetic", QuotedRefs: []string{"sample.txt"}, Attachments: []Attachment{{ID: "attachment", Path: "synthetic.png", IsImage: true}}})
+	added, err := app.workspaceMutator().AddQueuedMessage(context.Background(), app.threads()[0].ID, core.SendMessageInput{
+		Text:             "synthetic",
+		QuotedFiles:      []string{"sample.txt"},
+		LocalAttachments: []core.StagedAttachment{{Name: "synthetic.png", Path: "synthetic.png", IsImage: true}},
+	})
+	if err != nil {
+		t.Fatalf("AddQueuedMessage: %v", err)
+	}
 	app.Close()
 	next := NewApp()
 	next.DisableLiveTerminal()
@@ -44,8 +53,8 @@ func TestResidentQueuedPromptRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.ApplyPreferences(path, saved)
-	q := next.Threads[0].Queue
-	if len(q) != 1 || q[0].ID != "msg-24" || len(q[0].Attachments) != 1 || !q[0].Attachments[0].IsImage || len(q[0].QuotedRefs) != 1 {
-		t.Fatalf("queue not restored: %+v", q)
+	q := next.threads()[0].Queue
+	if len(q) != 1 || q[0].ID != added.ID || len(q[0].Attachments) != 1 || !q[0].Attachments[0].IsImage || len(q[0].QuotedRefs) != 1 {
+		t.Fatalf("queue not restored: %+v (want ID %q)", q, added.ID)
 	}
 }

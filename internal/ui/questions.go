@@ -7,7 +7,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
-	"cove/internal/remote"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -40,7 +39,6 @@ type QuestionCardState struct {
 	QuestionID        string
 	engineQuestionID  string
 	engineCanCancel   bool
-	backgroundPending bool
 	toolID            string
 	offset, toolIndex int
 	SourceText        string
@@ -403,19 +401,9 @@ func (a *App) skipAsyncQuestion(t *Thread, card *QuestionCardState) {
 	}
 	card.Skipped = true
 	clear(card.Answers)
-	for _, m := range t.Messages {
-		if m == nil {
-			continue
-		}
-		for _, c := range m.questionCards() {
-			if c == card {
-				a.persistEngineMessageSidecars(t, m)
-				break
-			}
-		}
+	if a.engineBackedThread(t) {
+		a.savePreferences()
 	}
-	// A completed reply no longer has a turn-finished event to save this choice.
-	a.savePreferences()
 }
 
 func (a *App) sendQuestionReply(tab *ChatTab, t *Thread, qCard *QuestionCardState, reply string) {
@@ -424,11 +412,6 @@ func (a *App) sendQuestionReply(tab *ChatTab, t *Thread, qCard *QuestionCardStat
 
 	if qCard.ReplyAsMessage && t.Status == StatusRunning && !t.runningMessage.hasPendingQuestionRPC() {
 		prompt := QueuedMessage{Text: reply, asyncAnswer: qCard}
-		if t.background != nil {
-			a.steerBackgroundRun(t, prompt)
-			a.Sync()
-			return
-		}
 		if a.engineTurnEligible(t) && a.engineThreadActive(t) {
 			a.engineSteerPrompt(t, prompt)
 			a.Sync()
@@ -487,17 +470,6 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 			return true
 		}
 	}
-	if thread.background != nil && card.QuestionID != "" {
-		if card.Responder != nil {
-			if cancel {
-				answers = nil
-			}
-			return card.Responder.Reply(answers)
-		}
-		return !cancel && a.sendBackgroundAction(thread, remote.DesktopAction{
-			QuestionID: card.QuestionID, Answer: agent.FormatQuestionReply(card.Questions, answers, a.t("chat.questionOther")),
-		})
-	}
 	if card.Responder != nil {
 		if cancel {
 			answers = nil
@@ -515,21 +487,8 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 
 func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) {
 	card.setAnswers(answers, cancel)
-	card.backgroundPending = false
 	card.Responder = nil
-	thread.refreshRequestStatus()
 	card.bump()
-	for _, m := range thread.Messages {
-		if m == nil {
-			continue
-		}
-		for _, c := range m.questionCards() {
-			if c == card {
-				a.persistEngineMessageSidecars(thread, m)
-				break
-			}
-		}
-	}
 }
 
 func (card *QuestionCardState) setAnswers(answers []agent.QuestionAnswer, cancel bool) {
@@ -601,9 +560,6 @@ func (a *App) renderQuestionCard(
 	}
 	if qCard.ReplyAsMessage {
 		interactive = isLast && !qCard.Submitted && !qCard.Skipped
-	}
-	if t != nil && t.background != nil && qCard.backgroundPending && !qCard.Submitted {
-		interactive = true
 	}
 	actions := questionActions{focus: func() { a.focusPane(pane) }, submit: func() { a.submitQuestionCard(pane, tab, t, qCard) }}
 	if qCard.ReplyAsMessage {
@@ -1074,9 +1030,6 @@ func (card *QuestionCardState) blocking(m *Message) bool {
 	if card.Submitted || card.Skipped || card.ReplyAsMessage {
 		return false
 	}
-	if card.backgroundPending {
-		return true
-	}
 	if card.Responder != nil {
 		return card.Responder.Pending()
 	}
@@ -1116,29 +1069,11 @@ func (t *Thread) pendingQuestionCards(m *Message) []*QuestionCardState {
 			if last && !c.Submitted && !c.Skipped {
 				cards = append(cards, c)
 			}
-		} else if c.blocking(m) && (c.backgroundPending || m.ThinkingLive && (c.Responder != nil || t.RunHandle != nil || c.engineQuestionID != "")) {
+		} else if c.blocking(m) && m.ThinkingLive && (c.Responder != nil || t.RunHandle != nil || c.engineQuestionID != "") {
 			cards = append(cards, c)
 		}
 	}
 	return cards
-}
-
-func (t *Thread) refreshRequestStatus() {
-	prev := t.Status
-	for _, m := range t.Messages {
-		if m.pendingApproval() != nil || m.hasPendingQuestionRPC() {
-			t.Status = StatusWaiting
-			if prev != StatusWaiting {
-				t.touchActivity()
-			}
-			return
-		}
-	}
-	if busy, _ := threadActiveRun(t); busy {
-		t.Status = StatusRunning
-	} else {
-		t.Status = StatusReady
-	}
 }
 
 func (t *Thread) pendingAsyncQuestions() int {
@@ -1159,7 +1094,7 @@ func (t *Thread) findQuestion(id string) (*QuestionCardState, int) {
 	var optional *QuestionCardState
 	for i := len(t.Messages) - 1; i >= 0; i-- {
 		m := t.Messages[i]
-		if i != len(t.Messages)-1 && t.background == nil {
+		if i != len(t.Messages)-1 {
 			break
 		}
 		for _, card := range t.pendingQuestionCards(m) {

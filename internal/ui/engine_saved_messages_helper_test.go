@@ -31,7 +31,7 @@ func savedMessagesForTest(t *testing.T, a *App, th *Thread) []config.SavedMessag
 		t.Fatalf("NewEngine: %v", err)
 	}
 	defer eng.Close()
-	rec := engineThreadRecord(a, th)
+	rec := fixtureThreadRecord(a, th)
 	rec.Status = "ready"
 	if _, err := eng.RegisterDesktopThread(rec); err != nil {
 		t.Fatalf("RegisterDesktopThread: %v", err)

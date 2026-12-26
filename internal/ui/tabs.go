@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"slices"
 
 	"cove/internal/agent"
@@ -112,6 +113,7 @@ type ChatTab struct {
 	NewSelStart    int
 	NewSelEnd      int
 	NewLastLen     int
+	NewRepoID      string
 	NewRepoIdx     int
 	NewBranchIdx   int
 	NewProvider    Provider
@@ -126,17 +128,17 @@ type ChatTab struct {
 	TargetBranch       string
 	TargetBaseBranch   string
 	TargetWorktreePath string
-	TargetIsDemo       bool
 
 	// Retained 1.0 signals synced with tab draft/tray fields so inputs stay
 	// mounted without losing focus, selection, or IME composition.
-	composerSig      *ui.Signal[string]
-	trayInputSig     *ui.Signal[string]
-	newPromptSig     *ui.Signal[string]
-	showTraySig      *ui.Signal[bool]
-	viewModeSig      *ui.Signal[int]
-	sessionLinkOpen  *ui.Signal[bool]
-	sessionLinkDraft *ui.Signal[string]
+	composerDraftMirror string
+	composerSig         *ui.Signal[string]
+	trayInputSig        *ui.Signal[string]
+	newPromptSig        *ui.Signal[string]
+	showTraySig         *ui.Signal[bool]
+	viewModeSig         *ui.Signal[int]
+	sessionLinkOpen     *ui.Signal[bool]
+	sessionLinkDraft    *ui.Signal[string]
 }
 
 func (t *ChatTab) chatScroll() *ui.ScrollState {
@@ -352,10 +354,10 @@ func (a *App) tabTitle(locale string, tab *ChatTab) string {
 	if tab == nil {
 		return i18n.T(locale, "tab.newChat")
 	}
-	if tab.CustomTitle != "" {
-		return tab.CustomTitle
-	}
 	if tab.HostURL != "" {
+		if tab.CustomTitle != "" {
+			return tab.CustomTitle
+		}
 		if rw := a.hosts.sessions[tab.HostURL]; rw != nil {
 			if title := rw.threadTitle(tab.ThreadID); title != "" {
 				return title
@@ -367,6 +369,10 @@ func (a *App) tabTitle(locale string, tab *ChatTab) string {
 		if th := a.threadByID(tab.ThreadID); th != nil {
 			return th.displayTitle()
 		}
+		return i18n.T(locale, "tab.newChat")
+	}
+	if tab.CustomTitle != "" {
+		return tab.CustomTitle
 	}
 	return i18n.T(locale, "tab.newChat")
 }
@@ -517,10 +523,11 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 
 func (a *App) newBlankTab() *ChatTab {
 	prov := a.preferredAgent(a.selectableAgents()).Provider
+	repos := a.repos()
 	mode := NewSessionWorktree
-	if len(a.Repos) == 0 {
+	if len(repos) == 0 {
 		mode = NewSessionQuick
-	} else if a.Repos[0].NonGit {
+	} else if repos[0].NonGit {
 		mode = NewSessionMainRepo
 	}
 	tab := &ChatTab{
@@ -531,8 +538,12 @@ func (a *App) newBlankTab() *ChatTab {
 		NewEffort:      a.defaultEffortFor(prov),
 		NewMode:        a.defaultModeFor(prov),
 	}
-	if len(a.Repos) > 0 && !a.Repos[0].NonGit {
-		tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[0])
+	if len(repos) > 0 {
+		tab.NewRepoID = repos[0].ID
+		tab.NewRepoIdx = 0
+		if !repos[0].NonGit {
+			tab.NewBranchIdx = a.preferredBranchIndex(repos[0])
+		}
 	}
 	return tab
 }
@@ -545,7 +556,6 @@ func (tab *ChatTab) clearWorktreeTarget() {
 	tab.TargetBranch = ""
 	tab.TargetBaseBranch = ""
 	tab.TargetWorktreePath = ""
-	tab.TargetIsDemo = false
 }
 
 func (a *App) openBlankTabInMode(p *ChatPane, mode NewSessionMode) *ChatTab {
@@ -732,13 +742,14 @@ func (a *App) commitRenameTab() {
 				tab.CustomTitle = a.RenameTab.Draft
 			}
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
-			draft := a.RenameTab.Draft
-			if updated, ok := a.updateEngineThreadFields(th, core.UpdateThreadInput{CustomTitle: &draft}); ok {
-				th.CustomTitle = updated.CustomTitle
-			} else {
-				th.CustomTitle = draft
+			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.RenameThread(context.Background(), th.ID, a.RenameTab.Draft)
+			}); ok {
+				applyThreadTitleView(th, updated)
+				if a.engineBackedThread(th) {
+					a.savePreferences()
+				}
 			}
-			a.savePreferences()
 		} else {
 			tab.CustomTitle = a.RenameTab.Draft
 			a.savePreferences()
@@ -761,23 +772,27 @@ func (a *App) setThreadUnread(th *Thread, unread bool) {
 	if th == nil {
 		return
 	}
+	sc := a.sidecarStore().thread(th.ID)
 	if th.Unread == unread {
-		if unread {
-			th.manualUnread = true
-		} else {
-			th.manualUnread = false
+		if sc != nil {
+			sc.ManualUnread = unread
 		}
 		return
 	}
-	if !th.IsDemo && a.updateEngineThreadUnread(th, unread, unread) {
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadUnread(context.Background(), th.ID, unread)
+	}); !ok {
 		return
+	} else {
+		th.Unread = updated.Unread
 	}
-	th.Unread = unread
-	th.manualUnread = unread
+	if sc != nil {
+		sc.ManualUnread = unread
+	}
 	// Bump only the thread's turn signal so fine-grained unread watchers update
 	// without rebuilding the sidebar or tab strip mid-click.
 	bumpSig(th.turnRev)
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 }
@@ -791,13 +806,18 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 	if th.Unread {
 		return
 	}
-	if !th.IsDemo && a.updateEngineThreadUnread(th, true, false) {
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadUnread(context.Background(), th.ID, true)
+	}); !ok {
 		return
+	} else {
+		th.Unread = updated.Unread
 	}
-	th.Unread = true
-	th.manualUnread = false
+	if sc := a.sidecarStore().thread(th.ID); sc != nil {
+		sc.ManualUnread = false
+	}
 	bumpSig(th.turnRev)
-	if persist && !th.IsDemo {
+	if persist && a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 }
@@ -819,8 +839,11 @@ func (a *App) clearAutoUnreadVisibleThreads() {
 		if tab == nil || tab.ThreadID == "" {
 			continue
 		}
-		if th := a.threadByID(tab.ThreadID); th != nil && th.Unread && !th.manualUnread {
-			a.setThreadUnread(th, false)
+		if th := a.threadByID(tab.ThreadID); th != nil && th.Unread {
+			sc := a.sidecarStore().thread(tab.ThreadID)
+			if sc == nil || !sc.ManualUnread {
+				a.setThreadUnread(th, false)
+			}
 		}
 	}
 }
@@ -835,15 +858,6 @@ func (a *App) threadIsVisible(id string) bool {
 		}
 	}
 	return false
-}
-
-func (a *App) threadByID(id string) *Thread {
-	for _, t := range a.Threads {
-		if t.ID == id {
-			return t
-		}
-	}
-	return nil
 }
 
 func (a *App) activeTab() *ChatTab {

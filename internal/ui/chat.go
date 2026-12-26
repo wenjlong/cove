@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path"
@@ -11,8 +12,8 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/i18n"
-	"cove/internal/remote"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
@@ -134,7 +135,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						return len(t.Messages) > 0
 					})
 					scrollWrap.Children(func() {
-						st := tab.chatScroll()
+						st := a.chatScrollForTab(tab, t)
 						ui.DynamicOn(hasMessages.Get, func(nonEmpty bool) {
 							if !nonEmpty {
 								ui.Dynamic(func() {
@@ -149,7 +150,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							// an existing message do not mark ui.List stale and clear measured heights.
 							msgItems := ui.NewMemoFunc(func() []*Message {
 								a.trackChat(&t.outputRev)
-								return slices.Clone(t.Messages)
+								return t.Messages
 							}, slices.Equal)
 							list := ui.List(msgItems, func(m *Message) string {
 								return m.ID
@@ -1111,7 +1112,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 	}
 
 	ui.Column().Key("tui-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Background(pal.Background)).Children(func() {
-		if t.ForkPending || (t.AgentTermCmd == "" && t.needsTUISession()) {
+		if t.ForkPending || (t.AgentTermCmd == "" && a.needsTUISession(t)) {
 			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20), style.Gap(14)).Children(func() {
 				if t.ForkPending {
 					ui.Text(a.t("chat.tuiPendingFork")).Style(style.MaxWidth(420), style.FontSize(13), style.TextColor(pal.TextSecondary))
@@ -1244,6 +1245,7 @@ func (a *App) renderTerminalSessionLink(pal components.Palette, tab *ChatTab, th
 			if th.SessionID == "" {
 				a.setThreadSession(th, id)
 				th.tuiUsed = true
+				th.syncEphemeralSidecar()
 				a.syncThreadFromTUIAsync(th, false)
 			}
 			tab.sessionLinkOpen.Set(false)
@@ -1283,12 +1285,13 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 	dragOverSig := ui.NewSignal(false)
 
 	resolveMode := func() (hasRepos bool, effectiveMode NewSessionMode, repo Repo, base string) {
-		hasRepos = len(a.Repos) > 0
+		repos := a.repos()
+		hasRepos = len(repos) > 0
 		effectiveMode = tab.NewSessionMode
 		if !hasRepos {
 			effectiveMode = NewSessionQuick
 		} else {
-			repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
+			repo, _ = a.repoForTab(tab)
 			if repo.NonGit {
 				if effectiveMode != NewSessionQuick {
 					effectiveMode = NewSessionMainRepo
@@ -1960,6 +1963,9 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
+	if m != nil {
+		a.bindMessageSidecar(t, m)
+	}
 	if m.HandoffFrom != "" && m.HandoffTo != "" {
 		ui.Row().Key("switch-divider-"+pane.ID+"-"+tab.ID+"-"+m.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(8, 0, 14, 0)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(pal.Border))
@@ -2214,7 +2220,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 			hasText := strings.TrimSpace(displayText) != "" || qCard != nil || len(m.LiveQuestions) > 0
 			if !m.ThinkingLive && hasText {
-				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
+				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserMessage(t) != nil
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(
 					style.Gap(4),
 					style.Align(style.Center),
@@ -2368,39 +2374,48 @@ func displayMessageText(t *Thread, m *Message) string {
 	return m.Text
 }
 
-func lastUserPrompt(t *Thread) string {
+func lastUserMessage(t *Thread) *Message {
 	if t == nil {
-		return ""
+		return nil
 	}
 	for i := len(t.Messages) - 1; i >= 0; i-- {
-		if t.Messages[i].IsUser && strings.TrimSpace(t.Messages[i].Text) != "" {
-			return strings.TrimSpace(t.Messages[i].Text)
+		if t.Messages[i] != nil && t.Messages[i].IsUser {
+			return t.Messages[i]
 		}
 	}
-	return ""
+	return nil
 }
 
 func (a *App) retryLastPrompt(pane *ChatPane, tab *ChatTab, t *Thread) {
-	prompt := lastUserPrompt(t)
-	if prompt == "" || t == nil {
+	if t == nil {
+		return
+	}
+	target := lastUserMessage(t)
+	if target == nil || (strings.TrimSpace(target.Text) == "" && len(target.Attachments) == 0) {
 		return
 	}
 	a.focusPane(pane)
-	if last := t.Messages[len(t.Messages)-1]; last.handoff != nil && t.SessionID == "" && last.outcome == agent.TurnFailed && tab.pendingSwitch == nil {
-		if busy, _ := threadActiveRun(t); !busy && a.checkAgentCLI(t.Provider) {
-			for i := len(t.Messages) - 2; i >= 0; i-- {
-				user := t.Messages[i]
-				if user.IsUser {
-					a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: user.Text, Attachments: user.Attachments, handoff: last.handoff})
-					break
-				}
-			}
-			a.Sync()
-		}
+	var handoff *handoffInput
+	if last := t.Messages[len(t.Messages)-1]; last != nil && last.handoff != nil &&
+		t.SessionID == "" && last.outcome == agent.TurnFailed && (tab == nil || tab.pendingSwitch == nil) {
+		handoff = last.handoff
+	}
+	if err := a.ensureSeamThread(t); err != nil {
+		a.reportMutationFailure(t, err)
 		return
 	}
-	tab.ComposerInput = prompt
-	a.sendMessageInTab(pane, tab)
+	if _, err := a.workspaceMutator().RetryMessage(context.Background(), t.ID, target.ID, core.RetryMessageInput{
+		Handoff: coreHandoffFromUI(t, handoff),
+	}); err != nil {
+		a.reportMutationFailure(t, err)
+		return
+	}
+	a.renderThreadFromEngine(t.ID)
+	if tab != nil {
+		tab.ForceScrollBottom = true
+	}
+	a.markChat()
+	a.markSidebar()
 	a.Sync()
 }
 
@@ -3140,7 +3155,7 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 		(disp.Action == agent.ToolActionRead || disp.Action == agent.ToolActionEdit ||
 			disp.Action == agent.ToolActionWrite || disp.Action == agent.ToolActionDelete)
 	canOpenDiffOnRow := isCodeOrTextFile && (diffFile != nil ||
-		(t != nil && (!t.IsDemo || strings.TrimSpace(t.WorktreePath) != "" ||
+		(t != nil && (strings.TrimSpace(t.WorktreePath) != "" ||
 			strings.HasPrefix(disp.FileRef.RelPath, "/") || strings.HasPrefix(disp.FileRef.RelPath, "~"))))
 	canOpenFileDirect := disp.FileRef != nil && !item.Running && !item.Failed && (isImageFile || isExternalDoc)
 	showExternalBtn := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile && !isExternalDoc && (hasDetail || canOpenDiffOnRow)
@@ -3910,9 +3925,6 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	if ap.State != ApprovalPending {
 		return false
 	}
-	if t.background != nil && ap.HookApprovalID != "" {
-		return a.sendBackgroundAction(t, remote.DesktopAction{ApprovalID: ap.HookApprovalID, Decision: decision})
-	}
 	if handled, resolved := a.engineResolveApproval(t, ap, decision); handled {
 		if !resolved {
 			return false
@@ -3933,16 +3945,17 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 
 func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, decision agent.ApprovalDecision) {
 	outcome := "denied"
-	ap.State = ApprovalDenied
+	targetState := ApprovalDenied
 	if decision != agent.ApprovalDeny {
 		outcome = "approved"
-		ap.State = ApprovalApproved
+		targetState = ApprovalApproved
 	}
+	ap.State = targetState
 	if tool := approvalTool(m, ap); tool != nil {
 		tool.Approval = outcome
 	}
-	a.persistEngineMessageSidecars(t, m)
-	t.refreshRequestStatus()
+	a.markChat()
+	a.markSidebar()
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {
@@ -3954,18 +3967,11 @@ func (a *App) approveToolCall(t *Thread, m *Message, ap *ApprovalCard, always bo
 	if always {
 		decision = agent.ApprovalAllowAlways
 	}
-	if !a.resolveApproval(t, m, ap, decision) || t.background != nil {
+	if !a.resolveApproval(t, m, ap, decision) {
 		return
 	}
 	cmd := strings.TrimPrefix(ap.Headline, "Run ")
 	t.TerminalLogs = append(t.TerminalLogs, "$ "+cmd)
-	if t.IsDemo {
-		t.TerminalLogs = append(t.TerminalLogs, "✓ ok  "+t.Branch+" (0 data races, all tests passed)")
-		t.Messages = append(t.Messages, &Message{
-			ID:   a.nextID("msg-ok"),
-			Text: a.t("reply.approvedDone"),
-		})
-	}
 }
 
 func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread) {
@@ -4036,7 +4042,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 				tab.LastTrayLines = len(t.TerminalLogs)
 			})
 
-			ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(tab.trayScroll()).Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
+			ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(a.trayScrollForTab(tab, t)).Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
 				ui.Dynamic(func() {
 					a.trackChat(&t.terminalRev)
 					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
@@ -4099,10 +4105,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 				components.GhostButton(pal, a.t("chat.queueClear"), nil, pal.TextMuted, false).
 					Key("qm-clear-" + t.ID).
 					OnClick(func() {
-						if !a.engineClearQueue(t) {
-							t.Queue = nil
-							a.publishQueue(t)
-						}
+						a.engineClearQueue(t)
 						a.markChat()
 					})
 			}
@@ -4239,6 +4242,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
+	a.reconcileTabComposer(tab)
 	composerSig := tab.ensureComposerSig()
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v
@@ -4520,11 +4524,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 								goalDraft := agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Peek())
 								busy := isRunning && (goalDraft || !(hasDraft && t.monitoringTasks()))
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-									stopping := t.background != nil && t.background.stop.Load()
 									stopLabel := a.t("chat.stop")
-									if stopping {
-										stopLabel = a.t("chat.stopping")
-									}
 									if busy && hasDraft && cliInstalled {
 										submitLabel := a.t("chat.send")
 										if !codexGoalCommand(t, composerSig.Peek()) {
@@ -4546,7 +4546,6 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 											})
 										components.IconButton(pal, stopLabel, icons.stopSquare, false).
 											Key("comp-stop-icon-" + tab.ID).
-											Disabled(stopping).
 											OnClick(func() {
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)
@@ -4558,7 +4557,6 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									if busy {
 										components.PrimaryButton(pal, stopLabel, icons.stopSquare).
 											Key("comp-stop-" + tab.ID).
-											Disabled(stopping).
 											OnClick(func() {
 												if a.paneIndex(pane) != a.FocusedPane {
 													a.focusPane(pane)

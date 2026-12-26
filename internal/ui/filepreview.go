@@ -142,7 +142,9 @@ func (a *App) openMarkdownLinkFrom(pane *ChatPane, th *Thread, rawURL string) {
 				a.ActiveThreadID = th.ID
 				if preview.previewLine > 0 && canPreviewMarkdown(preview) {
 					// An anchored Markdown link starts in source mode to show its line.
-					delete(a.mdPreviewOverride, mdPreviewKey(th, preview))
+					if sc := a.sidecarStore().lookupThread(th.ID); sc != nil {
+						delete(sc.MDPreviewMode, mdPreviewPath(preview))
+					}
 				}
 				a.setPreviewFile(th.ID, preview)
 				a.ShowDiff = true

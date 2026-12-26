@@ -1,44 +1,14 @@
 package coveui
 
 import (
-	"strconv"
+	"context"
 
-	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.SessionConfig) {
-	if th.Provider == ProviderHermes {
-		th.ServiceTiers = config.ServiceTiers
-		th.CurrentTier = config.CurrentTier
-		if !agent.HasServiceTier(th.ServiceTiers, th.ServiceTier) {
-			th.ServiceTier = ""
-		}
-	}
-	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
-		a.prepareEngineThreadForTurn(th)
-		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
-		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
-		catalog.modes = config.Modes
-		a.publishWorkspaceModesUpdated(th.Provider, key.workDir, th.ID)
-	}
-	if config.Mode != "" {
-		th.SessionMode = config.Mode
-	}
-	if window := config.ContextWindow; window != nil && th.Provider == ProviderCodeBuddy {
-		th.ContextOptions = window
-		if size, err := strconv.Atoi(window.Current); err == nil && size > 0 {
-			th.ContextWindow = size
-			if msg.Usage != nil {
-				msg.Usage.ContextWindow = size
-			}
-		}
-	}
-	a.prepareEngineThreadForTurn(th)
-}
 
 func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
 	trackRev(&th.sessionRev)
@@ -58,9 +28,14 @@ func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
 			for _, choice := range window.Choices {
 				components.GhostButton(pal, choice.Label, nil, pal.Text, choice.Value == selected).
 					Key("context-window-" + choice.Value).OnClick(func() {
-					th.ContextWindowID = choice.Value
-					a.prepareEngineThreadForTurn(th)
-					a.savePreferences()
+					if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+						return ws.SetThreadContextWindow(context.Background(), th.ID, choice.Value)
+					}); ok {
+						th.ContextWindowID = updated.ContextWindowID
+						if a.engineBackedThread(th) {
+							a.savePreferences()
+						}
+					}
 					a.closeModelPicker()
 					a.markChat()
 				})

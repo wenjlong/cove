@@ -68,12 +68,13 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 	var items []paletteItem
 
 	// 1. Sessions & Worktrees
-	repoByID := make(map[string]*Repo, len(a.Repos))
-	for i := range a.Repos {
-		repoByID[a.Repos[i].ID] = &a.Repos[i]
+	repos := a.repos()
+	repoByID := make(map[string]*Repo, len(repos))
+	for i := range repos {
+		repoByID[repos[i].ID] = &repos[i]
 	}
 	grpSessions := a.t("cmdPalette.groupSessions")
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		thread := th
 		repo := repoByID[thread.RepoID]
 		repoName := ""

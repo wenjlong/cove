@@ -187,7 +187,7 @@ func TestRemoteCrossHostTabsFilesPRReviewAgentsAndInbox(t *testing.T) {
 			if len(app.Panes[0].Tabs) < 2 {
 				t.Fatalf("expected both local and remote tabs in unified pane, got %d", len(app.Panes[0].Tabs))
 			}
-			savedPane := app.savePaneLayout(app.chatLayout, map[string]bool{app.Threads[0].ID: true})
+			savedPane := app.savePaneLayout(app.chatLayout, map[string]bool{app.threads()[0].ID: true})
 			for _, st := range savedPane.Tabs {
 				if st.ThreadID == "rth-1" {
 					t.Fatal("remote cross-host tab leaked into local pane persistence")

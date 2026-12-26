@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -324,7 +325,8 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				a.renderModePickerPopover(pal, tab, winBounds)
 				return
 			}
-			if len(a.Repos) == 0 {
+			repos := a.repos()
+			if len(repos) == 0 {
 				return
 			}
 
@@ -350,11 +352,10 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				ui.ScrollView().Key("simple-picker-scroll").Style(s.MaxHeight(196), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						if a.SimplePicker.Kind == "repo" {
-							curIdx := tab.NewRepoIdx % len(a.Repos)
-							for i, r := range a.Repos {
-								idx := i
+							curRepo, _ := a.repoForTab(tab)
+							for _, r := range repos {
 								repo := r
-								selected := idx == curIdx
+								selected := repo.ID == curRepo.ID
 								rowAttrs := []s.Attr{
 									s.Width(s.Fill),
 									s.Padding(7, 9),
@@ -370,8 +371,8 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 								}
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
-									tab.NewRepoIdx = idx
-									pickedRepo := a.Repos[idx]
+									a.selectTabRepo(tab, repo.ID)
+									pickedRepo := repo
 									if pickedRepo.NonGit {
 										tab.NewBranchIdx = 0
 										if tab.NewSessionMode != NewSessionQuick {
@@ -407,7 +408,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 							return
 						}
 
-						repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+						repo, _ := a.repoForTab(tab)
 						if a.SimplePicker.Kind == "worktree" {
 							opts := a.existingWorktreesForRepo(repo.ID)
 							if len(opts) == 0 {
@@ -439,7 +440,6 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 									tab.TargetBranch = o.Branch
 									tab.TargetBaseBranch = o.BaseBranch
 									tab.TargetWorktreePath = o.WorktreePath
-									tab.TargetIsDemo = o.IsDemo
 									a.SimplePicker.Open = false
 									a.markChat()
 									a.markOverlays()
@@ -582,17 +582,26 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 	}
 
 	applyMode := func(mode agent.PermissionMode) {
+		applied := true
 		if tab.pendingSwitch != nil {
 			tab.pendingSwitch.mode = mode
 		} else if boundThread != nil {
-			boundThread.Mode = mode
+			if updated, ok := a.commitThreadMutation(boundThread, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.SetThreadPermission(context.Background(), boundThread.ID, string(mode))
+			}); ok {
+				applyThreadPermissionView(boundThread, updated)
+			} else {
+				applied = false
+			}
 		} else {
 			tab.NewMode = mode
 		}
-		if tab.pendingSwitch == nil {
+		if tab.pendingSwitch == nil && applied {
 			a.rememberModeSelection(prov, mode, false)
 		}
-		a.savePreferences()
+		if applied && (boundThread == nil || a.engineBackedThread(boundThread)) {
+			a.savePreferences()
+		}
 		a.SimplePicker.Open = false
 		a.markChat()
 		a.markOverlays()
@@ -999,26 +1008,31 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 				tab.NewMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
 			}
 			a.rememberModelSelection(prov, modelID, effort, false)
+			a.savePreferences()
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
 			if prov != th.Provider {
 				a.stageSwitch(tab, th, prov, modelID, effort)
 				return
 			}
 			tab.pendingSwitch = nil
-			if prov == ProviderCodeBuddy && th.ModelID != modelID {
-				th.ContextWindowID = ""
-				th.ContextOptions = nil
-				th.ContextWindow = 0
-				th.ContextUsed = 0
+			selection := threadModelSelection{
+				Provider: string(prov), ModelID: modelID, Effort: effort,
+				ModelLabel: a.composerModelLabel(prov, modelID, effort, false),
 			}
-			th.setModelID(modelID)
-			th.Effort = effort
-			th.ModelLabel = a.composerModelLabel(prov, modelID, effort, false)
-			a.prepareEngineThreadForTurn(th)
-			a.rememberModelSelection(prov, modelID, effort, false)
+			if th.ModelID == modelID {
+				selection.ServiceTier = th.ServiceTier
+			}
+			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+				return ws.SetThreadModel(context.Background(), th.ID, selection)
+			}); ok {
+				applyThreadModelView(th, updated)
+				a.rememberModelSelection(prov, modelID, effort, false)
+				if a.engineBackedThread(th) {
+					a.savePreferences()
+				}
+			}
 		}
 	}
-	a.savePreferences()
 	a.closeModelPicker()
 	a.markChat()
 	a.markTabs()
@@ -1048,18 +1062,35 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		ModelLabel:   displayLabel,
 		Mode:         agent.NormalizePermissionMode(agent.Provider(targetProv), agent.ModeAsk),
 		Status:       StatusReady,
-		IsDemo:       src.IsDemo,
-		Files:        cloneHandoffFiles(src),
+		Files:        a.cloneHandoffFiles(src),
 	}
-	a.Threads = append([]*Thread{th}, a.Threads...)
-	if !th.IsDemo {
-		a.registerEngineThread(th)
-	}
+	a.publishNewThread(th, threadCreationInput{
+		ID:             th.ID,
+		RepoID:         th.RepoID,
+		Title:          th.Title,
+		Branch:         th.Branch,
+		BaseBranch:     th.BaseBranch,
+		WorktreePath:   th.WorktreePath,
+		Workspace:      string(th.Workspace),
+		Provider:       string(th.Provider),
+		ModelID:        th.ModelID,
+		ModelLabel:     th.ModelLabel,
+		Effort:         th.Effort,
+		ServiceTier:    th.ServiceTier,
+		PermissionMode: string(th.Mode),
+		Status:         "ready",
+		SessionID:      th.SessionID,
+		ForkPending:    th.ForkPending,
+		HandoffSource:  th.HandoffSource,
+		HandoffGoal:    th.HandoffGoal,
+		ImportedDir:    th.ImportedDir,
+		ReviewNotes:    th.ReviewNotes,
+	})
 	if pane == nil {
 		pane = a.focusedPane()
 	}
 	a.openThreadInPane(pane, th.ID)
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 		if a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
@@ -1090,28 +1121,49 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		return nil
 	}
 	var clonedMsgs []*Message
-	for _, m := range src.Messages {
-		if m == nil {
+	var canonicalMsgs []core.Message
+	srcCore, _ := a.workspaceReader().ThreadByID(src.ID)
+	for _, cm := range srcCore.Messages {
+		if cm.ID == "" && cm.Text == "" && cm.Role == "" {
 			continue
 		}
+		id := a.nextID("msg-fk")
+		handoffFrom := Provider(cm.HandoffFrom)
+		handoffTo := Provider(cm.HandoffTo)
+		outcome := agent.TurnOutcome(cm.Outcome)
 		cp := &Message{
-			ID:           a.nextID("msg-fk"),
-			HandoffFrom:  m.HandoffFrom,
-			HandoffTo:    m.HandoffTo,
-			autoHandoff:  m.autoHandoff,
-			outcome:      m.outcome,
-			IsUser:       m.IsUser,
-			Text:         m.Text,
-			WorkDuration: m.WorkDuration,
+			ID:           id,
+			HandoffFrom:  handoffFrom,
+			HandoffTo:    handoffTo,
+			autoHandoff:  cm.AutoHandoff,
+			outcome:      outcome,
+			IsUser:       cm.Role == "user",
+			Text:         cm.Text,
+			WorkDuration: cm.WorkDuration,
 		}
-		if m.Usage != nil {
-			u := *m.Usage
-			cp.Usage = &u
+		coreMsg := core.Message{
+			ID:           id,
+			Role:         cm.Role,
+			Text:         cm.Text,
+			AutoHandoff:  cm.AutoHandoff,
+			Outcome:      cm.Outcome,
+			WorkDuration: cm.WorkDuration,
+			HandoffFrom:  cm.HandoffFrom,
+			HandoffTo:    cm.HandoffTo,
 		}
-		if len(m.PlanSteps) > 0 {
-			cp.PlanSteps = append([]PlanStep(nil), m.PlanSteps...)
+		if cm.Usage != nil {
+			u := *cm.Usage
+			cp.Usage = (*MessageUsage)(&u)
+			coreMsg.Usage = &u
+		}
+		if len(cm.PlanSteps) > 0 {
+			for _, ps := range cm.PlanSteps {
+				cp.PlanSteps = append(cp.PlanSteps, PlanStep{Title: ps.Title, Status: ps.Status})
+			}
+			coreMsg.PlanSteps = append([]core.PlanStep(nil), cm.PlanSteps...)
 		}
 		clonedMsgs = append(clonedMsgs, cp)
+		canonicalMsgs = append(canonicalMsgs, coreMsg)
 	}
 	title := strings.TrimSpace(src.displayTitle())
 	if title == "" {
@@ -1141,19 +1193,33 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		ContextWindow:     src.ContextWindow,
 		ContextWindowID:   src.ContextWindowID,
 		Status:            StatusReady,
-		IsDemo:            src.IsDemo,
 		Files:             src.Files,
 		Messages:          clonedMsgs,
 	}
-	a.Threads = append([]*Thread{th}, a.Threads...)
-	if !th.IsDemo {
-		a.registerEngineThread(th)
-	}
+	a.publishNewThread(th, threadCreationInput{
+		ID:             th.ID,
+		RepoID:         th.RepoID,
+		Title:          th.Title,
+		Branch:         th.Branch,
+		BaseBranch:     th.BaseBranch,
+		WorktreePath:   th.WorktreePath,
+		Workspace:      string(th.Workspace),
+		Provider:       string(th.Provider),
+		ModelID:        th.ModelID,
+		ModelLabel:     th.ModelLabel,
+		Effort:         th.Effort,
+		ServiceTier:    th.ServiceTier,
+		PermissionMode: string(th.Mode),
+		Status:         "ready",
+		SessionID:      th.SessionID,
+		ForkPending:    th.ForkPending,
+		Messages:       canonicalMsgs,
+	})
 	if pane == nil {
 		pane = a.focusedPane()
 	}
 	a.openThreadInPane(pane, th.ID)
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 		if a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
@@ -1319,10 +1385,17 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 							tiers, current = boundThread.ServiceTiers, boundThread.CurrentTier
 						}
 						a.renderSpeedChoices(pal, "speed-"+pane.ID+"-"+tab.ID, tiers, current, *selected, func(value string) {
-							*selected = value
 							if boundThread != nil && tab.pendingSwitch == nil {
-								a.persistEngineThreadUpdate(boundThread, core.UpdateThreadInput{ServiceTier: &value})
-								a.savePreferences()
+								if updated, ok := a.commitThreadMutation(boundThread, func(ws workspaceMutator) (core.Thread, error) {
+									return ws.SetThreadServiceTier(context.Background(), boundThread.ID, value)
+								}); ok {
+									boundThread.ServiceTier = updated.ServiceTier
+									if a.engineBackedThread(boundThread) {
+										a.savePreferences()
+									}
+								}
+							} else {
+								*selected = value
 							}
 							a.closeModelPicker()
 							a.markChat()

@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -251,7 +252,7 @@ func TestSavePreferencesPersistsAllMessageFieldsThroughEngine(t *testing.T) {
 			},
 		}},
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.savePreferences()
 
 	loaded, err := config.Load(prefsPath)
@@ -265,13 +266,16 @@ func TestSavePreferencesPersistsAllMessageFieldsThroughEngine(t *testing.T) {
 		t.Fatalf("desktop save skipped persisted fields: %+v", msg)
 	}
 
-	// Same-length interior text edits and field mutations are never skipped.
-	th.Messages[0].Text = "axc"
-	th.Messages[0].CI[0].Result = "passed"
-	th.Messages[0].Tools.Items[0].Detail = "world"
-	th.Messages[0].CreatedPR.URL = "https://example.com/pr/43"
-	if !app.persistEngineThreadTranscript(th) {
-		t.Fatal("transcript mutation was rejected by Engine")
+	// Typed message metadata mutations persist through the Engine.
+	if _, err := app.workspaceMutator().SetMessageCreatedPR(context.Background(), th.ID, "m-1", &config.SavedPRBadge{
+		Number: "43", URL: "https://example.com/pr/43", Title: "Updated",
+	}); err != nil {
+		t.Fatalf("SetMessageCreatedPR: %v", err)
+	}
+	if _, err := app.workspaceMutator().SetMessageApprovals(context.Background(), th.ID, "m-1", []config.SavedApproval{
+		{ToolID: "tool-1", Headline: "Run", Decision: "approved"},
+	}); err != nil {
+		t.Fatalf("SetMessageApprovals: %v", err)
 	}
 	app.savePreferences()
 	loaded, err = config.Load(prefsPath)
@@ -279,7 +283,7 @@ func TestSavePreferencesPersistsAllMessageFieldsThroughEngine(t *testing.T) {
 		t.Fatalf("unexpected persisted messages after edits: %+v, %v", loaded.Threads, err)
 	}
 	msg = loaded.Threads[0].Messages[0]
-	if msg.Text != "axc" || msg.CI[0].Result != "passed" || msg.Tools[0].Detail != "world" || msg.CreatedPR.URL != "https://example.com/pr/43" {
+	if msg.CreatedPR == nil || msg.CreatedPR.URL != "https://example.com/pr/43" || len(msg.Approvals) != 1 {
 		t.Fatalf("edited message fields were skipped: %+v", msg)
 	}
 }

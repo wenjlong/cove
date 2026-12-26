@@ -82,7 +82,7 @@ func TestDetailsBlockPreservesOriginatingRenderContext(t *testing.T) {
 			app, tester := newHeadlessApp(dark, "en")
 			defer app.Close()
 			app.ShowDiff = false
-			first, second := app.Threads[0], app.Threads[1]
+			first, second := app.threads()[0], app.threads()[1]
 			first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
 			if err := os.WriteFile(filepath.Join(first.WorktreePath, "report.txt"), []byte("first pane report\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -209,7 +209,7 @@ func TestMarkdownLinkOptionsBindsPreviewResolveAndEmptyWorktree(t *testing.T) {
 				RemoteHost: "github.com",
 				RemoteSlug: "other/project",
 			}
-			app.Repos = append(app.Repos, otherRepo)
+			appendTestRepos(t, app, otherRepo)
 			otherThread := &Thread{ID: "th-other", RepoID: otherRepo.ID, WorktreePath: otherRepo.Path}
 			otherOpts := app.markdownLinkOptions(&app.MarkdownOpts, nil, otherThread)
 			if dest, ok := otherOpts.Resolve(ref); !ok || dest != "https://github.com/other/project/issues/99" {
@@ -419,7 +419,7 @@ func TestBotAttachmentLightboxAndSplitGalleryIsolation(t *testing.T) {
 		defer app.Close()
 		app.ShowDiff = false
 
-		first, second := app.Threads[0], app.Threads[1]
+		first, second := app.threads()[0], app.threads()[1]
 		first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
 		pngData := writeSyntheticPNGBytes(t, 16, 16)
 
@@ -567,10 +567,7 @@ func TestDiffPanelMarkdownPreviewResolvesRelativeToFileDir(t *testing.T) {
 		wt := t.TempDir()
 		th := app.activeThread()
 		th.WorktreePath = wt
-		if repo := app.repoByID(th.RepoID); repo != nil {
-			repo.RemoteHost = "github.com"
-			repo.RemoteSlug = "acme/docs-repo"
-		}
+		setTestRepoRemote(t, app, th.RepoID, "github.com", "acme/docs-repo")
 
 		docsDir := filepath.Join(wt, "docs")
 		if err := os.MkdirAll(docsDir, 0o755); err != nil {

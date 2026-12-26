@@ -206,22 +206,6 @@ func (r *remoteWorkspace) ensureTerminal(threadID, kind string, forceNew bool) *
 	return handle
 }
 
-func (r *remoteWorkspace) closeTerminalSession(threadID, kind string) {
-	key := remoteTerminalKey(threadID, kind)
-	handle := r.terminals[key]
-	if handle == nil {
-		return
-	}
-	sid := handle.sessionID
-	handle.closeLocal()
-	delete(r.terminals, key)
-	bumpSig(r.terminalRev)
-	if sid != "" && r.online {
-		h, ctx := r.host, r.ctx
-		go func() { _ = h.CloseTerminal(ctx, sid) }()
-	}
-}
-
 func (r *remoteWorkspace) renderTerminalControlBar(pal components.Palette, keyPrefix string, handle *remoteTerminalHandle, onRestart, onClose func()) {
 	a := r.app
 	ui.Row().Key(keyPrefix+"-ctrl-bar").Style(

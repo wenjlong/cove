@@ -1,0 +1,420 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+)
+
+// ThreadModelInput is the typed semantic model/effort/tier selection applied
+// to a thread. Provider is optional; when present it is normalized before
+// changing the thread's agent. ServiceTier is the complete selected tier for
+// the model (an empty value clears an explicit tier override).
+type ThreadModelInput struct {
+	Provider    string
+	ModelID     string
+	ModelLabel  string
+	Effort      string
+	ServiceTier string
+}
+
+// ThreadHandoffInput carries the handoff provenance and goal attached to a
+// thread created from another conversation.
+type ThreadHandoffInput struct {
+	Source string
+	Goal   string
+}
+
+func threadModelLabel(provider agent.Provider, modelID, label string) string {
+	label = strings.TrimSpace(label)
+	if label != "" {
+		return label
+	}
+	if modelID != "" {
+		return modelID
+	}
+	return agentDisplayLabel(provider)
+}
+
+var errWorkspaceClosed = errors.New("engine is closed")
+
+// mutateThread applies a committed semantic thread mutation under the Engine
+// lock, persists it through the single writer, then publishes thread.updated.
+// Failed mutations return before any state, persistence, or revision changes.
+func (e *Engine) mutateThread(ctx context.Context, threadID string, touch, allowClosed bool, fn func(th *Thread) (bool, error)) (Thread, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return Thread{}, err
+		}
+	}
+	if e == nil {
+		return Thread{}, ErrThreadNotFound
+	}
+	e.mu.Lock()
+	if e.closed && !allowClosed {
+		e.mu.Unlock()
+		return Thread{}, errWorkspaceClosed
+	}
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return Thread{}, ErrThreadNotFound
+	}
+	prev := cloneThreadForRollback(th)
+	changed, err := fn(th)
+	if err != nil {
+		*th = prev
+		e.mu.Unlock()
+		return Thread{}, err
+	}
+	if !changed {
+		snapshot := cloneThread(th, true)
+		e.mu.Unlock()
+		return snapshot, nil
+	}
+	if touch {
+		th.UpdatedAt = time.Now().UTC()
+	}
+	if err := e.commitThreadLocked(th, prev, false); err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
+	snapshot := cloneThread(th, true)
+	e.mu.Unlock()
+	e.deltas.flushThread(threadID)
+	e.publishEvent("thread.updated", map[string]string{"thread_id": threadID})
+	return snapshot, nil
+}
+
+// RenameThread sets or clears the user's custom title without changing the
+// latest generated title.
+func (e *Engine) RenameThread(ctx context.Context, threadID, customTitle string) (Thread, error) {
+	title := strings.TrimSpace(customTitle)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		changed := th.customTitle != title || th.CustomTitle != title
+		th.customTitle = title
+		th.CustomTitle = title
+		return changed, nil
+	})
+}
+
+// SetThreadGeneratedTitle updates the latest Engine/CLI-generated title while
+// preserving any user custom title.
+func (e *Engine) SetThreadGeneratedTitle(ctx context.Context, threadID, title string) (Thread, error) {
+	title = strings.TrimSpace(title)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		if th.Title == title {
+			return false, nil
+		}
+		th.Title = title
+		return true, nil
+	})
+}
+
+func applyThreadModelLocked(th *Thread, in ThreadModelInput) bool {
+	changed := false
+	provider := NormalizeProvider(th.Provider)
+	if raw := strings.TrimSpace(in.Provider); raw != "" {
+		next := NormalizeProvider(raw)
+		if next != provider {
+			provider = next
+			th.Provider = string(provider)
+			th.serviceTier = ""
+			th.ServiceTier = ""
+			th.ServiceTiers = nil
+			th.CurrentTier = ""
+			th.ContextWindowID = ""
+			th.ContextOptions = nil
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+			th.PermissionMode = agent.NormalizePermissionMode(provider, th.PermissionMode)
+			changed = true
+		}
+	}
+	modelID := strings.TrimSpace(in.ModelID)
+	if th.ModelID != modelID {
+		th.serviceTier = ""
+		th.ServiceTier = ""
+		if provider == agent.ProviderCodeBuddy {
+			th.ContextWindowID = ""
+			th.ContextOptions = nil
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+		}
+		th.ModelID = modelID
+		changed = true
+	}
+	if label := threadModelLabel(provider, modelID, in.ModelLabel); th.Model != label {
+		th.Model = label
+		changed = true
+	}
+	if effort := strings.TrimSpace(in.Effort); th.Effort != effort {
+		th.Effort = effort
+		changed = true
+	}
+	tier := strings.TrimSpace(in.ServiceTier)
+	if th.serviceTier != tier || th.ServiceTier != tier {
+		th.serviceTier = tier
+		th.ServiceTier = tier
+		changed = true
+	}
+	return changed
+}
+
+// SetThreadModel applies a normalized model/effort/tier selection. Changing
+// provider resets session-scoped capability metadata and context window
+// choices; changing the model clears an explicit tier override and, for
+// CodeBuddy, resets context window metadata.
+func (e *Engine) SetThreadModel(ctx context.Context, threadID string, in ThreadModelInput) (Thread, error) {
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		return applyThreadModelLocked(th, in), nil
+	})
+}
+
+// SetThreadServiceTier selects a provider-advertised speed/service tier. An
+// empty tier clears the override. When tiers are advertised, unknown values
+// are rejected.
+func (e *Engine) SetThreadServiceTier(ctx context.Context, threadID, tier string) (Thread, error) {
+	tier = strings.TrimSpace(tier)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		if tier != "" && len(th.ServiceTiers) > 0 && !agent.HasServiceTier(th.ServiceTiers, tier) {
+			return false, errors.New("service tier is not available for this thread")
+		}
+		changed := th.serviceTier != tier || th.ServiceTier != tier
+		th.serviceTier = tier
+		th.ServiceTier = tier
+		return changed, nil
+	})
+}
+
+// SetThreadContextWindow selects an advertised context window choice. The
+// actual context usage/window reported by turns is left unchanged.
+func (e *Engine) SetThreadContextWindow(ctx context.Context, threadID, windowID string) (Thread, error) {
+	windowID = strings.TrimSpace(windowID)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		if windowID != "" && th.ContextOptions != nil && len(th.ContextOptions.Choices) > 0 {
+			valid := false
+			for _, choice := range th.ContextOptions.Choices {
+				if strings.TrimSpace(choice.Value) == windowID {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return false, errors.New("context window choice is not available for this thread")
+			}
+		}
+		if th.ContextWindowID == windowID {
+			return false, nil
+		}
+		th.ContextWindowID = windowID
+		return true, nil
+	})
+}
+
+// SetThreadPermission normalizes and applies the provider-native permission
+// mode.
+func (e *Engine) SetThreadPermission(ctx context.Context, threadID, mode string) (Thread, error) {
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		provider := NormalizeProvider(th.Provider)
+		next := agent.NormalizePermissionMode(provider, ParsePermissionMode(mode))
+		if th.PermissionMode == next {
+			return false, nil
+		}
+		th.PermissionMode = next
+		return true, nil
+	})
+}
+
+func applyThreadSessionLocked(th *Thread, sessionID string, forkPending bool) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		forkPending = false
+	}
+	changed := false
+	if th.SessionID != sessionID {
+		prev := th.SessionID
+		provider := NormalizeProvider(th.Provider)
+		th.SessionID = sessionID
+		if prev != "" && provider != agent.ProviderPi && provider != agent.ProviderZCode {
+			th.AvailableCommands = nil
+		}
+		th.Goal = nil
+		th.ServiceTiers = nil
+		th.CurrentTier = ""
+		th.ContextOptions = nil
+		if provider == agent.ProviderCodeBuddy {
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+		}
+		th.Permissions = nil
+		if prev != "" {
+			th.CacheGeneration = randomHex(8)
+		}
+		changed = true
+	}
+	if th.ForkPending != forkPending {
+		th.ForkPending = forkPending
+		changed = true
+	}
+	return changed
+}
+
+// SetThreadSession records a session bind/clear and the pending fork flag.
+// Replacing the session clears session-scoped capability, goal, tier, and
+// context window metadata and rotates the warm-worker cache generation.
+func (e *Engine) SetThreadSession(ctx context.Context, threadID, sessionID string, forkPending bool) (Thread, error) {
+	return e.mutateThread(ctx, threadID, true, true, func(th *Thread) (bool, error) {
+		return applyThreadSessionLocked(th, sessionID, forkPending), nil
+	})
+}
+
+// SetThreadHandoff records normalized handoff provenance and goal metadata.
+func (e *Engine) SetThreadHandoff(ctx context.Context, threadID string, in ThreadHandoffInput) (Thread, error) {
+	source := strings.TrimSpace(in.Source)
+	goal := strings.TrimSpace(in.Goal)
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		if source != "" && source == th.ID {
+			return false, errors.New("handoff source cannot be the same thread")
+		}
+		changed := th.HandoffSource != source || th.HandoffGoal != goal
+		th.HandoffSource = source
+		th.HandoffGoal = goal
+		return changed, nil
+	})
+}
+
+func applyThreadGoalLocked(th *Thread, goal *config.SavedGoal) bool {
+	var next *config.SavedGoal
+	if goal != nil {
+		cp := *goal
+		cp.ID = strings.TrimSpace(cp.ID)
+		cp.Objective = strings.TrimSpace(cp.Objective)
+		cp.Status = strings.TrimSpace(cp.Status)
+		provider := NormalizeProvider(th.Provider)
+		if prev := th.Goal; prev != nil && prev.ID == cp.ID && prev.Objective == cp.Objective &&
+			cp.TimeUsedSeconds == 0 && (provider == agent.ProviderClaude || provider == agent.ProviderOpenCode) {
+			cp.TimeUsedSeconds = prev.TimeUsedSeconds
+		}
+		next = &cp
+	}
+	prev := th.Goal
+	changed := (prev == nil) != (next == nil) || prev != nil && next != nil && *prev != *next
+	if changed {
+		th.Goal = next
+	}
+	return changed
+}
+
+// SetThreadGoal sets or clears the canonical goal with normalization and
+// provider-specific elapsed time preservation.
+func (e *Engine) SetThreadGoal(ctx context.Context, threadID string, goal *config.SavedGoal) (Thread, error) {
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		return applyThreadGoalLocked(th, goal), nil
+	})
+}
+
+// SetThreadUnread updates shared unread state without changing the thread's
+// last-updated presentation timestamp.
+func (e *Engine) SetThreadUnread(ctx context.Context, threadID string, unread bool) (Thread, error) {
+	return e.mutateThread(ctx, threadID, false, false, func(th *Thread) (bool, error) {
+		if th.Unread == unread {
+			return false, nil
+		}
+		th.Unread = unread
+		return true, nil
+	})
+}
+
+// SetThreadPinned updates the thread's pinned state.
+func (e *Engine) SetThreadPinned(ctx context.Context, threadID string, pinned bool) (Thread, error) {
+	return e.mutateThread(ctx, threadID, false, false, func(th *Thread) (bool, error) {
+		if th.Pinned == pinned {
+			return false, nil
+		}
+		th.Pinned = pinned
+		return true, nil
+	})
+}
+
+func cloneContextWindowConfig(in *agent.ContextWindowConfig) *agent.ContextWindowConfig {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.Choices = slices.Clone(in.Choices)
+	return &cp
+}
+
+func contextWindowConfigEqual(a, b *agent.ContextWindowConfig) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Current == b.Current && slices.Equal(a.Choices, b.Choices)
+}
+
+func applyThreadSessionConfigLocked(e *Engine, th *Thread, in agent.SessionConfig) bool {
+	changed := false
+	provider := NormalizeProvider(th.Provider)
+	if choices := agent.WorkspacePermissions(provider, in.Modes); len(choices) > 0 {
+		translate := func(key string) string {
+			if e != nil {
+				return e.localizeLocked(key)
+			}
+			return key
+		}
+		if perms := ConvertPermissions(choices, translate); !slices.Equal(th.Permissions, perms) {
+			th.Permissions = perms
+			changed = true
+		}
+	}
+	tiers := slices.Clone(in.ServiceTiers)
+	current := strings.TrimSpace(in.CurrentTier)
+	if provider == agent.ProviderHermes {
+		if !slices.Equal(th.ServiceTiers, tiers) || th.CurrentTier != current {
+			th.ServiceTiers = tiers
+			th.CurrentTier = current
+			changed = true
+		}
+		if !agent.HasServiceTier(th.ServiceTiers, th.serviceTier) {
+			if th.serviceTier != "" || th.ServiceTier != "" {
+				changed = true
+			}
+			th.serviceTier = ""
+			th.ServiceTier = ""
+		}
+	} else if len(tiers) > 0 || current != "" {
+		if !slices.Equal(th.ServiceTiers, tiers) || th.CurrentTier != current {
+			th.ServiceTiers = tiers
+			th.CurrentTier = current
+			changed = true
+		}
+	}
+	if provider == agent.ProviderCodeBuddy && in.ContextWindow != nil {
+		window := cloneContextWindowConfig(in.ContextWindow)
+		if !contextWindowConfigEqual(th.ContextOptions, window) {
+			th.ContextOptions = window
+			changed = true
+		}
+		if size, err := strconv.Atoi(strings.TrimSpace(window.Current)); err == nil && size > 0 && th.ContextWindow != size {
+			th.ContextWindow = size
+			changed = true
+		}
+	}
+	return changed
+}
+
+// ApplyThreadSessionConfig applies session-reported capability metadata
+// (workspace permission modes, service tiers, context window choices/size)
+// with the same normalization the Engine uses while applying turn events.
+func (e *Engine) ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (Thread, error) {
+	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
+		return applyThreadSessionConfigLocked(e, th, in), nil
+	})
+}

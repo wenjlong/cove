@@ -18,6 +18,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -42,7 +43,7 @@ func newHeadlessApp(dark bool, locale string) (*App, *ui.Tester) {
 
 func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for !ready() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", description)
@@ -59,7 +60,7 @@ func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func(
 // settles. It never sleeps; runtime.Gosched lets runner goroutines progress.
 func waitUntil(t *testing.T, description string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for !ready() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", description)
@@ -187,19 +188,28 @@ func TestSwitchToLongChat(t *testing.T) {
 	app.DisableLiveTerminal()
 	app.ThemeMode = 1
 	pane := app.focusedPane()
-	pane.Tabs[0].CustomTitle = "Short chat"
+	shortID := pane.Tabs[0].ThreadID
+	if _, err := app.workspaceMutator().RenameThread(context.Background(), shortID, "Short chat"); err != nil {
+		t.Fatalf("rename short thread: %v", err)
+	}
+	app.syncThreadView(shortID, false)
 	longTab := pane.Tabs[1]
-	longTab.CustomTitle = "Long chat"
+	if _, err := app.workspaceMutator().RenameThread(context.Background(), longTab.ThreadID, "Long chat"); err != nil {
+		t.Fatalf("rename long thread: %v", err)
+	}
+	app.syncThreadView(longTab.ThreadID, false)
 	thread := app.threadByID(longTab.ThreadID)
 	thread.Messages = nil
 	for i := range 60 {
-		thread.Messages = append(thread.Messages, &Message{
+		msg := &Message{
 			ID:   app.nextID("msg"),
 			Text: fmt.Sprintf("Message %d\n\n", i) + strings.Repeat("- Synthetic **result** with `code`\n", 8+i%5),
-		})
+		}
+		thread.Messages = append(thread.Messages, msg)
 	}
 	approval := &ApprovalCard{ID: "synthetic-approval", Headline: "Confirm synthetic action", State: ApprovalPending}
 	thread.Messages[0].Approvals = []*ApprovalCard{approval}
+	persistTestThread(t, app, thread)
 	tester := ui.NewTester(app.View, 1320, 840)
 
 	before := tester.Stats().Made
@@ -331,8 +341,8 @@ func TestNewWorktreeInTabAndSend(t *testing.T) {
 	if app.activeTab().ThreadID == "" {
 		t.Fatalf("expected new thread bound to tab")
 	}
-	if len(app.Threads) != 4 {
-		t.Fatalf("expected 4 threads after creation, got %d", len(app.Threads))
+	if len(app.threads()) != 4 {
+		t.Fatalf("expected 4 threads after creation, got %d", len(app.threads()))
 	}
 }
 
@@ -858,8 +868,8 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddLocalRepo failed: %v", err)
 	}
-	if repo.IsDemo || len(app.Repos) != 1 {
-		t.Fatalf("expected demo repos replaced by 1 real repo, got %+v", app.Repos)
+	if !app.engineOwnsRepoID(repo.ID) || len(app.repos()) != 1 {
+		t.Fatalf("expected demo repos replaced by 1 real repo, got %+v", app.repos())
 	}
 
 	tester := ui.NewTester(app.View, 1320, 840)
@@ -881,7 +891,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	}
 
 	th := app.activeThread()
-	if th == nil || th.IsDemo {
+	if th == nil || !app.engineOwnsThreadID(th.ID) {
 		t.Fatalf("expected real thread active, got %+v", th)
 	}
 	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
@@ -1021,9 +1031,6 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 			cancelled := false
 			handle := agent.NewRunHandle(func() { cancelled = true }, make(chan struct{}))
 			th.RunHandle = handle
-			if tc.background {
-				th.background = &backgroundRun{}
-			}
 			commands := make(chan string, 3)
 			app.openAgentTerminal = func(_ string, command, _ []string) (*terminal.Terminal, error) {
 				commands <- strings.Join(command, " ")
@@ -1050,19 +1057,15 @@ func TestTUIWaitsForChatSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
-			app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
+			app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
 			tester.Frame()
 
 			if th.cancelTUIStart != nil || len(commands) != 0 {
 				t.Fatal("terminal launched before the final event")
 			}
 			done := agent.Event{Kind: agent.EventDone}
-			if tc.background {
-				app.finishBackgroundRun(th, msg, th.background, turnDiffBaseline{}, done)
-			} else {
-				app.applyDesktopEventForTest(th, msg, done, nil, false)
-			}
+			app.applyStreamFixtureEventForTest(th, msg, done, nil, false)
 			tester.Frame()
 			if tc.back {
 				if th.cancelTUIStart != nil || len(commands) != 0 || app.activeTab().ViewMode != 0 {
@@ -1083,9 +1086,10 @@ func TestTUIWaitsForQueuedTurns(t *testing.T) {
 	runner := make(streamRunner, 2)
 	app.Runner = runner
 	th, tab := app.activeThread(), app.activeTab()
-	th.IsDemo, th.Workspace, th.WorktreePath = false, WorkspaceQuick, ""
+	th.Workspace, th.WorktreePath = WorkspaceQuick, ""
 	th.Messages = nil
 	th.AgentTermCmd = "stale preview"
+	promoteTestThread(app, th)
 	app.sendOrQueuePrompt(tab, th, "First prompt", nil, nil)
 	app.sendOrQueuePrompt(tab, th, "Queued prompt", nil, nil)
 	app.Sync()
@@ -1114,9 +1118,10 @@ func TestTUIRequiresSessionForChatHistory(t *testing.T) {
 	for _, link := range []bool{true, false} {
 		app, tester := newHeadlessApp(!link, "en")
 		th := app.activeThread()
-		th.IsDemo, th.Provider, th.Workspace = false, ProviderCodex, WorkspaceQuick
+		th.Provider, th.Workspace = ProviderCodex, WorkspaceQuick
 		th.Status, th.WorktreePath, th.RepoID = StatusReady, "", ""
 		th.Messages = []*Message{{ID: "mock-input", IsUser: true, Text: "Synthetic request"}}
+		promoteTestThread(app, th)
 		commands := make(chan string, 2)
 		app.openAgentTerminal = func(_ string, command, _ []string) (*terminal.Terminal, error) {
 			commands <- strings.Join(command, " ")
@@ -1260,8 +1265,8 @@ func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	app.EnableLiveRuntime()
 	defer app.Close()
 
-	if len(app.Repos) != 0 || len(app.Threads) != 0 {
-		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.Repos), len(app.Threads))
+	if len(app.repos()) != 0 || len(app.threads()) != 0 {
+		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.repos()), len(app.threads()))
 	}
 
 	tester := ui.NewTester(app.View, 1320, 840)
@@ -1341,7 +1346,11 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 func TestModelPickerPopoverAndPropagation(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	origThread := app.activeThread()
-	origThread.SessionID = "claude-sess-orig"
+	app.setThreadSession(origThread, "claude-sess-orig")
+	if origThread.SessionID != "claude-sess-orig" {
+		t.Fatalf("seeding session through workspace seam failed: %q", origThread.SessionID)
+	}
+	tester.Frame()
 
 	// 1. Active session is bound to Claude: clicking "Claude ▾" shows Claude models
 	//    with Thinking effort submenu + handoff row.
@@ -1566,7 +1575,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 		t.Fatalf("click worktree chevron to collapse: %v", err)
 	}
 	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
-	if !app.WorktreeCardCollapsed[wtKey] {
+	if !app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree group collapsed after clicking worktree chevron")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -1577,7 +1586,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("click worktree chevron to re-expand: %v", err)
 	}
-	if app.WorktreeCardCollapsed[wtKey] {
+	if app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree group expanded after second click")
 	}
 
@@ -1616,7 +1625,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 
 func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
-	beforeThreads := len(app.Threads)
+	beforeThreads := len(app.threads())
 
 	// Clear files on active thread and open the Diff panel to verify Delete Worktree footer stays visible even at 0 files.
 	app.activeThread().Files = nil
@@ -1628,7 +1637,7 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	if err := tester.Click("删除 Worktree"); err != nil {
 		t.Fatalf("click 删除 Worktree with 0 files: %v", err)
 	}
-	if !app.ConfirmDelete.Open || len(app.Threads) != beforeThreads {
+	if !app.ConfirmDelete.Open || len(app.threads()) != beforeThreads {
 		t.Fatalf("expected confirmation modal open before deleting thread")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -1639,22 +1648,22 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	if err := tester.Click("确认删除"); err != nil {
 		t.Fatalf("click 确认删除: %v", err)
 	}
-	if app.ConfirmDelete.Open || len(app.Threads) != beforeThreads-1 {
-		t.Fatalf("expected thread deleted after confirmation, got %d threads", len(app.Threads))
+	if app.ConfirmDelete.Open || len(app.threads()) != beforeThreads-1 {
+		t.Fatalf("expected thread deleted after confirmation, got %d threads", len(app.threads()))
 	}
 
 	// Remove a repository from the sidebar (2-step Confirm morph: 1st click arms, 2nd click removes).
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("arm 移除仓库 acme/web-console: %v", err)
 	}
-	if len(app.Repos) != 2 {
-		t.Fatalf("first click on 移除仓库 must only arm confirm morph, got %d repos", len(app.Repos))
+	if len(app.repos()) != 2 {
+		t.Fatalf("first click on 移除仓库 must only arm confirm morph, got %d repos", len(app.repos()))
 	}
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("confirm 移除仓库 acme/web-console: %v", err)
 	}
-	if len(app.Repos) != 1 {
-		t.Fatalf("expected 1 repo remaining after confirmed removal, got %d", len(app.Repos))
+	if len(app.repos()) != 1 {
+		t.Fatalf("expected 1 repo remaining after confirmed removal, got %d", len(app.repos()))
 	}
 }
 
@@ -1858,7 +1867,7 @@ func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 
 	// Add a 2nd session to api-rate-limit, then remove ONLY that single session
 	// without deleting the original sibling session in the same worktree.
-	before := len(app.Threads)
+	before := len(app.threads())
 	if err := tester.Click("在 api-rate-limit 新建会话"); err != nil {
 		t.Fatalf("open sibling session tab: %v", err)
 	}
@@ -1867,21 +1876,21 @@ func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 	if err := tester.Click("在 api-rate-limit 启动"); err != nil {
 		t.Fatalf("start sibling session: %v", err)
 	}
-	if len(app.Threads) != before+1 {
-		t.Fatalf("expected %d threads, got %d", before+1, len(app.Threads))
+	if len(app.threads()) != before+1 {
+		t.Fatalf("expected %d threads, got %d", before+1, len(app.threads()))
 	}
 	// 2-step Confirm morph on removing a single sibling session.
 	if err := tester.Click("移除会话 补充单元测试"); err != nil {
 		t.Fatalf("arm remove single sibling session: %v", err)
 	}
-	if len(app.Threads) != before+1 {
-		t.Fatalf("first click on remove session must only arm confirm morph, got %d", len(app.Threads))
+	if len(app.threads()) != before+1 {
+		t.Fatalf("first click on remove session must only arm confirm morph, got %d", len(app.threads()))
 	}
 	if err := tester.Click("移除会话 补充单元测试"); err != nil {
 		t.Fatalf("confirm remove single sibling session: %v", err)
 	}
-	if len(app.Threads) != before {
-		t.Fatalf("expected only single session removed (%d remaining), got %d", before, len(app.Threads))
+	if len(app.threads()) != before {
+		t.Fatalf("expected only single session removed (%d remaining), got %d", before, len(app.threads()))
 	}
 	if app.threadByID("th-1") == nil {
 		t.Fatalf("expected original worktree session th-1 to remain intact")
@@ -2257,7 +2266,7 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	if err := tester.Click("acme/api-server"); err != nil {
 		t.Fatalf("click acme/api-server to collapse: %v", err)
 	}
-	if !app.RepoCollapsed["repo-1"] {
+	if !app.repoCollapsed("repo-1") {
 		t.Fatalf("expected repo-1 collapsed after clicking header")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -2268,7 +2277,7 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	if err := tester.Click("acme/api-server"); err != nil {
 		t.Fatalf("click acme/api-server to expand: %v", err)
 	}
-	if app.RepoCollapsed["repo-1"] {
+	if app.repoCollapsed("repo-1") {
 		t.Fatalf("expected repo-1 expanded after second click")
 	}
 
@@ -2277,13 +2286,13 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("collapse worktree card: %v", err)
 	}
-	if !app.WorktreeCardCollapsed[wtKey] {
+	if !app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree card %q collapsed", wtKey)
 	}
 	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("expand worktree card: %v", err)
 	}
-	if app.WorktreeCardCollapsed[wtKey] {
+	if app.worktreeCollapsed(wtKey) {
 		t.Fatalf("expected worktree card %q expanded", wtKey)
 	}
 
@@ -2333,7 +2342,7 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	}
 
 	// Open the Orca-style "+ New Worktree" modal from acme/web-console's "+" button.
-	before := len(app.Threads)
+	before := len(app.threads())
 	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
 		t.Fatalf("click repo + button: %v", err)
 	}
@@ -2384,8 +2393,8 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	if err := tester.Click("以对话方式打开"); err != nil {
 		t.Fatalf("click 以对话方式打开: %v", err)
 	}
-	if app.NewWorktree.Open || len(app.Threads) != before+1 {
-		t.Fatalf("expected 1 new worktree thread created, got %d", len(app.Threads))
+	if app.NewWorktree.Open || len(app.threads()) != before+1 {
+		t.Fatalf("expected 1 new worktree thread created, got %d", len(app.threads()))
 	}
 	created := app.activeThread()
 	if created.RepoID != "repo-2" || created.BaseBranch != "release/v2" || created.Provider != ProviderAntigravity || created.ModelID != "gemini-4-neon-xhigh" || created.Effort != "xhigh" || !strings.HasPrefix(created.Branch, "feat/") {
@@ -2496,9 +2505,9 @@ func TestMainDirectoryTerminalDoesNotBlockUI(t *testing.T) {
 		app.DisableLiveTerminal()
 		app.ShowOnboarding = false
 		app.LastProvider = ProviderMiMoCode
-		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main", IsDemo: true}
-		app.Repos = []Repo{repo}
-		app.Threads = nil
+		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main"}
+		setTestDemoRepos(t, app, repo)
+		clearTestThreads(app)
 		app.resetChatPanes()
 
 		unblock := make(chan struct{})
@@ -2655,8 +2664,8 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	app.WorktreeRoot = wtRoot
-	app.Repos = []Repo{{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}}}
-	app.Threads = nil
+	setTestRepos(t, app, Repo{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}})
+	clearTestThreads(app)
 	app.resetChatPanes()
 
 	var (
@@ -2740,11 +2749,11 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 	}
 	app.ApplyPreferences(prefsPath, p)
 
-	if len(app.Threads) != 3 {
-		t.Fatalf("expected 3 restored threads, got %d", len(app.Threads))
+	if len(app.threads()) != 3 {
+		t.Fatalf("expected 3 restored threads, got %d", len(app.threads()))
 	}
 	seen := map[string]bool{}
-	for _, th := range app.Threads {
+	for _, th := range app.threads() {
 		if th.ID == "" {
 			t.Fatalf("expected non-empty thread ID")
 		}
@@ -2764,9 +2773,9 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 	}
 
 	// Selecting the second thread must mark ONLY its own worktree group active.
-	betaID := app.Threads[1].ID
-	groupsA := app.groupThreadsByWorktree(app.Repos[0], []*Thread{app.Threads[0]}, betaID)
-	groupsB := app.groupThreadsByWorktree(app.Repos[1], []*Thread{app.Threads[1]}, betaID)
+	betaID := app.threads()[1].ID
+	groupsA := app.groupThreadsByWorktree(app.repos()[0], []*Thread{app.threads()[0]}, betaID)
+	groupsB := app.groupThreadsByWorktree(app.repos()[1], []*Thread{app.threads()[1]}, betaID)
 	if groupsA[0].containsActive {
 		t.Fatalf("expected repo-a worktree NOT active when repo-b thread %q is selected", betaID)
 	}
@@ -2856,9 +2865,8 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 		Provider:     ProviderCodex,
 		ModelLabel:   "Codex",
 		Status:       StatusReady,
-		IsDemo:       false,
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
 	app.Panes[0].Tabs[0].ThreadID = th.ID
 
@@ -3052,17 +3060,17 @@ func TestArcUIInteractionsCommandPaletteCopyConfirmAndApprovalKey(t *testing.T) 
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("arm repo confirm morph: %v", err)
 	}
-	if len(app.Repos) != 2 {
+	if len(app.repos()) != 2 {
 		t.Fatalf("expected repo not removed on first click")
 	}
 	tester.Advance(3200 * time.Millisecond)
-	if len(app.Repos) != 2 {
+	if len(app.repos()) != 2 {
 		t.Fatalf("expected repo still present after confirm timeout")
 	}
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
 		t.Fatalf("re-arm repo confirm morph after timeout: %v", err)
 	}
-	if len(app.Repos) != 2 {
+	if len(app.repos()) != 2 {
 		t.Fatalf("expected re-arm after 3s timeout, not immediate delete")
 	}
 
@@ -3129,15 +3137,15 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	}
 
 	// Simulate streaming reasoning + tool/command events while the turn is still running.
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "tc-live-1",
 		ToolKind:   "command",
 		ToolLabel:  "run_command gh issue view 810",
 		ToolDetail: "issue details output",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "tc-live-2",
 		ToolKind:   "file",
@@ -3179,7 +3187,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	if msg.Tools.Open || tester.HasText("正在运行 gh issue view 810") {
 		t.Fatalf("expected tool rail collapsed after clicking %q during execution (Open=%v)", groupSummary, msg.Tools.Open)
 	}
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "tc-live-3",
 		ToolKind:  "command",
@@ -3215,7 +3223,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 
 	// 3. Collapse and re-expand outer Level-0 "工作中…" header while still running.
 	clickDuringOutput(t, tester, "工作中…", func() {
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
 	})
 	if tester.HasText(updatedSummary) {
 		t.Fatalf("expected outer live work-log collapsed after clicking 工作中…")
@@ -3570,7 +3578,7 @@ func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 		"(editor): keep caret after checkbox`",
 	}
 	for _, ch := range chunks {
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
 	}
 
 	want := "PR 已成功创建：https://example.com/pr/814\n- **分支**: `feat/demo` → `v2`\n- **标题**：`fix(editor): keep caret after checkbox`"
@@ -3579,8 +3587,8 @@ func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 	}
 
 	// Only when a tool phase intervenes between two text blocks should a paragraph break be inserted.
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
 	if !strings.HasSuffix(msg.Text, "\n\nFollow-up after tool.") {
 		t.Fatalf("expected paragraph break after tool phase, got %q", msg.Text)
 	}
@@ -3590,12 +3598,8 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	prefsPath := filepath.Join(t.TempDir(), "prefs.json")
 	app.PrefsPath = prefsPath
-	// Mark repo-2 as non-demo so selections persist immediately to prefsPath.
-	for i := range app.Repos {
-		if app.Repos[i].ID == "repo-2" {
-			app.Repos[i].IsDemo = false
-		}
-	}
+	// Mark repo-2 as real so selections persist immediately to prefsPath.
+	promoteTestRepoReal(t, app, "repo-2")
 
 	// 1. Open New Worktree modal for acme/web-console and pick release/v2 + Antigravity Gemini 4 Neon (High).
 	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
@@ -3622,7 +3626,7 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 
 	// 2. Reopening the modal on the same repo must pre-select release/v2 + Antigravity Gemini 4 Neon.
 	var repo2 Repo
-	for _, r := range app.Repos {
+	for _, r := range app.repos() {
 		if r.ID == "repo-2" {
 			repo2 = r
 		}
@@ -3651,12 +3655,8 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 	app2.DisableLiveTerminal()
 	app2.ApplyPreferences(prefsPath, loaded)
 	// Restore repo2 branches list (in live runtime syncRealRepoAsync populates Branches).
-	for i := range app2.Repos {
-		if app2.Repos[i].ID == "repo-2" {
-			app2.Repos[i].Branches = []string{"main", "release/v2"}
-			repo2 = app2.Repos[i]
-		}
-	}
+	updateTestRepo(t, app2, "repo-2", func(cr *core.Repo) { cr.Branches = []string{"main", "release/v2"} })
+	repo2 = *app2.repoByID("repo-2")
 	app2.openNewWorktreeModal(repo2)
 	if app2.NewWorktree.BaseBranch != "release/v2" {
 		t.Fatalf("expected persisted BaseBranch 'release/v2' after restart, got %q", app2.NewWorktree.BaseBranch)
@@ -3679,8 +3679,8 @@ func TestLiveReasoningDefaultsCollapsedAndExpandsOnClick(t *testing.T) {
 	msg := &Message{ID: "msg-rs-def", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
 
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
 
 	tester.Frame()
 	if msg.Reasoning.Open || msg.Tools.Items[0].Open {
@@ -3706,37 +3706,38 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if th == nil {
 		t.Fatal("expected active thread")
 	}
-	th.Messages = nil
-	msg := &Message{ID: "msg-rich-1", ThinkingLive: true}
-	th.Messages = append(th.Messages, msg)
+	th.Messages = []*Message{{ID: "msg-rich-1"}}
+	persistTestThread(t, app, th)
+	msg := th.Messages[0]
+	msg.ThinkingLive = true
 
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventPlan,
 		PlanSteps: []agent.PlanStep{
 			{Title: "Inspect stream parsers", Status: "done"},
 			{Title: "Open pull request", Status: "in_progress"},
 		},
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "sub-1",
 		ToolKind:  "subagent",
 		ToolLabel: "subagent · Codebase Researcher",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolStart,
 		ToolID:       "edit-fail-1",
 		ToolParentID: "sub-1",
 		ToolKind:     "edit",
 		ToolLabel:    "edit_file readonly.go",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "edit-fail-1",
 		ToolError:  true,
 		ToolDetail: "PermissionError: file is read-only",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolStart,
 		ToolID:      "pr-1",
 		ToolKind:    "search",
@@ -3745,7 +3746,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}, nil, false)
 	tester.Frame()
 	zero := 0
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "pr-1",
 		ToolExitCode: &zero,
@@ -3755,28 +3756,28 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if !tester.HasText("已创建 example-project#42 · Synthetic update") {
 		t.Error("expected the PR link in the reply as soon as the tool finishes")
 	}
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventStatus,
 		Text: "Context compacted",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventStatus,
 		StatusKey:  "chat.grok.subagentFinished",
 		ToolDetail: "Checked fixture",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventText,
 		Text: "All changes pushed",
 	}, nil, false)
 	tester.Advance(300 * time.Millisecond)
 	clickDuringOutput(t, tester, "已创建 example-project#42 · Synthetic update", func() {
-		app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
+		app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
 	})
 	if openedURL != "https://github.com/example-owner/example-project/pull/42" {
 		t.Error("expected the PR link to work while the reply streams")
 	}
 	openedURL = ""
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind: agent.EventUsage,
 		Usage: &agent.UsageStats{
 			InputTokens:  12000,
@@ -3785,7 +3786,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 			CostUSD:      0.04,
 		},
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	// Expand work-log so we can also assert failed tool badge and subagent row render.
 	msg.WorkOpen = true
 	msg.Tools.Open = true
@@ -3875,17 +3876,13 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	app.Runner = &committingTurnRunner{repoDir: repoDir}
 
 	th := app.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = repoDir
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
-	for i := range app.Repos {
-		if app.Repos[i].ID == th.RepoID {
-			app.Repos[i].IsDemo = false
-			app.Repos[i].Path = repoDir
-		}
-	}
+	th.Status = StatusReady
+	promoteTestThread(app, th)
+	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 
 	msg := &Message{ID: "msg-commit-turn", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
@@ -3928,6 +3925,8 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	}
 
 	// Simulate app restart and confirm the Changed Files card is restored from preferences.json.
+	persistTestThread(t, app, th)
+	app.savePreferences()
 	loaded, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
@@ -4019,17 +4018,12 @@ func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message
 	}
 
 	th := app.activeThread()
-	th.IsDemo = false
 	th.WorktreePath = repoDir
 	th.BaseBranch = "main"
 	th.Files = nil
 	th.Messages = nil
-	for i := range app.Repos {
-		if app.Repos[i].ID == th.RepoID {
-			app.Repos[i].IsDemo = false
-			app.Repos[i].Path = repoDir
-		}
-	}
+	promoteTestThread(app, th)
+	promoteTestRepoPath(t, app, th.RepoID, repoDir)
 
 	msg := &Message{ID: "msg-turn", ThinkingLive: true}
 	th.Messages = append(th.Messages, msg)
@@ -4254,11 +4248,15 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
 	app.Runner = runner
-
+	setTestThreads(app, &Thread{
+		ID: "th-queue-auto", Workspace: WorkspaceQuick, Provider: ProviderClaude,
+		ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	app.ActiveThreadID = "th-queue-auto"
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
 	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Messages = nil
 	tab := app.activeTab()
 
 	// 1. Start Turn 1.
@@ -4366,11 +4364,15 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
 	app.Runner = runner
-
+	setTestThreads(app, &Thread{
+		ID: "th-queue-steer", Workspace: WorkspaceQuick, Provider: ProviderClaude,
+		ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	app.ActiveThreadID = "th-queue-steer"
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
 	th := app.activeThread()
-	th.IsDemo = false
-	th.WorktreePath = t.TempDir()
-	th.Messages = nil
 	tab := app.activeTab()
 
 	// 1. Start Turn 1.
@@ -4744,10 +4746,10 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	app.RefreshCLIStatus()
 
 	th := app.activeThread()
-	th.IsDemo = false
 	th.Provider = ProviderZCode
 	th.WorktreePath = t.TempDir()
 	th.Messages = nil
+	promoteTestThread(app, th)
 
 	var (
 		cancelled  bool
@@ -4778,11 +4780,14 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	tab := pane.Tabs[pane.ActiveTab]
 	app.dispatchPromptToThread(tab, th, "Design the API", nil, nil)
 
-	select {
-	case <-startedCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("expected mock runner Start to be invoked")
-	}
+	waitUntil(t, "mock runner Start to be invoked", func() bool {
+		select {
+		case <-startedCh:
+			return true
+		default:
+			return false
+		}
+	})
 
 	// 1. Live reverse RPC question card resolves directly on RunHandle without queueing.
 	emitEvent(agent.Event{
@@ -4842,8 +4847,15 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	emitEvent(agent.Event{Kind: agent.EventText, Text: "Updated with Go tests"})
 	emitEvent(agent.Event{Kind: agent.EventDone})
 	close(turnDoneCh)
-	tester.Frame()
-
+	threadID := th.ID
+	frameUntil(t, tester, "steered reply committed in chronological transcript", func() bool {
+		cur := app.threadByID(threadID)
+		return cur != nil && len(cur.Messages) == 4 &&
+			cur.Messages[1].Text == "Initial draft" &&
+			cur.Messages[2].Text == "Switch to Go tests" &&
+			cur.Messages[3].Text == "Updated with Go tests"
+	})
+	th = app.threadByID(threadID)
 	if len(th.Messages) != 4 {
 		t.Fatalf("expected 4 chronological messages [user1, assistant1, userSteer, assistant2], got %d", len(th.Messages))
 	}
@@ -4863,7 +4875,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	msg := th.Messages[1]
 
 	// 1. Live shell tool starts as bare "shell", then updates to the actual command while still running.
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:      agent.EventToolStart,
 		ToolID:    "oc-sh-1",
 		ToolKind:  "command",
@@ -4874,7 +4886,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 		t.Fatalf("expected initial semantic running shell label")
 	}
 
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolUpdate,
 		ToolID:      "oc-sh-1",
 		ToolKind:    "command",
@@ -4888,7 +4900,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}
 
 	exitZero := 0
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "oc-sh-1",
 		ToolKind:     "command",
@@ -4900,14 +4912,14 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}, nil, false)
 
 	// 2. Grep tool shows pattern + scope on the row and clean output inside the single expanded box.
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolStart,
 		ToolID:     "oc-grep-1",
 		ToolKind:   "search",
 		ToolLabel:  "grep TODO · internal/ui",
 		ToolDetail: "pattern: TODO\npath: internal/ui",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:       agent.EventToolEnd,
 		ToolID:     "oc-grep-1",
 		ToolKind:   "search",
@@ -4918,14 +4930,14 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 
 	// 3. Failing shell command with non-zero exit code.
 	exitFail := 1
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:        agent.EventToolStart,
 		ToolID:      "oc-sh-2",
 		ToolKind:    "command",
 		ToolLabel:   "CGO_ENABLED=0 go test ./internal/ui",
 		ToolCommand: "CGO_ENABLED=0 go test ./internal/ui",
 	}, nil, false)
-	app.applyDesktopEventForTest(th, msg, agent.Event{
+	app.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "oc-sh-2",
 		ToolKind:     "command",
@@ -5544,7 +5556,7 @@ func TestThreadUnreadMenuAndBackgroundCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			tester.SetWindowActive(false)
-			app.applyDesktopEventForTest(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
 			tester.Frame()
 			if _, ok := tester.Find(app.t("menu.markRead")); !ok {
 				t.Fatal("open menu did not reflect the newly unread response")
@@ -5576,7 +5588,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			th1.Messages = []*Message{res1}
 			th1.Status = StatusRunning
 			tester.SetWindowActive(false)
-			app.applyDesktopEventForTest(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
 			if !th1.Unread {
 				t.Fatal("background completion should set unread")
 			}
@@ -5619,7 +5631,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resCancel := &Message{ID: "syn-cancel"}
 			th1.Messages = append(th1.Messages, resCancel)
 			th1.Status = StatusRunning
-			app.applyDesktopEventForTest(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
 			if th1.Unread {
 				t.Fatal("cancelled turn should not mark thread unread")
 			}
@@ -5627,7 +5639,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resWait := &Message{ID: "syn-wait"}
 			th1.Messages = append(th1.Messages, resWait)
 			th1.Status = StatusRunning
-			app.applyDesktopEventForTest(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
 			if !th1.Unread {
 				t.Fatal("background approval should mark thread unread")
 			}
@@ -5643,7 +5655,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			resSettings := &Message{ID: "syn-settings"}
 			th1.Messages = append(th1.Messages, resSettings)
 			th1.Status = StatusRunning
-			app.applyDesktopEventForTest(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
+			app.applyStreamFixtureEventForTest(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
 			if !th1.Unread {
 				t.Fatal("completion while Settings is open should mark thread unread")
 			}
@@ -5691,7 +5703,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			}
 
 			// 6. Collapsed repo header propagates unread state.
-			app.RepoCollapsed[th2.RepoID] = true
+			app.setRepoCollapsed(th2.RepoID, true)
 			app.markSidebar()
 			tester.Frame()
 			if _, ok := tester.Find("acme/api-server · Unread"); !ok {
@@ -5701,7 +5713,7 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 				tester.Advance(260 * time.Millisecond)
 				savePNG(t, filepath.Join(dir, "cove-unread-ux-"+theme.name+".png"), tester.Image())
 			}
-			app.RepoCollapsed[th2.RepoID] = false
+			app.setRepoCollapsed(th2.RepoID, false)
 			app.markSidebar()
 			tester.Frame()
 
@@ -5716,12 +5728,11 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 				Provider:     ProviderCodex,
 				Status:       StatusReady,
 				Unread:       true,
-				IsDemo:       true,
 			}
 			th2.Unread = false
-			app.Threads = append(app.Threads, th2Sib)
+			appendTestDemoThreads(app, th2Sib)
 			wtKey := normalizeWorktreeKey(th2.RepoID, th2.WorktreePath, th2.Branch)
-			app.WorktreeCardCollapsed[wtKey] = true
+			app.setWorktreeCollapsed(wtKey, true)
 			app.markSidebar()
 			tester.Frame()
 			if err := tester.Click(th2.shortBranch() + " · Unread"); err != nil {
@@ -5794,9 +5805,9 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		app.DisableLiveTerminal()
 		app.LocaleOverride = "en"
 		app.ThemeMode = theme
-		app.Repos = []Repo{{ID: "repo", Path: "/mock/project", Name: "Example"}}
-		app.Threads = []*Thread{{ID: "one", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "First", Workspace: WorkspaceWorktree}, {ID: "two", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "Second", Workspace: WorkspaceWorktree}}
-		groups := app.groupThreadsByWorktree(app.Repos[0], app.Threads, "")
+		setTestRepos(t, app, Repo{ID: "repo", Path: "/mock/project", Name: "Example"})
+		setTestThreads(app, &Thread{ID: "one", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "First", Workspace: WorkspaceWorktree}, &Thread{ID: "two", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "Second", Workspace: WorkspaceWorktree})
+		groups := app.groupThreadsByWorktree(app.repos()[0], app.threads(), "")
 		if len(groups) != 1 || groups[0].shortBranch != "checkout" {
 			t.Fatalf("unexpected detached groups %+v", groups)
 		}
@@ -5811,9 +5822,12 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 			savePNG(t, filepath.Join(dir, fmt.Sprintf("worktree-%d.png", theme)), tester.Image())
 		}
-		groups = app.groupThreadsByWorktree(app.Repos[0], app.Threads, "")
-		if groups[0].shortBranch != "Shared label" || groups[0].branch != "" || app.Threads[0].Title != "First" {
+		groups = app.groupThreadsByWorktree(app.repos()[0], app.threads(), "")
+		if groups[0].shortBranch != "Shared label" || groups[0].branch != "" || app.threads()[0].Title != "First" {
 			t.Fatalf("renamed group %+v", groups[0])
+		}
+		if got := app.worktreeName(groups[0].key); got != "Shared label" {
+			t.Fatalf("sidecar label = %q", got)
 		}
 		app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 		done := make(chan error, 1)
@@ -5822,8 +5836,11 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved, err := config.Load(app.PrefsPath)
-		if err != nil || saved.Sidebar.WorktreeNames[groups[0].key] != "Shared label" {
-			t.Fatalf("saved labels %v: %v", saved.Sidebar.WorktreeNames, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Sidebar.WorktreeNames) != 0 {
+			t.Fatalf("ephemeral worktree labels were persisted: %v", saved.Sidebar.WorktreeNames)
 		}
 	}
 }

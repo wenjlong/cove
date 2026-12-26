@@ -21,7 +21,7 @@ func TestFeedWorkerActivity(t *testing.T) {
 		{Kind: agent.EventToolEnd, ToolID: "nested", ToolParentID: "worker", ToolKind: "command", ToolCommand: "mock-check", ToolTarget: "mock-check", ToolAction: agent.ToolActionCommand},
 		{Kind: agent.EventToolEnd, ToolID: "worker", ToolDetail: "Mock worker result"},
 	} {
-		a.applyDesktopEventForTest(th, m, e, nil, false)
+		a.applyStreamFixtureEventForTest(th, m, e, nil, false)
 	}
 	a.Sync()
 	tester.Advance(time.Second)
@@ -49,7 +49,7 @@ func TestWorkerFinalErrorAfterLongStream(t *testing.T) {
 		{Kind: agent.EventToolUpdate, ToolID: "mock-worker", ToolDetail: strings.Repeat("界", 6000)},
 		{Kind: agent.EventToolEnd, ToolID: "mock-worker", ToolDetail: "mock final error", ToolError: true},
 	} {
-		a.applyDesktopEventForTest(th, m, ev, nil, false)
+		a.applyStreamFixtureEventForTest(th, m, ev, nil, false)
 	}
 	item := m.Tools.Items[0]
 	if !item.Failed || !strings.HasSuffix(item.Detail, "mock final error") || len([]rune(item.Detail)) > 6000 {

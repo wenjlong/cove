@@ -163,6 +163,11 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 		worktree: a.renderingWorktreePath,
 		locale:   a.currentLocaleTag(),
 	}
+	if item.sidecar != nil {
+		if entry, ok := item.sidecar.toolDisplay(item.ID); ok && entry.key == cacheKey {
+			return entry.display
+		}
+	}
 	if item.hasCachedDisplay && item.cachedDisplayKey == cacheKey {
 		return item.cachedDisplay
 	}
@@ -179,6 +184,9 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 		item.cachedDisplayKey = cacheKey
 		item.cachedDisplay = disp
 		item.hasCachedDisplay = true
+		if item.sidecar != nil {
+			item.sidecar.setToolDisplay(item.ID, cacheKey, disp)
+		}
 		return disp
 	}
 
@@ -268,6 +276,9 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 	item.cachedDisplayKey = cacheKey
 	item.cachedDisplay = disp
 	item.hasCachedDisplay = true
+	if item.sidecar != nil {
+		item.sidecar.setToolDisplay(item.ID, cacheKey, disp)
+	}
 	return disp
 }
 
@@ -432,7 +443,7 @@ func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, ref *toolF
 		a.Sync()
 		return true
 	}
-	if !t.IsDemo && a.threadHasGitDiffs(t) && strings.TrimSpace(t.WorktreePath) != "" {
+	if a.engineBackedThread(t) && a.threadHasGitDiffs(t) && strings.TrimSpace(t.WorktreePath) != "" {
 		a.ActiveThreadID = t.ID
 		a.ShowDiff = true
 		a.Sync()

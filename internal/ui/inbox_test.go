@@ -9,6 +9,8 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestInboxLiveUpdates(t *testing.T) {
@@ -16,13 +18,14 @@ func TestInboxLiveUpdates(t *testing.T) {
 	defer a.Close()
 	th := a.activeThread()
 	m := &Message{ID: "fixture-turn", ThinkingLive: true}
-	th.Status, th.IsDemo, th.Workspace = StatusRunning, false, WorkspaceQuick
+	th.Status, th.Workspace = StatusRunning, WorkspaceQuick
 	th.Title, th.Messages, th.runningMessage = "Fixture chat", []*Message{m}, m
+	promoteTestThread(a, th)
 	a.NotifyComplete = false
 	tt.SetWindowActive(true)
 	a.setActivePage("inbox")
 	tt.Frame()
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: &captureQuestionReply{pending: true},
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: &captureQuestionReply{pending: true},
 		Questions: []agent.QuestionItem{{Prompt: "Choose a sample"}}}, nil, false)
 	tt.Frame()
 	if !tt.HasText(th.Title) || !tt.HasText(a.t("inbox.input")) {
@@ -46,7 +49,7 @@ func TestInboxLiveUpdates(t *testing.T) {
 	if !tt.HasText(a.t("inbox.empty")) {
 		t.Fatal("closed question still requests input")
 	}
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 	tt.Frame()
 	if !th.Unread || !tt.HasText(th.Title) || !tt.HasText(a.t("inbox.unread")) {
 		t.Fatal("completion behind the inbox should appear without an obsolete filter")
@@ -92,11 +95,11 @@ func TestInbox(t *testing.T) {
 			if a.activePage != "" {
 				t.Fatal("workspace shortcut did not open chat")
 			}
-			wait := &Thread{ID: "wait", Title: "检查示例项目的构建脚本", Provider: ProviderClaude, RepoID: a.Repos[0].ID, Status: StatusWaiting, Unread: true,
+			wait := &Thread{ID: "wait", Title: "检查示例项目的构建脚本", Provider: ProviderClaude, RepoID: a.repos()[0].ID, Status: StatusWaiting, Unread: true,
 				Messages: []*Message{{ID: "request", Approvals: []*ApprovalCard{{ID: "approval", State: ApprovalPending}}}}}
-			reply := &Thread{ID: "reply", Title: "确认导出字段", Provider: ProviderCodex, RepoID: a.Repos[1].ID, Status: StatusWaiting}
+			reply := &Thread{ID: "reply", Title: "确认导出字段", Provider: ProviderCodex, RepoID: a.repos()[1].ID, Status: StatusWaiting}
 			unread := &Thread{ID: "update", Title: "整理接口文档", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
-			a.Threads = append(a.Threads, wait, reply, unread)
+			appendTestThreads(a, wait, reply, unread)
 			click(a.t("inbox.title"))
 			shot("items")
 			for _, title := range []string{wait.Title, reply.Title, unread.Title} {
@@ -153,9 +156,9 @@ func TestInboxUnreadBehindForegroundWindow(t *testing.T) {
 	a, tt := newHeadlessApp(false, "en")
 	defer a.Close()
 	th := a.activeThread()
-	th.IsDemo = false
 	th.Status, th.Messages = StatusReady, nil
 	th.Title = "Fixture notification"
+	promoteTestThread(a, th)
 	tt.SetWindowActive(true)
 	a.setActivePage("inbox")
 	tt.Frame()
@@ -184,16 +187,17 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 			a, tt := newHeadlessApp(!tc.finish, tc.locale)
 			defer a.Close()
 			th := a.activeThread()
-			th.IsDemo, th.Provider, th.Status, th.Workspace = false, ProviderCodex, StatusRunning, WorkspaceQuick
+			th.Provider, th.Status, th.Workspace = ProviderCodex, StatusRunning, WorkspaceQuick
 			m := &Message{ID: "fixture-turn", ThinkingLive: true}
 			th.Title, th.Messages, th.runningMessage = "Sample question", []*Message{m}, m
+			promoteTestThread(a, th)
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(string, []string) bool { return true })
 			defer func() { th.RunHandle = nil }()
 			a.NotifyApproval, a.NotifyComplete = false, false
 			tt.SetWindowActive(true)
 			a.setActivePage("inbox")
 			tt.Frame()
-			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+			a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			tt.Frame()
 			click := func(label string) {
 				t.Helper()
@@ -209,7 +213,7 @@ func TestInboxAsyncFollowUp(t *testing.T) {
 				t.Fatal("opening the question should clear unread")
 			}
 			if tc.finish {
-				a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+				a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 				tt.Frame()
 			}
 			a.setActivePage("inbox")
@@ -255,7 +259,7 @@ func TestInboxSorting(t *testing.T) {
 			ID:           "t-auth",
 			Title:        "Approval thread",
 			Provider:     ProviderClaude,
-			RepoID:       a.Repos[0].ID,
+			RepoID:       a.repos()[0].ID,
 			Status:       StatusWaiting,
 			lastActivity: base.Add(40 * time.Second),
 			Messages:     []*Message{{ID: "m-auth", Approvals: []*ApprovalCard{{ID: "ap-1", State: ApprovalPending}}}},
@@ -264,7 +268,7 @@ func TestInboxSorting(t *testing.T) {
 			ID:           "t-input",
 			Title:        "Input thread",
 			Provider:     ProviderCodex,
-			RepoID:       a.Repos[0].ID,
+			RepoID:       a.repos()[0].ID,
 			Status:       StatusWaiting,
 			lastActivity: base.Add(35 * time.Second),
 		}
@@ -303,7 +307,7 @@ func TestInboxSorting(t *testing.T) {
 			lastActivity: base.Add(150 * time.Second),
 		}
 
-		a.Threads = append(a.Threads, thUnreadOld, thInput, thAsync, thUnreadNew, thAuth)
+		appendTestThreads(a, thUnreadOld, thInput, thAsync, thUnreadNew, thAuth)
 		items := a.inboxItems()
 		got := make([]string, len(items))
 		for i, item := range items {
@@ -346,7 +350,7 @@ func TestInboxSorting(t *testing.T) {
 		tUnreadB := &Thread{ID: "u-b", Title: "Unread zero B", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
 		tUnreadA := &Thread{ID: "u-a", Title: "Unread zero A", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Unread: true}
 
-		a.Threads = append(a.Threads, tUnreadB, tZeroB, tFallback, tZeroA, tLive, tUnreadA)
+		appendTestThreads(a, tUnreadB, tZeroB, tFallback, tZeroA, tLive, tUnreadA)
 
 		first := a.inboxItems()
 		second := a.inboxItems()
@@ -377,9 +381,16 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	a.NotifyApproval, a.NotifyComplete = false, false
 
 	past := time.Now().Add(-time.Hour)
-	th := a.activeThread()
-	th.IsDemo, th.Workspace, th.Status = false, WorkspaceQuick, StatusReady
-	th.Title = "Synthetic activity thread"
+	th := &Thread{
+		ID: "th-inbox-activity", Title: "Synthetic activity thread", Provider: ProviderClaude,
+		Workspace: WorkspaceQuick, Status: StatusReady,
+	}
+	setTestThreads(a, th)
+	th = a.threadByID(th.ID)
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	tt = ui.NewTester(a.View, 1320, 840)
+	tt.SetLocale("en")
 
 	done := make(chan struct{})
 	a.Runner = &captureRunner{finished: done}
@@ -400,7 +411,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	m := &Message{ID: "m-events", ThinkingLive: true}
 	th.Status, th.Messages, th.runningMessage = StatusRunning, []*Message{m}, m
 	th.lastActivity = past
-	a.applyDesktopEventForTest(th, m, agent.Event{
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{
 		Kind:             agent.EventApproval,
 		ApprovalID:       "ap-synth",
 		ApprovalHeadline: "Run synthetic tool",
@@ -410,7 +421,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 
 	th.lastActivity = past
-	a.applyDesktopEventForTest(th, m, agent.Event{
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{
 		Kind:            agent.EventQuestions,
 		QuestionRequest: &captureQuestionReply{pending: true},
 		Questions:       []agent.QuestionItem{{Prompt: "Synthetic question"}},
@@ -420,7 +431,7 @@ func TestInboxThreadLastActivityUpdates(t *testing.T) {
 	}
 
 	th.lastActivity = past
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 	if !th.lastActivity.After(past) {
 		t.Fatalf("EventDone did not advance lastActivity: %v <= %v", th.lastActivity, past)
 	}

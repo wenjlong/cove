@@ -20,14 +20,15 @@ import (
 func TestQuestionStatusAndHistory(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	th := a.activeThread()
-	th.IsDemo, th.Status, th.Provider = false, StatusRunning, ProviderCodex
+	th.Status, th.Provider = StatusRunning, ProviderCodex
 	m := &Message{ID: "mock-answer", ThinkingLive: true}
 	th.Messages, th.runningMessage = []*Message{m}, m
+	promoteTestThread(a, th)
 	a.Sync()
 	tester.Frame()
 	first, second := &captureQuestionReply{pending: true}, &captureQuestionReply{pending: true}
 	for _, reply := range []*captureQuestionReply{first, second} {
-		a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+		a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
 			{Prompt: "Mock color?", Options: []agent.QuestionOption{{Label: "Blue"}}},
 			{Prompt: "Mock credential?", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-prefill"}},
 		}}, nil, false)
@@ -43,7 +44,7 @@ func TestQuestionStatusAndHistory(t *testing.T) {
 		t.Error("another question is still pending or history did not change")
 	}
 	second.pending = false
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
 	if th.Status != StatusRunning || m.hasPendingQuestionRPC() {
 		t.Fatal("withdrawn request still blocking")
 	}
@@ -62,32 +63,31 @@ func TestQuestionStatusAndHistory(t *testing.T) {
 	}
 }
 
-type feedQuestionClient struct{ backgroundFixture }
-
-func (*feedQuestionClient) Watch(_ context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-block", Questions: mockAsyncQuestion().Questions}, StructuredQuestion: true})
-	return nil
-}
-
 func TestBackgroundQuestionSidebar(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
-	a.EnableBackgroundRuns(&feedQuestionClient{})
-	defer a.background.disconnect()
-	th := a.activeThread()
-	th.IsDemo = false
-	m := &Message{ID: "mock-msg", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
-	th.Messages = []*Message{m}
-	r := a.attachBackgroundRun(th, m)
+	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	a.BackgroundRuns = true
+	client := &scriptedJournal{
+		watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Choose one."}})
+			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-block", Questions: mockAsyncQuestion().Questions}, StructuredQuestion: true})
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	a.EnableBackgroundRuns(client)
+	defer a.Close()
+	th, tab := prepareEngineTurnTestThread(a)
+	tester.Frame()
+	tab.ComposerInput = "which shape"
 	a.Sync()
 	tester.Frame()
-	if !threadMatchesSidebarFilter(th, 2, "") {
-		t.Fatal("expected running at start")
-	}
-	a.watchBackgroundRun(th, m, r, turnDiffBaseline{}, false, nil)
-	tester.Frame()
-	if !m.hasPendingQuestionRPC() || !threadMatchesSidebarFilter(th, 1, "") {
-		t.Fatal("background question not reflected by waiting filter")
-	}
+	a.sendMessageInTab(a.focusedPane(), tab)
+	frameUntil(t, tester, "background journal question waiting filter", func() bool {
+		return th.Status == StatusWaiting && len(th.Messages) == 2 &&
+			len(th.Messages[1].LiveQuestions) == 1 && th.Messages[1].LiveQuestions[0].engineQuestionID != "" &&
+			threadMatchesSidebarFilter(th, 1, "") && tester.HasText("Which shape?")
+	})
 }
 
 func TestAsyncQuestionPosition(t *testing.T) {
@@ -103,7 +103,7 @@ func TestAsyncQuestionPosition(t *testing.T) {
 		th.Messages = []*Message{m}
 		q := mockAsyncQuestion()
 		for _, ev := range []agent.Event{{Kind: agent.EventText, Text: q.Text}, q, {Kind: agent.EventToolEnd, ToolID: "mock-tool", ToolAction: agent.ToolActionRead, ToolTarget: "mock.txt"}, {Kind: agent.EventText, Text: "Mock follow-up."}} {
-			a.applyDesktopEventForTest(th, m, ev, nil, false)
+			a.applyStreamFixtureEventForTest(th, m, ev, nil, false)
 		}
 		a.Sync()
 		tester.Advance(time.Second)
@@ -127,14 +127,14 @@ func TestAsyncQuestionRemote(t *testing.T) {
 	a.DisableLiveTerminal()
 	m := &Message{ID: "mock-output", ThinkingLive: true}
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
-	a.Threads = []*Thread{th}
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+	setTestThreads(a, th)
+	a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 	cards := th.pendingQuestionCards(m)
 	if len(cards) != 1 {
 		t.Fatal("missing async question")
 	}
+	a.seedThreadViewForTest(th)
 	eng := a.ensureEngine()
-	a.seedEngineForTest(eng)
 	err := eng.AnswerQuestion(t.Context(), th.ID, questionCardID(m, cards[0]), core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}})
 	if err != nil || len(th.Queue) != 1 || th.Queue[0].Text != "> Which shape?\n\nSquare" || len(th.pendingQuestionCards(m)) != 0 || !m.ThinkingLive {
 		t.Fatalf("reply %v queue %+v", err, th.Queue)
@@ -150,8 +150,8 @@ func TestFeedQuestionJump(t *testing.T) {
 	th.Status, th.Provider = StatusRunning, ProviderCodex
 	m := &Message{ID: "mock-turn", ThinkingLive: true}
 	th.Messages = []*Message{m}
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventText, Text: strings.Repeat("Mock status.\n\n", 52)}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventText, Text: strings.Repeat("Mock status.\n\n", 52)}, nil, false)
 	a.Sync()
 	tester.Advance(time.Second)
 	tab := a.activeTab()
@@ -190,8 +190,8 @@ func TestFeedAsyncEcho(t *testing.T) {
 	q := mockAsyncQuestion()
 	m := &Message{ID: "mock-output", ThinkingLive: true, Text: "Mock introduction.\n\n" + q.Text}
 	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
-	a.Threads = []*Thread{th}
-	a.applyDesktopEventForTest(th, m, q, nil, false)
+	setTestThreads(a, th)
+	a.applyStreamFixtureEventForTest(th, m, q, nil, false)
 	snap := a.remoteThreadForTest(th, nil, true).Messages[0]
 	if len(snap.Questions) != 1 || snap.Questions[0].BeforeText == nil || *snap.Questions[0].BeforeText != "Mock introduction." || m.Text != snap.Text {
 		t.Fatal("missing mobile presentation or changed original text")
@@ -199,29 +199,71 @@ func TestFeedAsyncEcho(t *testing.T) {
 }
 
 func TestAsyncQuestionSkipSaved(t *testing.T) {
-	a, tester := newHeadlessApp(false, "en")
-	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
-	th := a.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusReady
-	m := &Message{ID: "mock-output", ThinkingLive: true}
-	th.Messages = []*Message{m}
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
-	m.finishStream()
-	th.Status = StatusReady
-	a.savePreferences()
-	a.Sync()
-	tester.Advance(time.Second)
-	if err := tester.Click("Skip"); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := config.LoadThreadMessages(a.PrefsPath, th.ID)
-	if err != nil || len(saved) != 1 {
-		t.Fatalf("load: %v", err)
-	}
-	var restored Message
-	restored.restoreQuestions(saved[0].Questions)
-	if len(restored.LiveQuestions) != 1 || !restored.LiveQuestions[0].Skipped {
-		t.Fatal("skipped question reopened on restart")
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, tester := newHeadlessApp(dark, "en")
+			defer a.Close()
+			a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			runner := newDesktopEngineRunner()
+			a.Runner = runner
+			th, tab := prepareEngineTurnTestThread(a)
+			th.Provider = ProviderCodex
+			tester.Frame()
+			tab.ComposerInput = "ask"
+			a.Sync()
+			tester.Frame()
+			a.sendMessageInTab(a.focusedPane(), tab)
+			turn := nextDesktopEngineTurn(t, tester, runner)
+			ev := mockAsyncQuestion()
+			turn.emitEvent(agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text})
+			turn.emitEvent(ev)
+			frameUntil(t, tester, "async question card rendered", func() bool {
+				if len(th.Messages) < 2 {
+					return false
+				}
+				msg := th.Messages[len(th.Messages)-1]
+				return len(msg.LiveQuestions) == 1 && msg.LiveQuestions[0].engineQuestionID != "" && tester.HasText("Which shape?")
+			})
+			tester.Frame()
+			if err := tester.Click("Skip"); err != nil {
+				t.Fatal(err)
+			}
+			msgID := th.Messages[len(th.Messages)-1].ID
+			frameUntil(t, tester, "skipped question committed to Engine", func() bool {
+				canonical, err := a.workspaceReader().ThreadMessageByID(th.ID, msgID)
+				return err == nil && len(canonical.QuestionHistory) == 1 && canonical.QuestionHistory[0].Skipped
+			})
+			turn.finish()
+			frameUntil(t, tester, "skipped question turn finished", func() bool { return th.Status == StatusReady })
+			saved, err := config.LoadThreadMessages(a.PrefsPath, th.ID)
+			if err != nil || len(saved) != 2 {
+				t.Fatalf("load: %v %+v", err, saved)
+			}
+			restored := NewApp()
+			restored.DisableLiveTerminal()
+			defer restored.Close()
+			restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
+				ID: th.ID, Workspace: "quick", Provider: "codex", Title: th.Title, Messages: saved,
+			}}})
+			got := restored.threadByID(th.ID)
+			if got == nil || len(got.Messages) < 2 {
+				t.Fatalf("restored thread = %+v", got)
+			}
+			last := got.Messages[len(got.Messages)-1]
+			hasSkipped := false
+			for _, card := range last.questionCards() {
+				if card.Skipped && !card.Submitted {
+					hasSkipped = true
+				}
+			}
+			if !hasSkipped {
+				t.Fatalf("skipped question reopened on restart: %+v", last.LiveQuestions)
+			}
+		})
 	}
 }
 
@@ -231,26 +273,21 @@ func TestAsyncQuestionAbnormalExit(t *testing.T) {
 			a := NewApp()
 			a.DisableLiveTerminal()
 			m := &Message{ID: "mock-output", ThinkingLive: true}
-			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m, IsDemo: true}
+			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m}
 			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
-			a.Threads = []*Thread{th}
-			a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+			setTestDemoThreads(a, th)
+			a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 			if th.pendingAsyncQuestions() != 1 {
 				t.Fatal("missing question")
 			}
 			if outcome == agent.TurnCancelled {
 				th.cancelTurnForTest()
 			} else {
-				a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone, Outcome: outcome}, nil, false)
+				a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone, Outcome: outcome}, nil, false)
 			}
 			snap := a.remoteThreadForTest(th, nil, true).Messages[0]
 			if th.pendingAsyncQuestions() != 0 || len(snap.Questions) != 0 {
 				t.Fatal("question still pending after abnormal exit")
-			}
-			var restored Message
-			restored.restoreQuestions(m.savedQuestions())
-			if len(restored.LiveQuestions) != 1 || !restored.LiveQuestions[0].Skipped {
-				t.Fatal("cancelled question should remain read-only in history")
 			}
 		})
 	}

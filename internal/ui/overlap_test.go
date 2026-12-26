@@ -16,29 +16,20 @@ func TestOverlapTargets(t *testing.T) {
 	a := NewApp()
 	a.DisableLiveTerminal()
 	t.Cleanup(a.Close)
-	a.Repos = []Repo{{ID: "mock"}, {ID: "other"}, {ID: "folder", NonGit: true}}
-	a.Threads = []*Thread{
-		{RepoID: "mock", Workspace: WorkspaceMainRepo, WorktreePath: "root", Status: StatusReady},
-		{RepoID: "mock", WorktreePath: "root/.", Status: StatusReady},
-		{RepoID: "mock", WorktreePath: "two", Status: StatusReady},
-		{RepoID: "mock", WorktreePath: "new", WorktreeCreating: true},
-		{RepoID: "mock", WorktreePath: "quick", Workspace: WorkspaceQuick},
-		{RepoID: "mock", WorktreePath: "demo", IsDemo: true},
-		{RepoID: "other", WorktreePath: "different"},
-		{RepoID: "folder", WorktreePath: "one"},
-		{RepoID: "folder", WorktreePath: "two"},
-	}
+	setTestRepos(t, a, Repo{ID: "mock"}, Repo{ID: "other"}, Repo{ID: "folder", NonGit: true})
+	setTestThreads(a, &Thread{RepoID: "mock", Workspace: WorkspaceMainRepo, WorktreePath: "root", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "root/.", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "two", Status: StatusReady}, &Thread{RepoID: "mock", WorktreePath: "new", WorktreeCreating: true}, &Thread{RepoID: "mock", WorktreePath: "quick", Workspace: WorkspaceQuick}, &Thread{RepoID: "other", WorktreePath: "different"}, &Thread{RepoID: "folder", WorktreePath: "one"}, &Thread{RepoID: "folder", WorktreePath: "two"})
+	appendTestDemoThreads(a, &Thread{RepoID: "mock", WorktreePath: "demo"})
 	if targets := a.overlapTargets(true); len(targets) != 1 || !slices.Equal(targets["mock"], []string{"root", "two"}) {
 		t.Fatalf("unexpected scan targets: %v", targets)
 	}
 	if targets := a.overlapTargets(false); len(targets) != 0 {
 		t.Fatalf("idle repositories scanned at active frequency: %v", targets)
 	}
-	a.Threads[1].Status = StatusRunning
+	a.threads()[1].Status = StatusRunning
 	if targets := a.overlapTargets(false); len(targets["mock"]) != 2 {
 		t.Fatalf("missed a running sibling session: %v", targets)
 	}
-	a.Threads[2].WorktreePath = "root"
+	a.threads()[2].WorktreePath = "root"
 	if targets := a.overlapTargets(true); len(targets) != 0 {
 		t.Fatalf("multiple chats in one checkout are not independent edits: %v", targets)
 	}
@@ -49,10 +40,10 @@ func TestOverlapWarningSharedCheckout(t *testing.T) {
 	a.DisableLiveTerminal()
 	t.Cleanup(a.Close)
 	a.LocaleOverride = "en"
-	a.Repos = []Repo{{ID: "mock"}}
+	setTestRepos(t, a, Repo{ID: "mock"})
 	left := &Thread{RepoID: "mock", WorktreePath: "left"}
 	right := &Thread{RepoID: "mock", WorktreePath: "right", Branch: "fix/mock", Title: "Sample"}
-	a.Threads = []*Thread{left, right, {RepoID: "mock", WorktreePath: "right/.", Title: "Another"}}
+	setTestThreads(a, left, right, &Thread{RepoID: "mock", WorktreePath: "right/.", Title: "Another"})
 	a.overlaps.byRepo = map[string][]git.WorktreeOverlap{
 		"mock": {
 			{Left: "left", Right: "right", Path: "a.go"},
@@ -63,12 +54,12 @@ func TestOverlapWarningSharedCheckout(t *testing.T) {
 	if got := a.overlapWarning(left, "b.go"); !strings.Contains(got, "fix/mock") || !strings.Contains(got, "12") || strings.Contains(got, "a.go") {
 		t.Fatalf("multiple sessions must identify the checkout, not guess a task: %q", got)
 	}
-	a.Threads = a.Threads[:2]
+	setTestThreads(a, a.threads()[:2]...)
 	right.CustomTitle = "Edited title"
 	if got := a.overlapWarning(left, ""); !strings.Contains(got, right.CustomTitle) || !strings.Contains(got, "c.go") {
 		t.Fatalf("missing current task or path: %q", got)
 	}
-	a.Threads = a.Threads[:1]
+	setTestThreads(a, a.threads()[:1]...)
 	if a.overlapWarning(left, "") != "" {
 		t.Fatal("warning outlived the other checkout")
 	}
@@ -94,10 +85,10 @@ func TestWorktreeOverlapWarning(t *testing.T) {
 			a.DisableLiveTerminal()
 			t.Cleanup(a.Close)
 			a.ThemeMode, a.LocaleOverride, a.ShowDiff = tc.theme, tc.locale, false
-			a.Repos = []Repo{{ID: "demo", Name: "mock-project", Path: left}}
+			setTestRepos(t, a, Repo{ID: "demo", Name: "mock-project", Path: left})
 			first := &Thread{ID: "one", RepoID: "demo", Workspace: WorkspaceMainRepo, WorktreePath: left, Branch: "main", Title: "Adjust table", Status: StatusRunning, Provider: ProviderCodex, Elapsed: "10s"}
 			second := &Thread{ID: "two", RepoID: "demo", WorktreePath: right, Branch: "feat/columns", Title: "Update columns", Status: StatusRunning, Provider: ProviderClaude, Elapsed: "12s"}
-			a.Threads = []*Thread{first, second}
+			setTestThreads(a, first, second)
 			a.resetChatPanes()
 			tester := ui.NewTester(a.View, 1320, 840)
 			a.activeTab().ensureComposerSig().Set("draft")

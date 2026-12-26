@@ -1137,14 +1137,6 @@ func (a *App) renderToolImages(pal components.Palette, paths []string) {
 	}
 }
 
-func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Message, displayText string) {
-	if t == nil || m == nil || displayText == "" {
-		return
-	}
-	paths := extractLinkedLocalImages(displayText, t.WorktreePath)
-	a.renderMessageImageGalleryPaths(pal, t, m, paths)
-}
-
 func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, m *Message, paths []string) {
 	if t == nil || m == nil || len(paths) == 0 {
 		return

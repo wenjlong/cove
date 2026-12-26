@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 )
 
 func TestAgentInstallCommandPreviewCachesLookPathCalls(t *testing.T) {
@@ -122,8 +123,16 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 		Workspace: WorkspaceQuick,
 		Provider:  ProviderClaude,
 	}
-	app.Threads = append(app.Threads, th)
-	app.mdPreviewOverride = map[string]bool{th.ID + ":README.md": true, "other:README.md": true}
+	appendTestThreads(app, th)
+	other := &Thread{
+		ID:        "th-quick-other",
+		Title:     "Quick other",
+		Workspace: WorkspaceQuick,
+		Provider:  ProviderClaude,
+	}
+	appendTestThreads(app, other)
+	app.sidecarStore().thread(th.ID).MDPreviewMode = map[string]bool{"README.md": true}
+	app.sidecarStore().thread(other.ID).MDPreviewMode = map[string]bool{"README.md": true}
 
 	app.deleteSessionOnly(th.ID)
 
@@ -135,11 +144,11 @@ func TestDeleteSessionOnlyClosesPooledWorkerAndCleansMaps(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for deleteSessionOnly to call Runner.CloseThread")
 	}
-	if _, ok := app.mdPreviewOverride[th.ID+":README.md"]; ok {
-		t.Fatal("expected mdPreviewOverride entry for deleted thread to be cleaned up")
+	if _, ok := app.sidecarStore().threads[th.ID]; ok {
+		t.Fatal("expected deleted thread sidecar with markdown preview mode to be pruned")
 	}
-	if !app.mdPreviewOverride["other:README.md"] {
-		t.Fatal("expected other thread mdPreviewOverride entry to remain intact")
+	if !app.sidecarStore().thread(other.ID).MDPreviewMode["README.md"] {
+		t.Fatal("expected other thread markdown preview mode to remain intact")
 	}
 }
 
@@ -148,6 +157,7 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
 	app.PrefsPath = prefsPath
+	app.Runner = &featureCaptureRunner{}
 	th := &Thread{
 		ID:        "th-save-quick",
 		Title:     "Quick Save",
@@ -155,7 +165,7 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 		Provider:  ProviderClaude,
 		Messages:  []*Message{{ID: "m1", IsUser: true, Text: "initial"}},
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 
 	app.savePreferences()
 	loaded, err := config.Load(prefsPath)
@@ -166,17 +176,20 @@ func TestSavePreferencesPersistsMessageEditsThroughEngine(t *testing.T) {
 		t.Fatalf("unexpected initial persisted messages: %+v", loaded.Threads)
 	}
 
-	// Mutating message text is persisted through the Engine mutation path.
-	th.Messages[0].Text = "updated reply text"
-	if !app.persistEngineThreadTranscript(th) {
-		t.Fatal("transcript mutation was rejected by Engine")
+	// A semantic message edit is persisted through the Engine mutation path.
+	if _, err := app.workspaceMutator().EditMessage(context.Background(), th.ID, "m1", core.EditMessageInput{Text: "updated reply text"}); err != nil {
+		t.Fatalf("EditMessage: %v", err)
 	}
+	waitUntil(t, "edited turn finished", func() bool {
+		cur, err := app.workspaceReader().ThreadByID(th.ID)
+		return err == nil && cur.Status == "ready" && len(cur.Messages) == 2 && cur.Messages[0].Text == "updated reply text"
+	})
 	app.savePreferences()
 	loaded, err = config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 1 || loaded.Threads[0].Messages[0].Text != "updated reply text" {
+	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 2 || loaded.Threads[0].Messages[0].Text != "updated reply text" {
 		t.Fatalf("unexpected persisted messages: %+v", loaded.Threads)
 	}
 }

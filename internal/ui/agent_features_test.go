@@ -63,7 +63,7 @@ func TestSessionTitleFollowsThreadAcrossRenameAndRestore(t *testing.T) {
 	tester.SetLocale("en")
 	th := app.activeThread()
 	update := func(id, title string) {
-		app.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionID: id, SessionTitle: title}, nil, false)
+		app.applyStreamFixtureEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionID: id, SessionTitle: title}, nil, false)
 		tester.Frame()
 	}
 	check := func(want string) {
@@ -131,7 +131,7 @@ func TestSessionTitleOnRenamedBlankTab(t *testing.T) {
 	if th == nil || th.Title != "Sample prompt" {
 		t.Fatalf("missing single-line fallback for %q", tab.ThreadID)
 	}
-	app.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Suggested title"}, nil, false)
+	app.applyStreamFixtureEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Suggested title"}, nil, false)
 	if title, _ := sessionDisplayLabel(th, ""); title != "Chosen title" {
 		t.Fatalf("sidebar title = %q", title)
 	}
@@ -154,7 +154,7 @@ func TestSessionTitleRestoresExistingTabName(t *testing.T) {
 	}
 	app.ApplyPreferences(path, loaded)
 	th := app.threadByID("th-401")
-	app.applyDesktopEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Agent choice"}, nil, false)
+	app.applyStreamFixtureEventForTest(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Agent choice"}, nil, false)
 	if title, _ := sessionDisplayLabel(th, ""); title != "User choice" {
 		t.Fatalf("restored sidebar title = %q", title)
 	}
@@ -177,9 +177,8 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 		ModelLabel: "Claude",
 		Mode:       agent.ModeClaudeAuto,
 		Status:     StatusReady,
-		IsDemo:     false,
 	}
-	app.Threads = []*Thread{th}
+	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
 	app.resetChatPanes()
 	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
@@ -250,7 +249,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	tester.Advance(260 * time.Millisecond)
 
 	// A command update must refresh an already-open menu and preserve CLI spelling.
-	app.applyDesktopEventForTest(th, lastMsg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "Mock:Check"}}}, nil, false)
+	app.applyStreamFixtureEventForTest(th, lastMsg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "Mock:Check"}}}, nil, false)
 	tester.Frame()
 	if tester.HasText("/deploy") || !tester.HasText("/Mock:Check") {
 		t.Fatal("slash menu did not refresh with the updated command list")
@@ -273,7 +272,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	if len(runner.reqs) != 2 || runner.reqs[1].Prompt != "/Mock:Check sample arguments" {
 		t.Fatalf("command did not reach the runner with its original spelling and arguments: %+v", runner.reqs)
 	}
-	app.applyDesktopEventForTest(th, lastMsg, agent.Event{Kind: agent.EventCommands}, nil, false)
+	app.applyStreamFixtureEventForTest(th, lastMsg, agent.Event{Kind: agent.EventCommands}, nil, false)
 	if len(th.AvailableCommands) != 0 {
 		t.Fatal("empty command update did not clear the old list")
 	}
@@ -347,7 +346,7 @@ func TestSlashReviewDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			th := &Thread{ID: tc.name, Provider: tc.provider, Workspace: WorkspaceQuick, AvailableCommands: tc.commands}
-			app.Threads = []*Thread{th}
+			setTestThreads(app, th)
 			before := len(runner.reqs)
 			app.dispatchPromptToThread(nil, th, "/review example", nil, nil)
 			waitUntil(t, "Engine slash review turn", func() bool {
@@ -383,7 +382,7 @@ func TestACPCLIPermissionPicker(t *testing.T) {
 				ID: "mock-thread", Title: "Mock session", Workspace: WorkspaceQuick,
 				Provider: tc.provider, Mode: agent.ModeAsk, Status: StatusReady,
 			}
-			app.Threads = []*Thread{thread}
+			setTestThreads(app, thread)
 			app.ActiveThreadID = thread.ID
 			app.resetChatPanes()
 			tester := ui.NewTester(app.View, 880, 580)

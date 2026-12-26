@@ -24,34 +24,31 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		hasGitDiffs   bool
 		isMultiRepo   bool
 		multiSubRepos []string
-		isDemo        bool
 		startedAt     = time.Now()
 		prompt        = req.Prompt
 	)
 	// Prefer the canonical raw user prompt so hidden handoff context never
 	// leaks into the desktop terminal log.
-	if eng := a.Engine; eng != nil {
-		if canonical, err := eng.ThreadByID(threadID); err == nil {
-			for i := len(canonical.Messages) - 1; i >= 0; i-- {
-				if m := canonical.Messages[i]; m.Role == "user" && strings.TrimSpace(m.Text) != "" {
-					prompt = m.Text
-					break
-				}
+	if canonical, err := a.workspaceReader().ThreadByID(threadID); err == nil {
+		for i := len(canonical.Messages) - 1; i >= 0; i-- {
+			if m := canonical.Messages[i]; m.Role == "user" && strings.TrimSpace(m.Text) != "" {
+				prompt = m.Text
+				break
 			}
 		}
 	}
 	_ = a.runOnUISync(ctx, true, func() {
-		th := a.threadByID(threadID)
+		th := a.engineCallbackThread(threadID)
 		if th == nil {
 			return
 		}
-		isDemo = th.IsDemo
 		cacheGeneration := th.cacheGeneration
 		terminalDone = th.closeAgentTUI()
 		th.AgentTermCmd = ""
 		th.AgentTermErr = ""
 		th.cancelPendingTUISync()
 		th.StartedAt = startedAt
+		th.syncEphemeralSidecar()
 		th.lastActivity = startedAt
 		th.resumeOnQuota = false
 		logPrompt := prompt
@@ -69,12 +66,11 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		hasGitDiffs = a.threadHasGitDiffs(th)
 		isMultiRepo, multiSubRepos = a.threadMultiSubRepos(th)
 		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), logPrompt))
+		th.syncEphemeralSidecar()
 		// Only TUI close rotates the warm-worker generation; expose that side
 		// effect to the Engine before it rebuilds the outgoing request.
 		if th.cacheGeneration != cacheGeneration {
-			if eng := a.Engine; eng != nil && !th.IsDemo {
-				eng.SetThreadCacheGeneration(threadID, th.cacheGeneration)
-			}
+			a.workspaceMutator().SetThreadCacheGeneration(threadID, th.cacheGeneration)
 		}
 	})
 	if terminalDone != nil {
@@ -85,7 +81,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		}
 	}
 	baseline := turnDiffBaseline{StartedAt: startedAt}
-	if !isDemo && hasGitDiffs && wtPath != "" {
+	if hasGitDiffs && wtPath != "" {
 		if acquireDiffWorker(ctx) == nil {
 			if isMultiRepo {
 				if changes, err := git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos); err == nil {
@@ -104,14 +100,25 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		}
 	}
 	return func() {
-		if isDemo || !hasGitDiffs {
+		if !hasGitDiffs {
 			return
 		}
+		// Resolve the completed assistant message synchronously before a queued
+		// follow-up can append new messages; the UI callback may run after it.
+		msgID := ""
+		if canonical, err := a.workspaceReader().ThreadByID(threadID); err == nil {
+			for i := len(canonical.Messages) - 1; i >= 0; i-- {
+				if canonical.Messages[i].Role == "assistant" {
+					msgID = canonical.Messages[i].ID
+					break
+				}
+			}
+		}
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
-				var msg *Message
-				if n := len(th.Messages); n > 0 {
-					msg = th.Messages[n-1]
+			if th := a.threadByID(threadID); th != nil {
+				msg := threadMessageByID(th, msgID)
+				if msg == nil && len(th.Messages) > 0 {
+					msg = th.Messages[len(th.Messages)-1]
 				}
 				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
 			}
@@ -126,13 +133,14 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 	a.postOnUI(func() {
 		a.renderThreadFromEngine(threadID)
 		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		// TUI tray sync: the tray was closed before the turn by BeforeTurn;
 		// keep stale command/error sidecars and running status aligned.
 		th.AgentTermCmd = ""
 		th.AgentTermErr = ""
+		th.syncEphemeralSidecar()
 		if th.StartedAt.IsZero() {
 			th.StartedAt = time.Now()
 		}
@@ -150,12 +158,12 @@ func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnO
 		return
 	}
 	a.postOnUI(func() {
-		if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+		if th := a.threadByID(threadID); th != nil {
 			th.finishGoalTurn()
 		}
 		a.renderThreadFromEngine(threadID)
 		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		msg := threadMessageByID(th, messageID)
@@ -219,14 +227,14 @@ func (a *App) onEnginePlan(threadID, messageID string, steps []core.PlanStep) {
 	}
 	a.postOnUI(func() {
 		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		msg := threadMessageByID(th, messageID)
 		if msg == nil {
 			a.renderThreadFromEngine(threadID)
 			th = a.threadByID(threadID)
-			if th == nil || th.IsDemo {
+			if th == nil {
 				return
 			}
 			msg = threadMessageByID(th, messageID)
@@ -251,7 +259,7 @@ func (a *App) onEngineBackgroundTasks(threadID string, tasks []agent.BackgroundT
 	next := slices.Clone(tasks)
 	a.postOnUI(func() {
 		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		th.tasks = slices.Clone(next)
@@ -272,13 +280,13 @@ func (a *App) onEngineGoal(threadID, _ string, goal *agent.Goal, errText string)
 	}
 	a.postOnUI(func() {
 		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		prev := th.goal
 		a.renderThreadFromEngine(threadID)
 		th = a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		same := prev != nil && next != nil && prev.ID == next.ID && prev.Objective == next.Objective
@@ -301,14 +309,14 @@ func (a *App) onEngineToolFinished(threadID, messageID string, tool core.ToolCal
 	command, output, meta, failed := tool.Command, tool.Output, tool.DurationText, tool.Failed
 	a.postOnUI(func() {
 		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
+		if th == nil {
 			return
 		}
 		msg := threadMessageByID(th, messageID)
 		if msg == nil {
 			a.renderThreadFromEngine(threadID)
 			th = a.threadByID(threadID)
-			if th == nil || th.IsDemo {
+			if th == nil {
 				return
 			}
 			msg = threadMessageByID(th, messageID)
@@ -317,9 +325,13 @@ func (a *App) onEngineToolFinished(threadID, messageID string, tool core.ToolCal
 			return
 		}
 		if pr := extractCreatedPR(command, output); pr != nil {
-			msg.CreatedPR = pr
-			if a.canSyncSignals() {
-				bumpSig(th.sessionRev)
+			if a.setMessageCreatedPRCanonical(th, msg, pr) {
+				if cur := threadMessageByID(th, msg.ID); cur != nil {
+					msg = cur
+				}
+				if a.canSyncSignals() {
+					bumpSig(th.sessionRev)
+				}
 			}
 			a.watchCI(th, msg, pr, "", "")
 		} else if r := a.repoByID(th.RepoID); r != nil {
@@ -338,33 +350,15 @@ func (a *App) handleEngineHookFallback(ev agent.HookEvent) bool {
 	return true
 }
 
-func (a *App) steerQueuedMessageForEngine(ctx context.Context, threadID, messageID string) bool {
-	if a == nil {
-		return false
-	}
-	var steered bool
-	err := a.runOnUISync(ctx, true, func() {
-		th := a.threadByID(threadID)
-		if th == nil || th.IsDemo {
-			return
-		}
-		idx := slices.IndexFunc(th.Queue, func(msg QueuedMessage) bool { return msg.ID == messageID })
-		if idx < 0 {
-			return
-		}
-		steered = a.steerQueuedMessage(nil, nil, th, idx)
-	})
-	return err == nil && steered
-}
-
 func (a *App) onEngineDiffChanges(threadID string, changes []git.FileChange) {
 	if a == nil {
 		return
 	}
 	uiFiles := buildDiffFiles(changes)
 	_ = a.runOnUISync(context.Background(), true, func() {
-		if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+		if th := a.engineCallbackThread(threadID); th != nil {
 			th.Files = uiFiles
+			th.syncEphemeralSidecar()
 			a.markSidebar()
 			a.markDiff()
 		}

@@ -12,7 +12,7 @@ import (
 func TestAgentTaskPanel(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	th := a.activeThread()
-	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+	th.Provider, th.Status = ProviderCodex, StatusRunning
 	m := &Message{ID: "mock-turn", ThinkingLive: true}
 	th.Messages, th.runningMessage = []*Message{{ID: "mock-prompt", IsUser: true, Text: "Start the mock preview and keep it running."}, m}, m
 	stopped := make(chan string, 1)
@@ -24,7 +24,7 @@ func TestAgentTaskPanel(t *testing.T) {
 		{Kind: agent.EventTurnCompleted},
 		{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "mock-pid", ToolID: "mock-item", Label: "mock-server"}}},
 	} {
-		a.applyDesktopEventForTest(th, m, e, nil, false)
+		a.applyStreamFixtureEventForTest(th, m, e, nil, false)
 	}
 	a.Sync()
 	tester.Advance(time.Second)
@@ -45,7 +45,7 @@ func TestAgentTaskPanel(t *testing.T) {
 	if id := <-stopped; id != "mock-pid" {
 		t.Fatalf("wrong stop target %s", id)
 	}
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventBackgroundTasks}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventBackgroundTasks}, nil, false)
 	tester.Advance(time.Second)
 	if tester.HasText("Stop task") {
 		t.Fatal("obsolete stop action remained visible")

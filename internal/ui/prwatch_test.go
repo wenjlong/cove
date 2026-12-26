@@ -37,8 +37,8 @@ func TestPushEvidence(t *testing.T) {
 }
 
 func emitPRTool(a *App, th *Thread, msg *Message, id, command, output string, failed bool) {
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolCommand: command, ToolKind: "command"}, nil, false)
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: id, ToolDetail: output, ToolError: failed}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolCommand: command, ToolKind: "command"}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: id, ToolDetail: output, ToolError: failed}, nil, false)
 }
 
 func TestCIResultFollowsPushingChat(t *testing.T) {
@@ -50,7 +50,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			a, tester, dir := setupSharedPR(t)
 			a.LocaleOverride, a.ThemeMode = tc.locale, tc.theme
-			creator, pusher := a.Threads[0], a.Threads[1]
+			creator, pusher := a.threads()[0], a.threads()[1]
 			head := runSyntheticGit(t, dir, "rev-parse", "HEAD")
 			pr := mockPullRequest()
 			pr.CI, pr.HeadRefOID = git.CheckPending, head
@@ -70,6 +70,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			next := runSyntheticGit(t, dir, "rev-parse", "HEAD")
 			msg := pusher.Messages[0]
 			msg.ThinkingLive = true
+			persistTestThread(t, a, pusher)
 			output := "  " + head[:7] + ".." + next[:7] + " HEAD -> fix/widgets"
 			emitPRTool(a, pusher, msg, "rejected", "git push", output, true)
 			if len(msg.CI) > 0 {
@@ -97,6 +98,7 @@ func TestCIResultFollowsPushingChat(t *testing.T) {
 			}
 			pusher.Status = StatusReady
 			msg.ThinkingLive = false
+			persistTestThread(t, a, pusher)
 			a.Sync()
 			tester.Frame()
 			tester.Advance(300 * time.Millisecond)
@@ -126,7 +128,7 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 	pr.CI, pr.HeadRefOID = git.CheckPending, head
 	a.prs.read = func(context.Context, string) (git.PullRequest, error) { return pr, nil }
 	a.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
-	th := a.Threads[1]
+	th := a.threads()[1]
 	emitPRTool(a, th, th.Messages[0], "new", "git push -u origin HEAD", " * [new branch] HEAD -> fix/widgets", false)
 	frameUntil(t, tester, "new PR resolved", func() bool { return len(th.Messages[0].CI) == 1 && th.Messages[0].CI[0].URL == mockPRURL })
 	saved := savedMessagesForTest(t, a, th)
@@ -139,7 +141,7 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 	pr.CI = git.CheckPassed
 	app.recordCI(mockPRURL, pr)
 	app.recordCI(mockPRURL, pr)
-	got := app.Threads[0].Messages[0].CI
+	got := app.threads()[0].Messages[0].CI
 	if len(got) != 1 || got[0].Result != "passed" || saved[0].CI[0].Result != "" {
 		t.Fatalf("restored watch or snapshot isolation: %+v", got)
 	}
@@ -147,15 +149,21 @@ func TestPRPushBeforeDiscoveryAndRestart(t *testing.T) {
 
 func TestPreviousCommitCIFinishesAfterSwitch(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
-	th := a.Threads[0]
+	th := a.threads()[0]
 	msg := th.Messages[0]
 	old := strings.Repeat("a", 40)
 	newHead := strings.Repeat("b", 40)
-	msg.CI = []config.SavedCI{
+	watches := []config.SavedCI{
 		{Head: old, Branch: th.Branch, URL: mockPRURL, Started: time.Now().Unix()},
 		{Head: newHead, Branch: th.Branch, URL: mockPRURL, Started: time.Now().Unix()},
 		{Head: strings.Repeat("c", 40), Branch: th.Branch, URL: mockPRURL, Started: time.Now().Add(-48 * time.Hour).Unix()},
 	}
+	for _, watch := range watches {
+		if _, err := a.workspaceMutator().RecordMessageCIWatch(context.Background(), th.ID, msg.ID, watch); err != nil {
+			t.Fatalf("RecordMessageCIWatch: %v", err)
+		}
+	}
+	a.renderThreadFromEngine(th.ID)
 	pr := mockPullRequest()
 	pr.HeadRefOID = newHead
 	a.prs.entries = map[string]*prEntry{mockPRURL: {pr: pr, next: time.Now().Add(time.Minute)}}
@@ -179,9 +187,8 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 	origin := t.TempDir()
 	runSyntheticGit(t, origin, "init", "--bare")
 	runSyntheticGit(t, dir, "remote", "add", "origin", origin)
-	th := a.Threads[0]
-	th.IsDemo = false
-	defer func() { th.IsDemo = true }()
+	th := a.threads()[0]
+	promoteTestThread(a, th)
 	msg := th.Messages[0]
 	pr := mockPullRequest()
 	pr.HeadRefOID = runSyntheticGit(t, dir, "rev-parse", "HEAD")
@@ -189,6 +196,7 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 	a.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
 	a.commitAndPushThread(th, "fixture", true)
 	th.Messages = append(th.Messages, &Message{ID: "later", Text: "later reply"})
+	persistTestThread(t, a, th)
 	frameUntil(t, tester, "push recorded", func() bool { return len(msg.CI) == 1 && msg.CI[0].Result == "failed" })
 	if len(th.Messages[1].CI) != 0 {
 		t.Fatal("push assigned to later reply")
@@ -197,9 +205,12 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 
 func TestOldCIResultOpensSpecificCommit(t *testing.T) {
 	a, tester := setupPRApp(t, "en", 1)
-	th := a.Threads[0]
+	th := a.threads()[0]
 	check := config.SavedCI{Head: strings.Repeat("d", 40), URL: mockPRURL, Result: "passed"}
-	th.Messages[0].CI = []config.SavedCI{check}
+	if _, err := a.workspaceMutator().RecordMessageCIWatch(context.Background(), th.ID, th.Messages[0].ID, check); err != nil {
+		t.Fatalf("RecordMessageCIWatch: %v", err)
+	}
+	a.renderThreadFromEngine(th.ID)
 	a.prs.entries = map[string]*prEntry{mockPRURL: {pr: mockPullRequest()}}
 	var opened string
 	a.openURLFunc = func(raw string) { opened = raw }

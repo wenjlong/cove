@@ -969,7 +969,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 											a.NewWorktree.ModelID = a.defaultModelIDFor(opt.Provider)
 											a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
 											a.NewWorktree.ModelSearch = ""
-											a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+											a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, a.engineBackedRepo(*repo))
 											a.refreshWorkspaceModelsAsync(opt.Provider, expandHome(repo.Path))
 											a.markOverlays()
 										}
@@ -1074,7 +1074,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 										}
 										a.NewWorktree.ModelID = choice.ID
 										a.NewWorktree.Effort = choice.DefaultEffort
-										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, a.engineBackedRepo(*repo))
 										a.markOverlays()
 									})
 									row.Children(func() {
@@ -1132,7 +1132,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 								effBtn("default", a.t("newWorktree.effortDefault"), isDefault && a.NewWorktree.Effort == "", func() {
 									a.NewWorktree.ModelID = activeChoice.ID
 									a.NewWorktree.Effort = ""
-									a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+									a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, a.engineBackedRepo(*repo))
 									a.markOverlays()
 								})
 								for _, eo := range activeChoice.Efforts {
@@ -1146,7 +1146,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 											a.NewWorktree.ModelID = activeChoice.ID
 										}
 										a.NewWorktree.Effort = opt.Level
-										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, a.engineBackedRepo(*repo))
 										a.markOverlays()
 									})
 								}

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/components"
 
 	"github.com/egoist/mygo/ui"
@@ -258,13 +257,25 @@ func (a *App) tabKey(p *ChatPane) string {
 }
 
 func (a *App) activePreviewFile() *DiffFile {
-	if a.PreviewFile == nil || a.PreviewFile.PanelDiff == nil {
+	if a == nil {
 		return nil
 	}
 	if a.PreviewThreadID != "" && a.PreviewThreadID != a.ActiveThreadID {
 		return nil
 	}
-	return a.PreviewFile
+	var preview *DiffFile
+	if a.ActiveThreadID != "" {
+		if sc := a.sidecarStore().lookupThread(a.ActiveThreadID); sc != nil && sc.PreviewFile != nil {
+			preview = sc.PreviewFile
+		}
+	}
+	if preview == nil {
+		preview = a.PreviewFile
+	}
+	if preview == nil || preview.PanelDiff == nil {
+		return nil
+	}
+	return preview
 }
 
 func (a *App) invalidatePreviewRequest() {
@@ -276,16 +287,37 @@ func (a *App) invalidatePreviewRequest() {
 }
 
 func (a *App) setPreviewFile(threadID string, df *DiffFile) {
+	if a == nil {
+		return
+	}
 	a.closePRPanel()
 	a.invalidatePreviewRequest()
+	if threadID != "" {
+		if sc := a.sidecarStore().thread(threadID); sc != nil {
+			sc.PreviewFile = df
+		}
+	}
 	a.PreviewFile = df
 	a.PreviewThreadID = threadID
 	a.previewRev++
 }
 
 func (a *App) clearPreviewFile() {
+	if a == nil {
+		return
+	}
 	a.closePRPanel()
 	a.invalidatePreviewRequest()
+	if a.PreviewThreadID != "" {
+		if sc := a.sidecarStore().lookupThread(a.PreviewThreadID); sc != nil {
+			sc.PreviewFile = nil
+		}
+	}
+	if a.ActiveThreadID != "" {
+		if sc := a.sidecarStore().lookupThread(a.ActiveThreadID); sc != nil {
+			sc.PreviewFile = nil
+		}
+	}
 	a.PreviewFile = nil
 	a.PreviewThreadID = ""
 }
@@ -365,21 +397,22 @@ func defaultMarkdownPreview(th *Thread, cur *DiffFile) bool {
 	return cur.ChangeKind == "" || cur.ChangeKind == "A"
 }
 
-func mdPreviewKey(th *Thread, cur *DiffFile) string {
-	tid := ""
-	if th != nil {
-		tid = th.ID
+func mdPreviewPath(cur *DiffFile) string {
+	if cur == nil {
+		return ""
 	}
-	return tid + ":" + cleanRelPath(cur.Path)
+	return cleanRelPath(cur.Path)
 }
 
 func (a *App) isShowingMarkdownPreview(th *Thread, cur *DiffFile) bool {
 	if !canPreviewMarkdown(cur) {
 		return false
 	}
-	if a.mdPreviewOverride != nil {
-		if v, ok := a.mdPreviewOverride[mdPreviewKey(th, cur)]; ok {
-			return v
+	if th != nil && th.ID != "" {
+		if sc := a.sidecarStore().lookupThread(th.ID); sc != nil && sc.MDPreviewMode != nil {
+			if v, ok := sc.MDPreviewMode[mdPreviewPath(cur)]; ok {
+				return v
+			}
 		}
 	}
 	return defaultMarkdownPreview(th, cur)
@@ -389,10 +422,21 @@ func (a *App) setMarkdownPreview(th *Thread, cur *DiffFile, preview bool) {
 	if !canPreviewMarkdown(cur) {
 		return
 	}
-	if a.mdPreviewOverride == nil {
-		a.mdPreviewOverride = map[string]bool{}
+	threadID := ""
+	if th != nil {
+		threadID = th.ID
 	}
-	a.mdPreviewOverride[mdPreviewKey(th, cur)] = preview
+	if threadID == "" {
+		return
+	}
+	sc := a.sidecarStore().thread(threadID)
+	if sc == nil {
+		return
+	}
+	if sc.MDPreviewMode == nil {
+		sc.MDPreviewMode = map[string]bool{}
+	}
+	sc.MDPreviewMode[mdPreviewPath(cur)] = preview
 	a.markDiff()
 }
 
@@ -470,46 +514,6 @@ func (a *App) bindStreamFrame() {
 		return false
 	})
 	a.sig.streamFrame.Stop()
-}
-
-func (a *App) syncAgentEvent(th *Thread, msg *Message, kind agent.EventKind) {
-	if !a.canSyncSignals() {
-		return
-	}
-	setIfDiff(th.statusSig, th.Status)
-	switch kind {
-	case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
-		update := a.sig.streamMessages[msg]
-		update.thread = th
-		update.activity = update.activity || kind != agent.EventText
-		a.sig.streamMessages[msg] = update
-		a.sig.streamFrame.Start()
-		return
-	case agent.EventToolStart, agent.EventToolEnd,
-		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan, agent.EventTurnCompleted:
-		bumpSig(msg.activityRev)
-	case agent.EventLog:
-		bumpSig(th.terminalRev)
-	case agent.EventSession:
-		bumpSig(th.terminalRev)
-		bumpSig(th.sessionRev)
-	case agent.EventSessionConfig:
-		bumpSig(th.sessionRev)
-		fallthrough
-	case agent.EventUsage, agent.EventSuggestions:
-		// Usage and suggestions only appear in the footer after the reply finishes.
-		if msg != nil && !msg.ThinkingLive {
-			bumpSig(th.turnRev)
-		}
-	case agent.EventCommands, agent.EventSessionInfo:
-		bumpSig(th.sessionRev)
-		return
-	default:
-		bumpSig(msg.activityRev)
-		a.syncThreadTurn(th)
-		return
-	}
-	bumpSig(th.outputRev)
 }
 
 // Rebuilding a whole section between pointer down and up cancels its click.
@@ -627,13 +631,21 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	for _, p := range a.Panes {
 		setIfDiff(p.activeTabKey, a.tabKey(p))
 		for _, tab := range p.Tabs {
+			a.reconcileTabComposer(tab)
 			tab.syncSignals()
 		}
 	}
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		setIfDiff(th.statusSig, th.Status)
-		if syncAllMessages {
-			for _, msg := range th.Messages {
+		for _, msg := range th.Messages {
+			if msg == nil {
+				continue
+			}
+			if msg.sidecar == nil && msg.ID != "" {
+				msg.sidecar = a.sidecarStore().message(th.ID, msg.ID)
+			}
+			if syncAllMessages {
+				msg.syncEphemeralSidecar()
 				msg.syncSignals()
 			}
 		}
@@ -657,6 +669,7 @@ func (a *App) Sync() {
 	if !a.canSyncSignals() {
 		return
 	}
+	a.reconcileWorkspaceInvalidation(false)
 	a.syncScalarSignals()
 	bumpSig(a.sig.sidebarRev)
 	bumpSig(a.sig.tabsRev)
@@ -738,6 +751,13 @@ func (a *App) markChat() {
 		}
 		if th := a.threadByID(tab.ThreadID); th != nil {
 			for _, msg := range th.Messages {
+				if msg == nil {
+					continue
+				}
+				if msg.sidecar == nil && msg.ID != "" {
+					msg.sidecar = a.sidecarStore().message(th.ID, msg.ID)
+				}
+				msg.syncEphemeralSidecar()
 				msg.syncSignals()
 			}
 		}

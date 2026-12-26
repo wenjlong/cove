@@ -127,8 +127,8 @@ func TestLoadMarkdownImageSupportsFileURLRelativeAndDataURI(t *testing.T) {
 
 	app := NewApp()
 	app.DisableLiveTerminal()
-	app.Threads[0].WorktreePath = tmp
-	app.ActiveThreadID = app.Threads[0].ID
+	app.threads()[0].WorktreePath = tmp
+	app.ActiveThreadID = app.threads()[0].ID
 
 	// 1. file:// URL
 	src, err := app.loadMarkdownImage("file://" + filepath.ToSlash(jpgPath))
@@ -221,8 +221,8 @@ func TestParseLocalFileRefAndCodeLinkPreview(t *testing.T) {
 
 	app := NewApp()
 	app.DisableLiveTerminal()
-	app.Threads[0].WorktreePath = tmp
-	app.ActiveThreadID = app.Threads[0].ID
+	app.threads()[0].WorktreePath = tmp
+	app.ActiveThreadID = app.threads()[0].ID
 
 	dest, ok := app.resolveCodeLink("internal/chat.go:15:3")
 	if !ok || dest == "" {
@@ -345,10 +345,10 @@ func TestRelativeMarkdownImagesDoNotCollideAcrossWorktrees(t *testing.T) {
 	writeSolidPNG(t, filepath.Join(wtB, "preview.png"), 200, 120, color.RGBA{R: 35, G: 195, B: 75, A: 255}, now)
 
 	app, tester := newHeadlessApp(false, "en")
-	if len(app.Threads) < 2 {
+	if len(app.threads()) < 2 {
 		t.Fatalf("expected at least 2 seeded threads")
 	}
-	thA, thB := app.Threads[0], app.Threads[1]
+	thA, thB := app.threads()[0], app.threads()[1]
 	thA.WorktreePath = wtA
 	thA.Messages = []*Message{
 		{ID: "m-a-u1", IsUser: true, Text: "show A"},
@@ -388,7 +388,7 @@ func TestRelativeMarkdownImagesDoNotCollideAcrossWorktrees(t *testing.T) {
 
 func TestStreamedMarkdownImagesKeepTheirWorktree(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
-	first, second := app.Threads[0], app.Threads[1]
+	first, second := app.threads()[0], app.threads()[1]
 	first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
 	one := filepath.Join(first.WorktreePath, "docs", "shots", "one.png")
 	two := filepath.Join(first.WorktreePath, "docs", "shots", "two.png")

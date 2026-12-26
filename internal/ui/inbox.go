@@ -24,7 +24,7 @@ func (th *Thread) actionState() string {
 	if m := th.runningMessage; m != nil {
 		for _, q := range m.LiveQuestions {
 			// Dismissed questions stay in the transcript without a submitted answer.
-			if !q.Submitted && (q.backgroundPending || q.Responder != nil && q.Responder.Pending()) {
+			if !q.Submitted && (q.engineQuestionID != "" || q.Responder != nil && q.Responder.Pending()) {
 				return "input"
 			}
 		}
@@ -34,8 +34,8 @@ func (th *Thread) actionState() string {
 
 // Only check the full approval history for live requests. An optional
 // question can still be answered on the last message after the turn ends.
-func (th *Thread) inboxState() string {
-	if th.IsDemo {
+func (a *App) inboxState(th *Thread) string {
+	if th == nil || !a.engineBackedThread(th) {
 		return ""
 	}
 	// A live request changes the turn without rebuilding the sidebar.
@@ -67,8 +67,8 @@ func (a *App) inboxDotTone() string {
 		return "warning"
 	}
 	tone := ""
-	for _, th := range a.Threads {
-		state := th.inboxState()
+	for _, th := range a.threads() {
+		state := a.inboxState(th)
 		if state == "" {
 			continue
 		}
@@ -176,8 +176,8 @@ func (a *App) inboxItems() []inboxItem {
 			})
 		}
 	}
-	for _, th := range a.Threads {
-		state := th.inboxState()
+	for _, th := range a.threads() {
+		state := a.inboxState(th)
 		if state == "" {
 			continue
 		}

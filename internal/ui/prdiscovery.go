@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -45,18 +44,15 @@ func (link *prWorktree) validate(pr git.PullRequest) {
 }
 
 func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if threadWorktreeKey(th) != key {
 			continue
 		}
 		found = true
 		if th.Branch != branch {
-			th.Branch = branch
-			if !th.IsDemo {
-				v := branch
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Branch: &v})
+			if a.setThreadBranchCanonical(th, branch) {
+				changed = true
 			}
-			changed = true
 		}
 	}
 	if found && changed {
@@ -66,17 +62,17 @@ func (a *App) setCheckoutBranch(key, branch string) (found, changed bool) {
 }
 
 // persistEngineWorktreePR mirrors the resolved shared-checkout PR badge onto
-// every Engine-owned thread in that worktree so remote views match desktop.
+// every thread in that worktree so remote views and reloaded state match.
 func (a *App) persistEngineWorktreePR(key string) {
-	for _, th := range a.Threads {
-		if th == nil || th.IsDemo || threadWorktreeKey(th) != key {
+	for _, th := range a.threads() {
+		if th == nil || threadWorktreeKey(th) != key {
 			continue
 		}
 		url, number := "", ""
 		if badge := a.currentPR(th); badge != nil {
 			url, number = badge.URL, badge.Number
 		}
-		a.persistEngineThreadPatch(th, core.ThreadPatch{PRURL: &url, PRNumber: &number})
+		a.setThreadPullRequestCanonical(th, url, number)
 	}
 }
 
@@ -85,8 +81,8 @@ func (a *App) discoverPRs(refreshRepoID string) {
 		return
 	}
 	seen := make(map[string]bool)
-	for _, th := range a.Threads {
-		if !th.hasWorkspaceDir() || th.WorktreeCreating || (th.IsDemo && a.prs.find == nil) {
+	for _, th := range a.threads() {
+		if !th.hasWorkspaceDir() || th.WorktreeCreating || (!a.engineBackedThread(th) && a.prs.find == nil) {
 			continue
 		}
 		key := threadWorktreeKey(th)

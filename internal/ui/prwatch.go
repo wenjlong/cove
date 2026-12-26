@@ -96,9 +96,10 @@ func (a *App) watchCI(th *Thread, msg *Message, created *PRBadge, pushed, oid st
 					watch.URL = badge.URL
 				}
 			}
-			if msg != nil && slices.Contains(th.Messages, msg) {
-				rememberCI(th, msg, watch)
-				a.persistEngineMessageSidecars(th, msg)
+			if msg != nil {
+				if cur := threadMessageByID(th, msg.ID); cur != nil {
+					a.recordMessageCIWatchCanonical(th, cur, watch)
+				}
 			}
 			a.savePreferences()
 			if badge != nil {
@@ -110,55 +111,8 @@ func (a *App) watchCI(th *Thread, msg *Message, created *PRBadge, pushed, oid st
 	}()
 }
 
-func rememberCI(th *Thread, msg *Message, watch config.SavedCI) {
-	for _, reply := range th.Messages {
-		for i, prev := range reply.CI {
-			if prev.Branch == watch.Branch && prev.Head == watch.Head && (prev.URL == watch.URL || prev.URL == "" || watch.URL == "") {
-				if prev.URL == "" {
-					reply.CI[i].URL = watch.URL
-				}
-				return
-			}
-		}
-	}
-	msg.CI = append(msg.CI, watch)
-}
-
 func (a *App) recordCI(raw string, pr git.PullRequest) {
 	a.applyCI(raw, pr.HeadRefOID, pr.CI, &pr)
-}
-
-// syncMissingEngineCISidecars mirrors only CI watches the Engine does not yet
-// know about, avoiding overwriting newer canonical results from another host.
-func (a *App) syncMissingEngineCISidecars(eng *core.Engine, th *Thread) {
-	canonical, err := eng.ThreadByID(th.ID)
-	if err != nil {
-		return
-	}
-	known := make(map[string]map[string]bool, len(canonical.Messages))
-	for _, msg := range canonical.Messages {
-		heads := make(map[string]bool, len(msg.CI))
-		for _, watch := range msg.CI {
-			heads[watch.Head] = true
-		}
-		known[msg.ID] = heads
-	}
-	for _, msg := range th.Messages {
-		if msg == nil || len(msg.CI) == 0 {
-			continue
-		}
-		missing := false
-		heads := known[msg.ID]
-		for _, watch := range msg.CI {
-			if !heads[watch.Head] {
-				missing = true
-				break
-			}
-		}
-		if missing {
-			a.persistEngineMessageSidecars(th, msg)
-		}
-	}
 }
 
 // A nil current PR means this is a late commit-only response. It can finish
@@ -168,62 +122,32 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 		return
 	}
 	changed := false
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if current != nil && !a.prMatchesWorkspace(th, raw, *current) {
 			continue
 		}
 		if th == nil {
 			continue
 		}
-		// Engine-owned threads apply CI state and unread transitions inside
-		// the Engine so paired clients observe the same state.
-		if !th.IsDemo && !a.usingBackgroundClient() {
-			eng, err := a.ensureEngineThread(th)
-			if err == nil && eng != nil {
-				a.syncMissingEngineCISidecars(eng, th)
-				in := core.CIResult{URL: raw, Head: head, Result: string(result), HasPR: current != nil}
-				if current != nil {
-					in.Branch = current.HeadRefName
-				}
-				if engineChanged, err := eng.ApplyCIResult(th.ID, in); err == nil && engineChanged {
-					a.renderThreadFromEngine(th.ID)
-					if a.canSyncSignals() {
-						bumpSig(th.turnRev)
-					}
-					changed = true
-				}
-				continue
-			}
+		if err := a.ensureSeamThread(th); err != nil {
+			a.reportMutationFailure(th, err)
+			continue
 		}
-		// Demo Fixtures and background-run client mode render CI locally.
-		threadChanged := false
-		for _, msg := range th.Messages {
-			for i := range msg.CI {
-				w := &msg.CI[i]
-				if w.Head != head {
-					continue
-				}
-				if current != nil && w.Branch == current.HeadRefName && w.URL == "" {
-					w.URL = raw
-					changed = true
-				}
-				if w.URL != raw || (current == nil && w.Result != "") {
-					continue
-				}
-				if (result == git.CheckPassed || result == git.CheckFailed) && w.Result != string(result) {
-					w.Result = string(result)
-					a.markThreadUnreadAuto(th, false, false)
-					if a.canSyncSignals() {
-						bumpSig(th.turnRev)
-					}
-					changed = true
-					threadChanged = true
-				}
+		in := core.CIResult{URL: raw, Head: head, Result: string(result), HasPR: current != nil}
+		if current != nil {
+			in.Branch = current.HeadRefName
+		}
+		engineChanged, err := a.workspaceMutator().ApplyCIResult(th.ID, in)
+		if err != nil {
+			a.reportMutationFailure(th, err)
+			continue
+		}
+		if engineChanged {
+			a.renderThreadFromEngine(th.ID)
+			if cur := a.threadByID(th.ID); cur != nil && a.canSyncSignals() {
+				bumpSig(cur.turnRev)
 			}
-			if threadChanged {
-				a.persistEngineMessageSidecars(th, msg)
-			}
-			threadChanged = false
+			changed = true
 		}
 	}
 	if changed {
@@ -245,7 +169,7 @@ func (a *App) pollPriorCI(active map[string]bool) {
 	var due []commit
 	seen := make(map[commit]bool)
 	cutoff := time.Now().Add(-24 * time.Hour).Unix()
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		for _, msg := range th.Messages {
 			for _, w := range msg.CI {
 				k := commit{w.URL, w.Head}

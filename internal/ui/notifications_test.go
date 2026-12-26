@@ -29,14 +29,14 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 	a, got := newNotificationTestApp("zh-Hans")
 	a.NotifyComplete = false
 	m := &Message{ID: "mock-reply", ThinkingLive: true}
-	th := &Thread{ID: "mock:thread", Title: "示例任务", IsDemo: true, Messages: []*Message{m}, runningMessage: m}
-	a.Threads = []*Thread{th}
+	th := &Thread{ID: "mock:thread", Title: "示例任务", Messages: []*Message{m}, runningMessage: m}
+	setTestDemoThreads(a, th)
 	request := &captureQuestionReply{pending: true}
 	ev := agent.Event{Kind: agent.EventQuestions, QuestionRequest: request, Questions: []agent.QuestionItem{
 		{Prompt: "**选择颜色**？", Options: []agent.QuestionOption{{Label: "红"}, {Label: "蓝"}}},
 		{Prompt: "选择形状？"},
 	}}
-	a.applyDesktopEventForTest(th, m, ev, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, ev, nil, false)
 	if len(*got) != 1 || a.pendingToast != "Agent 有问题等你回答 · 示例任务" || th.Status != StatusWaiting {
 		t.Fatalf("expected one alert for the entire card, got %+v, toast %q, status %v", *got, a.pendingToast, th.Status)
 	}
@@ -46,17 +46,17 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 	}
 	request.pending = false
 	a.pendingToast = ""
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
 	if len(*got) != 1 || a.pendingToast != "" {
 		t.Fatal("withdrawal triggered another alert")
 	}
-	a.applyDesktopEventForTest(th, m, mockAsyncQuestion(), nil, false)
+	a.applyStreamFixtureEventForTest(th, m, mockAsyncQuestion(), nil, false)
 	if len(*got) != 2 || !strings.Contains((*got)[1].Title, "可稍后回答") || (*got)[1].ID == n.ID || th.Status != StatusRunning {
 		t.Fatalf("expected a separate optional question alert, got %+v, status %v", *got, th.Status)
 	}
 	a.NotifyApproval = false
 	ev.QuestionRequest = &captureQuestionReply{pending: true}
-	a.applyDesktopEventForTest(th, m, ev, nil, false)
+	a.applyStreamFixtureEventForTest(th, m, ev, nil, false)
 	if len(*got) != 2 {
 		t.Fatal("disabled question notifications still delivered")
 	}
@@ -65,8 +65,8 @@ func TestDesktopNotificationQuestions(t *testing.T) {
 func TestDesktopNotificationSecretQuestion(t *testing.T) {
 	a, got := newNotificationTestApp("en")
 	m := &Message{ID: "mock-reply", ThinkingLive: true}
-	th := &Thread{ID: "mock-thread", IsDemo: true, Messages: []*Message{m}}
-	a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{
+	th := &Thread{ID: "mock-thread", Messages: []*Message{m}}
+	a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{
 		{Prompt: "mock-private-prompt", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-prefill"}},
 	}}, nil, false)
 	if len(*got) != 1 || (*got)[0].Body != "Go to question" {
@@ -78,16 +78,16 @@ func TestDesktopNotificationQuestionAfterTurn(t *testing.T) {
 	for _, structured := range []bool{true, false} {
 		a, got := newNotificationTestApp("en")
 		m := &Message{ID: "mock-reply", ThinkingLive: true}
-		th := &Thread{ID: "mock-thread", Provider: ProviderAntigravity, IsDemo: true, Messages: []*Message{m}}
+		th := &Thread{ID: "mock-thread", Provider: ProviderAntigravity, Messages: []*Message{m}}
 		if structured {
-			a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, Questions: mockAsyncQuestion().Questions}, nil, false)
+			a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventQuestions, Questions: mockAsyncQuestion().Questions}, nil, false)
 		} else {
 			m.Text = "Which shape?\n\n- [1] Circle\n- [2] Square"
 		}
 		if len(*got) != 0 {
 			t.Fatal("question alerted before the card became interactive")
 		}
-		a.applyDesktopEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+		a.applyStreamFixtureEventForTest(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
 		if len(*got) != 1 || (*got)[0].Title != "Agent has a question" || (*got)[0].Body != "Which shape?" {
 			t.Fatalf("expected a question alert instead of task completion (structured %v), got %+v", structured, *got)
 		}
@@ -96,7 +96,7 @@ func TestDesktopNotificationQuestionAfterTurn(t *testing.T) {
 
 func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 	a, got := newNotificationTestApp("en")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/service", Path: "/tmp/example-service"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/service", Path: "/tmp/example-service"})
 	th := &Thread{
 		ID:         "th-1",
 		RepoID:     "repo-1",
@@ -104,10 +104,9 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 		Branch:     "feat/amber-wave",
 		Provider:   ProviderOpenCode,
 		ModelLabel: "custom/model-a",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestDemoThreads(a, th)
 	msg := &Message{
 		ID:           "m-1",
 		ThinkingLive: true,
@@ -116,7 +115,7 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 	}
 	th.Messages = []*Message{msg}
 
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 
 	if len(*got) != 1 {
 		t.Fatalf("expected 1 notification, got %d", len(*got))
@@ -145,7 +144,7 @@ func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 
 func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 	a, got := newNotificationTestApp("zh-Hans")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/web", Path: "/tmp/example-web"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/web", Path: "/tmp/example-web"})
 	th := &Thread{
 		ID:         "th-2",
 		RepoID:     "repo-1",
@@ -153,14 +152,13 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 		Branch:     "feat/amber-wave",
 		Provider:   ProviderClaude,
 		ModelLabel: "Claude Sonnet",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestDemoThreads(a, th)
 
 	// Untitled thread whose Title duplicates shortBranch should omit duplicate title from Subtitle.
 	msg1 := &Message{ID: "m-1", Text: "已修复列表分页问题。", WorkDuration: "14s"}
-	a.applyDesktopEventForTest(th, msg1, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg1, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 1 {
 		t.Fatalf("expected 1 notification, got %d", len(*got))
 	}
@@ -183,7 +181,7 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 	a.RenameTab.Draft = "分页修复"
 	a.commitRenameTab()
 	msg2 := &Message{ID: "m-2", Text: "补充了单元测试。", WorkDuration: "6s"}
-	a.applyDesktopEventForTest(th, msg2, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg2, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("expected 2 notifications, got %d", len(*got))
 	}
@@ -194,7 +192,7 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 
 func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 	a, got := newNotificationTestApp("en")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"})
 	th := &Thread{
 		ID:         "th-3",
 		RepoID:     "repo-1",
@@ -202,10 +200,9 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 		Branch:     "feat/ship",
 		Provider:   ProviderCodex,
 		ModelLabel: "Codex",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestDemoThreads(a, th)
 
 	// PR created takes priority when present.
 	msgPR := &Message{
@@ -213,7 +210,7 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 		CreatedPR: &PRBadge{Repo: "example/api", Number: "42", Title: "Add retry policy"},
 		Text:      "Opened pull request and verified checks.",
 	}
-	a.applyDesktopEventForTest(th, msgPR, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msgPR, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 1 || !strings.HasPrefix((*got)[0].Body, "PR #42 · Add retry policy") {
 		t.Fatalf("expected PR summary in body, got %+v", *got)
 	}
@@ -227,7 +224,7 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 			{ID: "t2", Kind: "command", Label: "Run go test ./..."},
 		}},
 	}
-	a.applyDesktopEventForTest(th, msgTools, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msgTools, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 || (*got)[1].Body != "Completed 2 actions · Run go test ./..." {
 		t.Fatalf("expected tool summary in body, got %+v", (*got)[1])
 	}
@@ -250,7 +247,7 @@ func TestDesktopNotificationToolAndPRFallbacksAndStopHook(t *testing.T) {
 
 func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 	a, got := newNotificationTestApp("en")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/api", Path: "/tmp/example-api"})
 	th := &Thread{
 		ID:         "th-4",
 		RepoID:     "repo-1",
@@ -258,15 +255,14 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 		Branch:     "fix/parser",
 		Provider:   ProviderClaude,
 		ModelLabel: "Claude",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestDemoThreads(a, th)
 
 	// Failure notifies with the exact error instead of earlier partial text.
 	msgFail := &Message{ID: "m-fail", Text: "Started analyzing files..."}
-	a.applyDesktopEventForTest(th, msgFail, agent.Event{Kind: agent.EventError, Err: "429 Too Many Requests: quota exceeded"}, nil, false)
-	a.applyDesktopEventForTest(th, msgFail, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msgFail, agent.Event{Kind: agent.EventError, Err: "429 Too Many Requests: quota exceeded"}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msgFail, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed}, nil, false)
 	if len(*got) != 1 {
 		t.Fatalf("expected 1 failure notification, got %d", len(*got))
 	}
@@ -279,7 +275,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 	// Interruption (max_tokens) notifies with exact reason.
 	msgInt := &Message{ID: "m-int"}
-	a.applyDesktopEventForTest(th, msgInt, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnInterrupted, Text: "max_tokens"}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msgInt, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnInterrupted, Text: "max_tokens"}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("expected 2 notifications, got %d", len(*got))
 	}
@@ -292,7 +288,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 	// User-cancelled turn must NOT send a desktop notification.
 	msgCancel := &Message{ID: "m-cancel"}
-	a.applyDesktopEventForTest(th, msgCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msgCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("cancelled turn should not send notification, got %d", len(*got))
 	}
@@ -300,7 +296,7 @@ func TestDesktopNotificationFailureInterruptedAndCancelled(t *testing.T) {
 
 func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 	a, got := newNotificationTestApp("zh-Hans")
-	a.Repos = []Repo{{ID: "repo-1", Name: "example/core", Path: "/tmp/example-core"}}
+	setTestRepos(t, a, Repo{ID: "repo-1", Name: "example/core", Path: "/tmp/example-core"})
 	th := &Thread{
 		ID:         "th-5",
 		RepoID:     "repo-1",
@@ -308,13 +304,12 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 		Branch:     "chore/deploy",
 		Provider:   ProviderClaude,
 		ModelLabel: "Claude Opus",
-		IsDemo:     true,
 		Status:     StatusRunning,
 	}
-	a.Threads = []*Thread{th}
+	setTestDemoThreads(a, th)
 	msg := &Message{ID: "m-1"}
 
-	a.applyDesktopEventForTest(th, msg, agent.Event{
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{
 		Kind:             agent.EventApproval,
 		ApprovalID:       "ap-1",
 		ApprovalHeadline: "Run git push origin chore/deploy",
@@ -351,8 +346,8 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 	// Turning off settings suppresses notifications.
 	a.NotifyApproval = false
 	a.NotifyComplete = false
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalHeadline: "Run ls"}, nil, false)
-	a.applyDesktopEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventApproval, ApprovalHeadline: "Run ls"}, nil, false)
+	a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 {
 		t.Fatalf("disabled notification settings should suppress delivery, got %d", len(*got))
 	}
@@ -360,7 +355,7 @@ func TestDesktopNotificationApprovalLocalizedAndRespectsSettings(t *testing.T) {
 
 func TestHandleNotificationClickSelectsThreadAndClosesOverlays(t *testing.T) {
 	a, _ := newNotificationTestApp("en")
-	target := a.Threads[len(a.Threads)-1]
+	target := a.threads()[len(a.threads())-1]
 	a.ShowSettings = true
 	a.ShowOnboarding = true
 

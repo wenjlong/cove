@@ -10,6 +10,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -36,7 +37,7 @@ func TestSessionImportSettings(t *testing.T) {
 			t.Cleanup(a.Close)
 			a.PrefsPath = filepath.Join(root, "prefs.json")
 			a.clearDemoData()
-			a.Threads = []*Thread{{ID: "existing", Provider: ProviderCodex, Workspace: WorkspaceWorktree, SessionID: "mock-3", WorktreePath: root}, {ID: "other", Provider: ProviderClaude, Workspace: WorkspaceQuick, SessionID: "mock-2"}}
+			setTestThreads(a, &Thread{ID: "existing", Provider: ProviderCodex, Workspace: WorkspaceWorktree, SessionID: "mock-3", WorktreePath: root}, &Thread{ID: "other", Provider: ProviderClaude, Workspace: WorkspaceQuick, SessionID: "mock-2"})
 			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}, agent.ProviderClaude: {Installed: true}}
 			a.EnabledAgents[ProviderCodex] = false
 			a.listSessions = agent.ListLocalSessions
@@ -66,7 +67,7 @@ func TestSessionImportSettings(t *testing.T) {
 			shot("offer")
 			click(a.t("history.later"))
 			prefs, err := config.Load(a.PrefsPath)
-			if err != nil || !prefs.HistoryChecked["codex"] || len(a.Threads) != 2 {
+			if err != nil || !prefs.HistoryChecked["codex"] || len(a.threads()) != 2 {
 				t.Fatalf("decline not persisted: %v", err)
 			}
 			click(a.t("history.import"))
@@ -82,9 +83,9 @@ func TestSessionImportSettings(t *testing.T) {
 			}
 			shot("picker")
 			click(a.t("history.selected"))
-			frameUntil(t, tester, "import selected", func() bool { return len(a.Threads) == 3 })
-			th := a.Threads[0]
-			if !th.isQuickChat() || th.hasGitRepo() || th.WorktreePath != "" || th.RepoID != "" || th.SessionID != "mock-2" || th.Title != "Sample 2" || len(th.Messages) != 2 || len(a.Repos) != 0 {
+			frameUntil(t, tester, "import selected", func() bool { return len(a.threads()) == 3 })
+			th := a.threads()[0]
+			if !th.isQuickChat() || th.hasGitRepo() || th.WorktreePath != "" || th.RepoID != "" || th.SessionID != "mock-2" || th.Title != "Sample 2" || len(th.Messages) != 2 || len(a.repos()) != 0 {
 				t.Fatalf("unexpected chat %#v", th)
 			}
 			wantUsage := MessageUsage{InputTokens: 10, OutputTokens: 6, TotalTokens: 16, CachedTokens: 2, ThinkingTokens: 1, ContextUsed: 7, ContextWindow: 100}
@@ -95,7 +96,7 @@ func TestSessionImportSettings(t *testing.T) {
 			click(a.t("history.import"))
 			wait()
 			click(a.t("history.all"))
-			frameUntil(t, tester, "import remaining", func() bool { return len(a.Threads) == 4 })
+			frameUntil(t, tester, "import remaining", func() bool { return len(a.threads()) == 4 })
 			prefs, err = config.Load(a.PrefsPath)
 			if err != nil {
 				t.Fatal(err)
@@ -121,7 +122,7 @@ func TestSessionImportResume(t *testing.T) {
 	runner := &captureRunner{}
 	a.Runner = runner
 	th := &Thread{ID: "mock", Provider: ProviderCodex, SessionID: "mock-id", Workspace: WorkspaceQuick, ImportedDir: new(filepath.Join(t.TempDir(), "missing")), Messages: []*Message{{ID: "mock-user", IsUser: true, Text: "Previous"}}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.openThreadInPane(a.focusedPane(), th.ID)
 	tab := a.activeTab()
 	tab.ComposerInput = "Next"
@@ -204,12 +205,13 @@ func TestSessionImportFirstEnableQueue(t *testing.T) {
 func TestSessionImportTUIMissingDir(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()
-	th := a.activeThread()
+	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	a.clearDemoData()
+	th := seedTUIThread(t, a, core.Thread{
+		ID: "th-tui-missing-dir", Title: "TUI missing dir", Branch: "feat/tui-missing-dir",
+		Workspace: "quick", Provider: "claude", SessionID: "mock", ImportedDir: new(""), Status: "ready",
+	})
 	a.loadSessionTranscript = nil
-	th.IsDemo = false
-	th.Workspace = WorkspaceQuick
-	th.SessionID = "mock"
-	th.ImportedDir = new("")
 	a.pickHistoryDir = func(string) string { return "" }
 	a.Sync()
 	tester.Frame()

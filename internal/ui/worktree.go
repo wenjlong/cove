@@ -25,8 +25,8 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 	}
 	changed := false
 	missing := make(map[string][]*Thread)
-	for _, th := range a.Threads {
-		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating || a.isRemovingWorktree(th) {
+	for _, th := range a.threads() {
+		if th.RepoID != repoID || !th.isWorktree() || !a.engineBackedThread(th) || th.WorktreeCreating || a.isRemovingWorktree(th) {
 			continue
 		}
 		path := expandHome(th.WorktreePath)
@@ -42,10 +42,10 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 		}
 		gone := resolved == ""
 		if !gone && resolved != path {
-			th.WorktreePath = resolved
-			if !th.IsDemo {
-				v := resolved
-				a.persistEngineThreadPatch(th, core.ThreadPatch{WorktreePath: &v})
+			if a.engineBackedThread(th) {
+				a.setThreadWorktreeCanonical(th, resolved)
+			} else {
+				th.WorktreePath = resolved
 			}
 			changed = true
 		}
@@ -65,8 +65,7 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 		if slices.ContainsFunc(group, a.keepWorktreeSession) {
 			continue
 		}
-		delete(a.WorktreeCardCollapsed, key)
-		delete(a.WorktreeNames, key)
+		a.deleteWorktreeSidecar(key)
 		for _, th := range group {
 			removed[th] = true
 			a.cleanupThreadState(th.ID, th.WorktreePath)
@@ -79,20 +78,17 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 	if len(removed) > 0 {
 		var removedIDs []string
 		for th := range removed {
-			if !th.IsDemo {
-				removedIDs = append(removedIDs, th.ID)
-			}
+			removedIDs = append(removedIDs, th.ID)
 		}
-		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool { return removed[th] })
-		for _, id := range removedIDs {
-			a.deleteEngineThreadRecord(id)
+		if len(removedIDs) > 0 {
+			a.deleteThreadsCanonical(removedIDs...)
 		}
 	}
 	return changed || len(removed) > 0
 }
 
 func (a *App) keepWorktreeSession(th *Thread) bool {
-	if th.Status != StatusReady || th.RunHandle != nil || th.background != nil || th.Term != nil || th.termOpening ||
+	if th.Status != StatusReady || th.RunHandle != nil || th.Term != nil || th.termOpening ||
 		th.AgentTerm != nil || th.cancelTUIStart != nil || th.tuiUsed || len(th.tasks) > 0 {
 		return true
 	}
@@ -119,7 +115,7 @@ func worktreeBase(t *Thread, repo *Repo) string {
 }
 
 func (a *App) inspectWorktreeRemoval(t *Thread) {
-	if t == nil || t.IsDemo {
+	if t == nil || !a.engineBackedThread(t) {
 		return
 	}
 	state := &a.ConfirmDelete
@@ -158,14 +154,12 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		done(git.WorktreeRemoval{}, core.ErrThreadNotFound)
 		return
 	}
-	if t.IsDemo || !t.isWorktree() {
+	if !a.engineBackedThread(t) || !t.isWorktree() {
 		remove := func() {
 			a.forgetWorktree(id)
 			done(git.WorktreeRemoval{}, nil)
 		}
-		if !a.stopBackgroundBefore(remove, t) {
-			remove()
-		}
+		remove()
 		return
 	}
 	repo := a.repoByID(t.RepoID)
@@ -178,7 +172,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		done(git.WorktreeRemoval{}, core.ErrWorktreeBusy)
 		return
 	}
-	for _, sibling := range a.Threads {
+	for _, sibling := range a.threads() {
 		if !sibling.isWorktree() || threadWorktreeKey(sibling) != key {
 			continue
 		}
@@ -203,7 +197,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 			delete(a.removingWorktrees, key)
 			// Keep sibling sessions and their history until Git removes the checkout.
 			if err == nil && a.threadByID(id) == nil {
-				for _, sibling := range a.Threads {
+				for _, sibling := range a.threads() {
 					if sibling.isWorktree() && threadWorktreeKey(sibling) == key {
 						id = sibling.ID
 						break

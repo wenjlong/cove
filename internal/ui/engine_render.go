@@ -4,8 +4,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 )
 
@@ -31,20 +33,17 @@ func uiWorkspaceModeFromCore(mode string) WorkspaceMode {
 	}
 }
 
-// applyEngineThreadView updates dst (or allocates a new UI Thread) from src while
-// preserving ephemeral desktop UI sidecars (signals, terminals, diff editor
-// buffers, markdown caches, and collapsible expand/collapse flags).
-func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
+// applyEngineThreadHeader updates thread metadata from a canonical header read
+// while preserving ephemeral desktop UI sidecars (terminals, signals, diffs,
+// and transcript composition state).
+func applyEngineThreadHeader(dst *Thread, src core.Thread) *Thread {
 	if dst == nil {
 		dst = &Thread{ID: src.ID}
 	}
 	dst.ID = src.ID
 	dst.RepoID = src.RepoID
-	// core.Thread snapshots use the custom title as their display Title. Preserve
-	// the UI's underlying generated/session title when a custom override is set.
-	if src.CustomTitle == "" || dst.Title == "" {
-		dst.Title = src.Title
-	}
+	// Canonical reads expose generated and custom titles separately.
+	dst.Title = src.Title
 	dst.CustomTitle = src.CustomTitle
 	dst.Branch = src.Branch
 	dst.BaseBranch = src.BaseBranch
@@ -58,9 +57,7 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	dst.ServiceTiers = slices.Clone(src.ServiceTiers)
 	dst.CurrentTier = src.CurrentTier
 	dst.ContextWindowID = src.ContextWindowID
-	if src.ContextOptions != nil {
-		dst.ContextOptions = src.ContextOptions
-	}
+	dst.ContextOptions = cloneContextWindowConfig(src.ContextOptions)
 	dst.ContextUsed = src.ContextUsed
 	dst.ContextWindow = src.ContextWindow
 	dst.SessionID = src.SessionID
@@ -68,6 +65,8 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	dst.Mode = src.PermissionMode
 	if src.AvailableCommands != nil {
 		dst.AvailableCommands = slices.Clone(src.AvailableCommands)
+	} else {
+		dst.AvailableCommands = nil
 	}
 	dst.Unread = src.Unread
 	dst.Pinned = src.Pinned
@@ -95,7 +94,75 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 	if !src.UpdatedAt.IsZero() {
 		dst.updatedAt = src.UpdatedAt
 	}
+	if src.TUIStartedAt != "" {
+		if ts, err := time.Parse(time.RFC3339Nano, src.TUIStartedAt); err == nil {
+			dst.tuiStartedAt = ts
+			dst.tuiUsed = true
+		}
+	}
 
+	applyEngineQueuedMessages(dst, src.QueuedMessages)
+
+	setIfDiff(dst.statusSig, dst.Status)
+	return dst
+}
+
+// applyEngineQueuedMessages projects canonical queued messages onto the
+// transient thread view while preserving matching UI-only sidecar fields.
+func applyEngineQueuedMessages(dst *Thread, queued []core.Message) {
+	if dst == nil {
+		return
+	}
+	prevQueue := make(map[string]QueuedMessage, len(dst.Queue))
+	for _, q := range dst.Queue {
+		if q.ID != "" {
+			prevQueue[q.ID] = q
+		}
+	}
+	queue := make([]QueuedMessage, 0, len(queued))
+	for _, q := range queued {
+		if prev, ok := prevQueue[q.ID]; ok {
+			if prev.Text == "" {
+				prev.Text = q.Text
+			}
+			if prev.PermissionMode == "" && q.PermissionMode != "" {
+				prev.PermissionMode = q.PermissionMode
+			}
+			if len(prev.QuotedRefs) == 0 && len(q.QuotedFiles) > 0 {
+				prev.QuotedRefs = slices.Clone(q.QuotedFiles)
+			}
+			if len(prev.Attachments) == 0 && (len(q.AttachmentFiles) > 0 || len(q.ImageFiles) > 0) {
+				for _, p := range q.ImageFiles {
+					prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
+				}
+				for _, p := range q.AttachmentFiles {
+					prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
+				}
+			}
+			queue = append(queue, prev)
+			continue
+		}
+		qm := QueuedMessage{
+			ID:             q.ID,
+			Text:           q.Text,
+			QuotedRefs:     slices.Clone(q.QuotedFiles),
+			PermissionMode: q.PermissionMode,
+		}
+		for _, p := range q.ImageFiles {
+			qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
+		}
+		for _, p := range q.AttachmentFiles {
+			qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
+		}
+		queue = append(queue, qm)
+	}
+	dst.Queue = queue
+}
+
+// applyEngineThreadView updates dst (or allocates a new UI Thread) from a full
+// canonical thread read while preserving ephemeral desktop UI sidecars.
+func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
+	dst = applyEngineThreadHeader(dst, src)
 	if src.Messages != nil {
 		prevByID := make(map[string]*Message, len(dst.Messages))
 		for _, m := range dst.Messages {
@@ -108,204 +175,195 @@ func applyEngineThreadView(dst *Thread, src core.Thread) *Thread {
 			msgs = append(msgs, applyEngineMessageView(prevByID[sm.ID], sm))
 		}
 		dst.Messages = msgs
-	}
-	if dst.background == nil {
-		var running *Message
-		for i := len(dst.Messages) - 1; i >= 0; i-- {
-			if m := dst.Messages[i]; m != nil && m.ThinkingLive {
-				running = m
-				break
+		if dst.Provider == ProviderCodex {
+			for _, m := range dst.Messages {
+				migrateCodexDirectives(m)
 			}
 		}
-		dst.runningMessage = running
 	}
-
-	if src.QueuedMessages != nil {
-		prevQueue := make(map[string]QueuedMessage, len(dst.Queue))
-		for _, q := range dst.Queue {
-			if q.ID != "" {
-				prevQueue[q.ID] = q
-			}
+	var running *Message
+	for i := len(dst.Messages) - 1; i >= 0; i-- {
+		if m := dst.Messages[i]; m != nil && m.ThinkingLive {
+			running = m
+			break
 		}
-		queue := make([]QueuedMessage, 0, len(src.QueuedMessages))
-		for _, q := range src.QueuedMessages {
-			if prev, ok := prevQueue[q.ID]; ok {
-				if prev.Text == "" {
-					prev.Text = q.Text
-				}
-				if prev.PermissionMode == "" && q.PermissionMode != "" {
-					prev.PermissionMode = q.PermissionMode
-				}
-				if len(prev.Attachments) == 0 && (len(q.AttachmentFiles) > 0 || len(q.ImageFiles) > 0) {
-					for _, p := range q.ImageFiles {
-						prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
-					}
-					for _, p := range q.AttachmentFiles {
-						prev.Attachments = append(prev.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
-					}
-				}
-				queue = append(queue, prev)
-				continue
-			}
-			qm := QueuedMessage{
-				ID:             q.ID,
-				Text:           q.Text,
-				PermissionMode: q.PermissionMode,
-			}
-			for _, p := range q.ImageFiles {
-				qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: true})
-			}
-			for _, p := range q.AttachmentFiles {
-				qm.Attachments = append(qm.Attachments, Attachment{Name: filepath.Base(p), Path: p, IsImage: false})
-			}
-			queue = append(queue, qm)
-		}
-		dst.Queue = queue
 	}
-
-	setIfDiff(dst.statusSig, dst.Status)
+	dst.runningMessage = running
 	return dst
 }
 
-// renderEngineApprovalRequested ensures an inline ApprovalCard exists for a
-// pending core.Approval emitted by Engine.
-func renderEngineApprovalRequested(th *Thread, ap core.Approval) {
-	if th == nil || ap.ID == "" {
+// applyEngineMessageApprovals rebuilds persisted approval history from the
+// canonical transcript while preserving matching card pointers for in-place
+// state reconciliation.
+func applyEngineMessageApprovals(dst *Message, saved []config.SavedApproval) {
+	if dst == nil {
 		return
 	}
-	if len(th.Messages) == 0 {
-		return
-	}
-	for _, m := range th.Messages {
-		if m == nil {
-			continue
-		}
-		for _, card := range m.Approvals {
-			if card != nil && (card.ID == ap.ID || (ap.HookApprovalID != "" && card.HookApprovalID == ap.HookApprovalID)) {
-				return
+	if len(saved) == 0 {
+		kept := dst.Approvals[:0]
+		for _, card := range dst.Approvals {
+			if card != nil && card.State == ApprovalPending {
+				kept = append(kept, card)
 			}
 		}
-	}
-	last := th.Messages[len(th.Messages)-1]
-	if last == nil {
+		if len(kept) == 0 {
+			dst.Approvals = nil
+		} else {
+			dst.Approvals = kept
+		}
 		return
 	}
-	var params []ApprovalParam
-	if ap.Command != "" {
-		params = append(params, ApprovalParam{Key: "command", Value: ap.Command})
-	}
-	last.Approvals = append(last.Approvals, &ApprovalCard{
-		ID:             ap.ID,
-		HookApprovalID: ap.HookApprovalID,
-		Headline:       ap.Command,
-		Params:         params,
-		State:          ApprovalPending,
-	})
-	th.Status = StatusWaiting
-	setIfDiff(th.statusSig, th.Status)
-	th.refreshRequestStatus()
-}
-
-// renderReposFromEngine updates non-demo repos in App.Repos from core.Engine
-// while keeping all demo fixtures intact.
-func (a *App) renderReposFromEngine(repos []core.Repo) {
-	if a == nil {
-		return
-	}
-	prevByID := make(map[string]Repo, len(a.Repos))
-	var demos []Repo
-	for _, r := range a.Repos {
-		if r.IsDemo {
-			demos = append(demos, r)
+	existing := dst.Approvals
+	used := make([]bool, len(existing))
+	next := make([]*ApprovalCard, 0, len(saved))
+	for _, entry := range saved {
+		var state ApprovalState
+		switch entry.Decision {
+		case "approved", "always_allowed":
+			state = ApprovalApproved
+		case "denied":
+			state = ApprovalDenied
+		case "cancelled":
+			state = ApprovalCancelled
+		default:
 			continue
 		}
-		prevByID[r.ID] = r
+		matchIdx := -1
+		for i, card := range existing {
+			if used[i] || card == nil {
+				continue
+			}
+			if entry.ToolID != "" && card.ToolID == entry.ToolID {
+				matchIdx = i
+				break
+			}
+		}
+		if matchIdx < 0 && entry.Headline != "" {
+			for i, card := range existing {
+				if used[i] || card == nil {
+					continue
+				}
+				if card.Headline == entry.Headline {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx >= 0 {
+			card := existing[matchIdx]
+			used[matchIdx] = true
+			card.State = state
+			if card.Headline == "" {
+				card.Headline = entry.Headline
+			}
+			if card.ToolID == "" {
+				card.ToolID = entry.ToolID
+			}
+			next = append(next, card)
+			continue
+		}
+		next = append(next, &ApprovalCard{
+			ToolID: entry.ToolID, Headline: entry.Headline, State: state,
+		})
 	}
-	next := make([]Repo, 0, len(repos)+len(demos))
-	for _, cr := range repos {
-		ui := prevByID[cr.ID]
-		ui.ID = cr.ID
-		ui.Name = cr.Name
-		ui.Path = cr.Path
-		ui.BaseBranch = cr.BaseBranch
-		ui.CurrentBranch = cr.CurrentBranch
-		ui.DetachedHead = cr.DetachedHead
-		ui.Branches = slices.Clone(cr.Branches)
-		ui.NonGit = cr.NonGit
-		ui.SubRepos = slices.Clone(cr.SubRepos)
-		ui.RemoteHost = cr.RemoteHost
-		ui.RemoteSlug = cr.RemoteSlug
-		ui.AvatarPath = cr.AvatarPath
-		ui.Pinned = cr.Pinned
-		ui.ExternalSource = cr.ExternalSource
-		ui.ExternalID = cr.ExternalID
-		ui.IsDemo = false
-		next = append(next, ui)
-	}
-	next = append(next, demos...)
-	a.Repos = next
+	dst.Approvals = next
 }
 
-// removeRenderedThreads removes deleted real thread IDs from App.Threads and
-// closes any open tabs referencing them.
-func (a *App) removeRenderedThreads(ids []string) {
-	if a == nil || len(ids) == 0 {
+// applyThreadPendingApprovals projects the canonical unresolved approval
+// gates onto the thread view. Pending cards not backed by a canonical gate are
+// removed; matching existing cards are updated in place.
+func applyThreadPendingApprovals(th *Thread, pending []core.Approval) {
+	if th == nil {
 		return
 	}
-	drop := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if id != "" {
-			drop[id] = true
+	byKey := make(map[string]bool, len(pending)*2)
+	for _, ap := range pending {
+		if ap.ID != "" {
+			byKey[ap.ID] = true
+		}
+		if ap.HookApprovalID != "" {
+			byKey[ap.HookApprovalID] = true
 		}
 	}
-	a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool {
-		return th != nil && !th.IsDemo && drop[th.ID]
-	})
-	for _, id := range ids {
-		if a.ActiveThreadID == id {
-			a.ActiveThreadID = ""
-		}
-	}
-}
-
-// renderEngineApprovalResolved applies a resolved core.Approval decision onto any
-// matching inline ApprovalCard (matched by ID or HookApprovalID).
-func renderEngineApprovalResolved(th *Thread, ap core.Approval) bool {
-	if th == nil || ap.Decision == "" {
-		return false
-	}
-	targetState := ApprovalApproved
-	outcome := "approved"
-	if ap.Decision == "denied" {
-		targetState = ApprovalDenied
-		outcome = "denied"
-	}
-	updated := false
+	existing := make(map[string]*ApprovalCard)
 	for _, m := range th.Messages {
 		if m == nil {
 			continue
 		}
+		kept := m.Approvals[:0]
 		for _, card := range m.Approvals {
 			if card == nil {
 				continue
 			}
-			if card.ID == ap.ID ||
-				(ap.HookApprovalID != "" && card.HookApprovalID == ap.HookApprovalID) ||
-				(card.HookApprovalID != "" && card.HookApprovalID == ap.ID) {
-				if card.State != targetState {
-					card.State = targetState
-					if tool := approvalTool(m, card); tool != nil {
-						tool.Approval = outcome
-					}
-					updated = true
+			if card.State != ApprovalPending {
+				kept = append(kept, card)
+				continue
+			}
+			if byKey[card.ID] || card.HookApprovalID != "" && byKey[card.HookApprovalID] {
+				existing[card.ID] = card
+				if card.HookApprovalID != "" {
+					existing[card.HookApprovalID] = card
 				}
+				kept = append(kept, card)
 			}
 		}
+		m.Approvals = kept
 	}
-	if updated {
-		th.refreshRequestStatus()
+	if len(th.Messages) == 0 {
+		return
 	}
-	return updated
+	for _, ap := range pending {
+		if ap.ID == "" {
+			continue
+		}
+		if existing[ap.ID] != nil {
+			existing[ap.ID].State = ApprovalPending
+			continue
+		}
+		target := th.Messages[len(th.Messages)-1]
+		for _, m := range th.Messages {
+			if m != nil && ap.MessageID != "" && m.ID == ap.MessageID {
+				target = m
+				break
+			}
+		}
+		if target == nil {
+			continue
+		}
+		var params []ApprovalParam
+		if ap.Command != "" {
+			params = append(params, ApprovalParam{Key: "command", Value: ap.Command})
+		}
+		headline := ap.Command
+		if headline == "" {
+			headline = ap.ToolName
+		}
+		card := &ApprovalCard{
+			ID:             ap.ID,
+			HookApprovalID: ap.HookApprovalID,
+			ToolID:         ap.ToolID,
+			Headline:       headline,
+			Params:         params,
+			State:          ApprovalPending,
+		}
+		target.Approvals = append(target.Approvals, card)
+		existing[ap.ID] = card
+		if ap.HookApprovalID != "" {
+			existing[ap.HookApprovalID] = card
+		}
+	}
+}
+
+// renderReposFromWorkspace touches repository Sidecars for the current
+// workspace index. Repository views themselves are composed transiently on
+// render from workspace reads plus Sidecars by repo ID.
+func (a *App) renderReposFromWorkspace() {
+	if a == nil {
+		return
+	}
+	for _, repo := range a.repos() {
+		a.sidecarStore().repo(repo.ID)
+	}
 }
 
 // applyEngineMessageView updates dst (or allocates a new UI Message) from src while
@@ -314,6 +372,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	if dst == nil {
 		dst = &Message{ID: src.ID}
 	}
+	dst.syncEphemeralSidecar()
 	dst.ID = src.ID
 	dst.IsUser = src.Role == "user"
 	dst.Text = src.Text
@@ -324,28 +383,64 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 	dst.outcome = agent.TurnOutcome(src.Outcome)
 	dst.WorkDuration = src.WorkDuration
 	dst.timelineRecorded = src.TimelineRecorded()
-	if src.BackgroundRun != nil {
-		run := *src.BackgroundRun
-		dst.backgroundRun = &run
-	}
-	if len(src.Approvals) > 0 && len(dst.Approvals) == 0 {
-		for _, saved := range src.Approvals {
-			var state ApprovalState
-			switch saved.Decision {
-			case "approved":
-				state = ApprovalApproved
-			case "denied":
-				state = ApprovalDenied
-			case "cancelled":
-				state = ApprovalCancelled
-			default:
-				continue
-			}
-			dst.Approvals = append(dst.Approvals, &ApprovalCard{
-				ToolID: saved.ToolID, Headline: saved.Headline, State: state,
-			})
+	if src.Outcome == string(agent.TurnFailed) && dst.lastError == "" {
+		if i := strings.LastIndex(src.Text, "\n\nError: "); i >= 0 {
+			dst.lastError = src.Text[i+len("\n\nError: "):]
+		} else if trimmed, ok := strings.CutPrefix(src.Text, "Error: "); ok {
+			dst.lastError = trimmed
 		}
 	}
+	if len(src.ChangedFiles) > 0 {
+		paths := make([]string, 0, len(src.ChangedFiles))
+		files := make([]*DiffFile, 0, len(src.ChangedFiles))
+		prevFiles := make(map[string]*DiffFile)
+		if dst.InlineDiff != nil {
+			for _, f := range dst.InlineDiff.Files {
+				if f != nil && f.Path != "" {
+					prevFiles[f.Path] = f
+				}
+			}
+		}
+		if dst.sidecar != nil && dst.sidecar.InlineDiff != nil {
+			for _, f := range dst.sidecar.InlineDiff.Files {
+				if f != nil && f.Path != "" {
+					if _, ok := prevFiles[f.Path]; !ok {
+						prevFiles[f.Path] = f
+					}
+				}
+			}
+		}
+		for _, cf := range src.ChangedFiles {
+			paths = append(paths, cf.Path)
+			file := prevFiles[cf.Path]
+			if file == nil {
+				file = &DiffFile{Path: cf.Path}
+			}
+			file.Name = cf.Name
+			file.Path = cf.Path
+			file.ChangeKind = cf.ChangeKind
+			file.Added = cf.Added
+			file.Deleted = cf.Deleted
+			files = append(files, file)
+		}
+		collapsed := dst.InlineDiff != nil && dst.InlineDiff.Collapsed
+		prevBlock := dst.InlineDiff
+		if prevBlock == nil && dst.sidecar != nil {
+			prevBlock = dst.sidecar.InlineDiff
+		}
+		block := &InlineDiffBlock{Paths: paths, Files: files, Collapsed: collapsed}
+		if prevBlock != nil {
+			block.Active = prevBlock.Active
+			block.listScroll = prevBlock.listScroll
+		}
+		dst.InlineDiff = block
+		if dst.sidecar != nil {
+			dst.sidecar.InlineDiff = block
+			dst.sidecar.mirrorInlineDiff = block
+			dst.sidecar.InlineDiffCollapsed = collapsed
+		}
+	}
+	applyEngineMessageApprovals(dst, src.Approvals)
 
 	if len(src.ReasoningSteps) > 0 || src.ReasoningDuration != "" {
 		open := dst.Reasoning != nil && dst.Reasoning.Open
@@ -393,6 +488,7 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 			if it == nil {
 				it = &ToolCallItem{ID: tl.ID}
 			}
+			it.sidecar = dst.sidecar
 			it.ID = tl.ID
 			it.ParentID = tl.ParentID
 			it.Kind = tl.Kind
@@ -466,40 +562,131 @@ func applyEngineMessageView(dst *Message, src core.Message) *Message {
 
 	renderEngineQuestions(dst, src)
 
+	dst.applyEphemeralSidecar()
 	dst.syncSignals()
 	return dst
 }
 
-// renderEngineQuestions projects Engine-owned questionnaires onto UI question
-// cards while preserving in-progress selection state and historical cards.
+// migrateCodexDirectives cleans legacy persisted Codex ::browser-complete
+// directives into work-log status rows.
+func migrateCodexDirectives(m *Message) {
+	if m == nil || m.IsUser || !strings.Contains(m.Text, "::") {
+		return
+	}
+	clean, dirs := agent.ExtractCodexDirectives(m.Text)
+	if len(dirs) == 0 {
+		return
+	}
+	m.Text = clean
+	for _, d := range dirs {
+		if d.Title == "" {
+			continue
+		}
+		if m.Tools == nil {
+			m.Tools = &ToolCallGroup{}
+		}
+		if !slices.ContainsFunc(m.Tools.Items, func(it *ToolCallItem) bool {
+			return it != nil && it.Kind == "status" && it.Label == d.Title
+		}) {
+			m.Tools.Items = append(m.Tools.Items, &ToolCallItem{
+				ID:    "status-" + d.Title,
+				Kind:  "status",
+				Label: d.Title,
+			})
+		}
+	}
+	updateToolGroupLabel(m.Tools)
+}
+
+// renderEngineQuestions projects canonical pending questionnaires and saved
+// question history onto transient UI cards. Cards are derived only from the
+// Engine read value; existing pending cards keep user selection state.
 func renderEngineQuestions(dst *Message, src core.Message) {
 	if dst == nil {
 		return
 	}
-	existing := make(map[string]*QuestionCardState)
+	existingByID := make(map[string]*QuestionCardState)
 	for _, card := range dst.LiveQuestions {
 		if card == nil {
 			continue
 		}
 		if card.engineQuestionID != "" {
-			existing[card.engineQuestionID] = card
-		}
-		if card.ReplyAsMessage {
-			existing[questionCardID(dst, card)] = card
+			existingByID[card.engineQuestionID] = card
+		} else if card.ID != "" || card.QuestionID != "" {
+			existingByID[questionCardID(dst, card)] = card
 		}
 	}
-	if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
-		existing[dst.Questions.engineQuestionID] = dst.Questions
+	if dst.Questions != nil {
+		if dst.Questions.engineQuestionID != "" {
+			existingByID[dst.Questions.engineQuestionID] = dst.Questions
+		} else if dst.Questions.ID != "" || dst.Questions.QuestionID != "" {
+			existingByID[questionCardID(dst, dst.Questions)] = dst.Questions
+		}
 	}
-	buildCard := func(q core.Questionnaire) *QuestionCardState {
-		card := existing[q.ID]
+	if len(src.QuestionHistory) == 0 && len(src.Questions) == 0 {
+		// No canonical question state on this message: drop any non-canonical
+		// card state instead of repairing it from the UI transcript.
+		if dst.Questions != nil && dst.Questions.engineQuestionID != "" {
+			dst.Questions = nil
+		}
+		dst.LiveQuestions = nil
+		return
+	}
+
+	cardFor := func(id string, items []agent.QuestionItem) *QuestionCardState {
+		card := existingByID[id]
 		if card == nil {
-			card = newQuestionCardState(q.Items, true)
+			card = newQuestionCardState(items, true)
 		} else {
-			// Refresh items while retaining the user's current selections.
-			card.Questions = slices.Clone(q.Items)
+			card.Questions = slices.Clone(items)
 			card.ensureAnswerSlices()
 		}
+		return card
+	}
+
+	var live []*QuestionCardState
+	var primary *QuestionCardState
+	// Historical cards are always read-only transcript records.
+	for _, h := range src.QuestionHistory {
+		card := cardFor(h.ID, h.Items)
+		card.engineQuestionID = h.ID
+		card.Structured = true
+		card.Parsed = true
+		card.engineCanCancel = false
+		card.ReplyAsMessage = h.Async
+		card.BeforeText, card.AfterText = "", ""
+		card.SourceText = h.Echo
+		if h.Offset > 0 {
+			card.SourceEnd = h.Offset
+		}
+		if h.Async {
+			card.ID = strings.TrimPrefix(h.ID, dst.ID+"-")
+			if card.SourceText == "" {
+				card.SourceText = h.Echo
+			}
+		} else if strings.HasSuffix(h.ID, "-text") {
+			if card.SourceText == "" {
+				card.SourceText = src.Text
+			}
+		}
+		card.Responder = nil
+		if h.Skipped {
+			card.setAnswers(nil, true)
+		} else {
+			card.setAnswers(h.Answers, false)
+			card.Submitted = h.Submitted || !h.Skipped
+			card.Skipped = false
+		}
+		card.Collapsed = true
+		if !h.Async && strings.HasSuffix(h.ID, "-text") {
+			primary = card
+			continue
+		}
+		live = append(live, card)
+	}
+	// Pending cards come from the canonical Questionnaire list.
+	for _, q := range src.Questions {
+		card := cardFor(q.ID, q.Items)
 		card.engineQuestionID = q.ID
 		card.Structured = true
 		card.Parsed = true
@@ -516,8 +703,10 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 		if q.Echo != "" {
 			card.SourceText = q.Echo
 		}
-		if card.ReplyAsMessage {
+		if q.Async {
 			card.ID = strings.TrimPrefix(q.ID, dst.ID+"-")
+		}
+		if card.ReplyAsMessage {
 			if card.SourceText == "" {
 				card.SourceText = q.Echo
 			}
@@ -526,109 +715,62 @@ func renderEngineQuestions(dst *Message, src core.Message) {
 		} else if q.RunnerID != "" {
 			card.QuestionID = q.RunnerID
 		}
-		return card
-	}
-	wanted := make(map[string]bool, len(src.Questions))
-	var live []*QuestionCardState
-	for _, card := range dst.LiveQuestions {
-		if card != nil && card.engineQuestionID == "" {
-			live = append(live, card)
-		}
-	}
-	for _, q := range src.Questions {
-		wanted[q.ID] = true
-		card := buildCard(q)
+		card.Submitted, card.Skipped = false, false
 		if !q.Async && (!q.HasResponder || strings.HasSuffix(q.ID, "-text")) {
-			dst.Questions = card
+			primary = card
 			continue
 		}
-		if !slices.Contains(live, card) {
-			live = append(live, card)
-		}
+		live = append(live, card)
 	}
-	// Keep historical Engine question cards visible after resolution.
-	for _, card := range dst.LiveQuestions {
-		if card == nil || card.engineQuestionID == "" || wanted[card.engineQuestionID] {
-			continue
-		}
-		if !card.Submitted && !card.Skipped {
-			card.Skipped = true
-			clear(card.Answers)
-		}
-		card.Responder = nil
-		card.backgroundPending = false
-		if !slices.Contains(live, card) {
-			live = append(live, card)
-		}
+	if primary != nil {
+		dst.Questions = primary
+	} else {
+		dst.Questions = nil
 	}
 	dst.LiveQuestions = live
-	// Legacy UI-built async cards mirrored into Engine have no engineQuestionID.
-	// Once the canonical question disappears, keep the card visible as answered.
-	for _, card := range dst.LiveQuestions {
-		if card == nil || card.engineQuestionID != "" || !card.ReplyAsMessage || card.Submitted || card.Skipped {
-			continue
-		}
-		if !wanted[questionCardID(dst, card)] {
-			card.Submitted = true
-		}
-	}
-	if dst.Questions != nil && dst.Questions.engineQuestionID != "" && !wanted[dst.Questions.engineQuestionID] {
-		if !dst.Questions.Submitted && !dst.Questions.Skipped {
-			dst.Questions.Skipped = true
-			clear(dst.Questions.Answers)
-		}
-		dst.Questions.Responder = nil
-		dst.Questions.backgroundPending = false
-	}
 }
 
-// renderThreadFromEngine renders a single real thread (including full message
-// transcript) from App.Engine into App.Threads while preserving UI sidecars.
-// Demo fixture threads are never modified or removed.
-func (a *App) renderThreadFromEngine(threadID string) bool {
-	if a == nil || a.Engine == nil || threadID == "" {
-		return false
-	}
-	src, err := a.Engine.ThreadByID(threadID)
-	if err != nil {
-		return false
-	}
-	for i, th := range a.Threads {
-		if th != nil && th.ID == threadID {
-			if th.IsDemo {
-				return false
-			}
-			a.Threads[i] = applyEngineThreadView(th, src)
-			return true
-		}
-	}
-	a.Threads = append([]*Thread{applyEngineThreadView(nil, src)}, a.Threads...)
-	return true
-}
-
-// renderThreadsFromEngine renders all real threads from App.Engine into
-// App.Threads while preserving existing UI sidecars and all IsDemo fixtures.
-func (a *App) renderThreadsFromEngine() {
-	if a == nil || a.Engine == nil {
+// syncThreadStatusFromWorkspace projects the committed canonical status onto
+// the transient view after a UI-local side effect that cannot change status.
+func (a *App) syncThreadStatusFromWorkspace(th *Thread) {
+	if a == nil || th == nil || th.ID == "" {
 		return
 	}
-	snap := a.Engine.Snapshot()
-	prevByID := make(map[string]*Thread, len(a.Threads))
-	var demos []*Thread
-	for _, th := range a.Threads {
-		if th == nil {
-			continue
-		}
-		if th.IsDemo {
-			demos = append(demos, th)
-			continue
-		}
-		prevByID[th.ID] = th
+	header, err := a.workspaceReader().ThreadHeaderByID(th.ID)
+	if err != nil {
+		return
 	}
-	next := make([]*Thread, 0, len(snap.Threads)+len(demos))
-	for _, st := range snap.Threads {
-		next = append(next, applyEngineThreadView(prevByID[st.ID], st))
+	next := uiThreadStatusFromCore(header.Status)
+	th.Status = next
+	if cur := a.threadByID(th.ID); cur != nil && cur != th {
+		cur.Status = next
 	}
-	next = append(next, demos...)
-	a.Threads = next
+}
+
+// renderThreadFromEngine refreshes one canonical thread's transient UI view
+// from the workspace read seam using revision-driven per-ID pulls.
+func (a *App) renderThreadFromEngine(threadID string) bool {
+	if a == nil || threadID == "" {
+		return false
+	}
+	return a.syncThreadView(threadID, false) != nil
+}
+
+// reloadThreadFromEngine force-reloads one thread's canonical fields and
+// transcript from the workspace read seam (used to restore the last committed
+// canonical value after a failed mutation).
+func (a *App) reloadThreadFromEngine(threadID string) bool {
+	if a == nil || threadID == "" {
+		return false
+	}
+	return a.syncThreadView(threadID, true) != nil
+}
+
+// renderThreadsFromEngine refreshes transient thread views from per-ID
+// workspace reads, skipping unchanged thread revisions.
+func (a *App) renderThreadsFromEngine() {
+	if a == nil {
+		return
+	}
+	a.syncThreadViewRevisions()
 }

@@ -9,6 +9,16 @@ func (a *App) ensureEngine() *core.Engine {
 	return a.ensureEngineWithHooks(false)
 }
 
+func (a *App) engineSnapshot() *core.Engine {
+	if a == nil {
+		return nil
+	}
+	a.engineMu.Lock()
+	eng := a.Engine
+	a.engineMu.Unlock()
+	return eng
+}
+
 func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	if a == nil {
 		return nil
@@ -16,19 +26,26 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.engineMu.Lock()
 	if a.Engine != nil {
 		eng := a.Engine
+		if a.Runner != nil {
+			eng.SetRunner(a.Runner)
+		}
 		a.engineMu.Unlock()
 		if enableHookServer && eng.HookServer() == nil {
 			_ = eng.EnsureHookServer(a.HookPort)
 		}
 		return eng
 	}
+	initialPrefs := a.engineInitialPrefs()
+	a.hydratePrefs = nil
 	bus := a.ensureRemoteBus()
 	eng, err := core.NewEngine(core.Options{
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
+		InitialPrefs:           initialPrefs,
 		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
 		DisableDefaultRunner:   a.Runner == nil,
+		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,
 		HookPort:               a.HookPort,
 		HostName:               a.WorkspaceName,
@@ -47,7 +64,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		DiffObserver:           a.onEngineDiffChanges,
 		DiffThrottle:           throttleDiffWorkerForEngine,
 		DeltaCoalesceWindow:    a.engineDeltaCoalesceWindow,
-		SessionCacheGeneration: a.background.sessionCacheGeneration,
+		SessionCacheGeneration: a.backgroundSessionCacheGeneration(),
 		OnTurnStart:            a.onEngineTurnStart,
 		OnTurnFinish:           a.onEngineTurnFinish,
 		OnPlan:                 a.onEnginePlan,
@@ -61,7 +78,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	}
 	a.Engine = eng
 	a.engineMu.Unlock()
+	a.workspaceAdapter().setEngine(eng)
 	a.configureEnginePersistence(eng)
-	a.muteEngineEcho(func() { a.seedEngineFromDesktopState(eng) })
 	return eng
 }

@@ -10,15 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (th *Thread) setModelID(id string) {
-	if th.ModelID != id {
-		th.ServiceTier = ""
-		th.ServiceTiers = nil
-		th.CurrentTier = ""
-	}
-	th.ModelID = id
-}
-
 // A staged handoff can still be cancelled. Keep the original thread untouched until send.
 func (tab *ChatTab) composerTier(th *Thread) *string {
 	if tab.pendingSwitch != nil {

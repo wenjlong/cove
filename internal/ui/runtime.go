@@ -26,6 +26,13 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
+func (a *App) setPreventSleep(on bool) {
+	a.PreventSleep = on
+	if runner, ok := a.Runner.(interface{ SetPreventSleep(bool) }); ok {
+		runner.SetPreventSleep(on)
+	}
+}
+
 // PrepareLiveWorkspace strips sample demo fixtures before window creation so
 // the first desktop frame never flashes mock repos, while letting
 // EnableLiveRuntime defer CLI/PATH probing until after the window is visible.
@@ -55,13 +62,13 @@ func (a *App) EnableLiveRuntime() {
 		// one-shot reminders run even before the user visits the Bots view.
 		a.ensureBotsManager()
 	}
-	for _, r := range a.Repos {
-		if !r.IsDemo {
+	for _, r := range a.repos() {
+		if a.engineBackedRepo(r) {
 			a.syncRealRepoAsync(r)
 		}
 	}
-	for _, th := range a.Threads {
-		if !th.IsDemo && a.threadHasGitDiffs(th) {
+	for _, th := range a.threads() {
+		if a.engineBackedThread(th) && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -72,28 +79,18 @@ func (a *App) EnableLiveRuntime() {
 	}
 }
 
-// clearDemoData strips any seeded mock repositories and threads so live
-// desktop sessions always reflect real local Git state only.
+// clearDemoData strips UI-local Demo Fixtures through the active workspace
+// adapter and reconciles views, tabs, selection, and Sidecars against the
+// canonical workspace index so live desktop sessions reflect real state only.
 func (a *App) clearDemoData() {
-	var realRepos []Repo
-	for _, r := range a.Repos {
-		if !r.IsDemo {
-			realRepos = append(realRepos, r)
-		}
-	}
-	var realThreads []*Thread
-	for _, th := range a.Threads {
-		if !th.IsDemo {
-			realThreads = append(realThreads, th)
-		}
-	}
-	hadDemo := len(realRepos) != len(a.Repos) || len(realThreads) != len(a.Threads)
-	if !hadDemo {
+	if a == nil {
 		return
 	}
-	a.Repos = realRepos
-	a.Threads = realThreads
-	a.resetChatPanes()
+	ws := a.workspaceAdapter()
+	if ws == nil || !ws.ClearDemoFixtures() {
+		return
+	}
+	a.reconcileWorkspaceInvalidation(true)
 	a.Sync()
 }
 
@@ -105,11 +102,15 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	if current == nil || current.Path != repo.Path {
 		return
 	}
-	current.scanSeq++
-	seq := current.scanSeq
+	sc := a.sidecarStore().repo(repo.ID)
+	if sc == nil {
+		return
+	}
+	sc.ScanSeq++
+	seq := sc.ScanSeq
 	paths := make(map[string]string)
-	for _, th := range a.Threads {
-		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
+	for _, th := range a.threads() {
+		if th.RepoID == repo.ID && th.isWorktree() && a.engineBackedThread(th) && !th.WorktreeCreating {
 			path := expandHome(th.WorktreePath)
 			paths[path] = path
 		}
@@ -153,20 +154,27 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 		subRels := repoSubRepoRels(info)
 		a.runOnUI(func() {
 			r := a.repoByID(repo.ID)
-			if r == nil || r.Path != repo.Path || r.scanSeq != seq {
+			if r == nil || r.Path != repo.Path {
 				return
 			}
-			changed := r.RemoteHost != info.RemoteHost || r.RemoteSlug != info.RemoteSlug ||
-				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels) ||
-				r.BaseBranch != info.BaseBranch
-			// Scans refresh Git metadata. The saved name may come from an import or a user.
-			if r.Name == "" {
-				r.Name = info.Name
+			if sc := a.sidecarStore().repo(repo.ID); sc == nil || sc.ScanSeq != seq {
+				return
 			}
-			r.BaseBranch, r.Branches = info.BaseBranch, info.Branches
-			r.CurrentBranch, r.DetachedHead = info.CurrentBranch, info.DetachedHead
-			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
-			r.NonGit, r.SubRepos = !info.IsGit, subRels
+			cr, err := a.workspaceReader().RepoByID(repo.ID)
+			if err != nil {
+				return
+			}
+			changed := cr.RemoteHost != info.RemoteHost || cr.RemoteSlug != info.RemoteSlug ||
+				cr.NonGit != !info.IsGit || !slices.Equal(cr.SubRepos, subRels) ||
+				cr.BaseBranch != info.BaseBranch
+			// Scans refresh Git metadata. The saved name may come from an import or a user.
+			if cr.Name == "" {
+				cr.Name = info.Name
+			}
+			cr.BaseBranch, cr.Branches = info.BaseBranch, info.Branches
+			cr.CurrentBranch, cr.DetachedHead = info.CurrentBranch, info.DetachedHead
+			cr.RemoteHost, cr.RemoteSlug = info.RemoteHost, info.RemoteSlug
+			cr.NonGit, cr.SubRepos = !info.IsGit, subRels
 			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
 				changed = true
 			}
@@ -181,24 +189,35 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					RepoID:       repo.ID,
 					Title:        wt.Branch,
 					Branch:       wt.Branch,
-					BaseBranch:   r.BaseBranch,
+					BaseBranch:   cr.BaseBranch,
 					WorktreePath: wt.Path,
 					Provider:     defModel.Provider,
 					ModelLabel:   defModel.Label,
 					Mode:         a.defaultModeFor(defModel.Provider),
 					Status:       StatusReady,
-					IsDemo:       false,
 				}
-				a.Threads = append(a.Threads, th)
-				a.registerEngineThread(th)
+				a.publishNewThread(th, threadCreationInput{
+					ID:             th.ID,
+					RepoID:         th.RepoID,
+					Title:          th.Title,
+					Branch:         th.Branch,
+					BaseBranch:     th.BaseBranch,
+					WorktreePath:   th.WorktreePath,
+					Workspace:      string(WorkspaceWorktree),
+					Provider:       string(th.Provider),
+					ModelLabel:     th.ModelLabel,
+					PermissionMode: string(th.Mode),
+					Status:         "ready",
+				})
 				a.refreshThreadDiffsAsync(th, nil, false)
 				changed = true
 			}
 			if changed {
-				if a.Engine != nil && !r.IsDemo {
-					a.Engine.UpsertRepo(engineRepoRecord(*r))
+				if _, err := a.upsertRepoCanonical(cr); err != nil {
+					_ = err
 				}
 				a.savePreferences()
+				a.markSidebar()
 			}
 			a.discoverPRs(repo.ID)
 		})
@@ -208,12 +227,12 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 // refreshRepoWorktrees rescans branches, linked Git worktrees, child repos, and
 // active diffs for a repository or workspace folder on demand from the sidebar header.
 func (a *App) refreshRepoWorktrees(repo Repo) {
-	if repo.IsDemo {
+	if !a.engineBackedRepo(repo) {
 		return
 	}
 	a.syncRealRepoAsync(repo)
-	for _, th := range a.Threads {
-		if th.RepoID == repo.ID && !th.IsDemo && a.threadHasGitDiffs(th) {
+	for _, th := range a.threads() {
+		if th.RepoID == repo.ID && a.engineBackedThread(th) && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -221,7 +240,7 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 
 func (a *App) hasWorktreePath(p string) bool {
 	target := filepath.Clean(expandHome(p))
-	for _, th := range a.Threads {
+	for _, th := range a.threads() {
 		if filepath.Clean(expandHome(th.WorktreePath)) == target {
 			return true
 		}
@@ -306,7 +325,8 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 	}
 	permissions := core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
 	sentExtra := extraThreadID == ""
-	for _, th := range a.Threads {
+	ws := a.workspaceMutator()
+	for _, th := range a.threads() {
 		if th == nil || th.Provider != prov {
 			continue
 		}
@@ -314,11 +334,11 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 			if th.ID == extraThreadID {
 				sentExtra = true
 			}
-			a.muteEngineEcho(func() { a.Engine.UpdateThreadPermissions(th.ID, permissions) })
+			ws.UpdateThreadPermissions(th.ID, permissions)
 		}
 	}
 	if !sentExtra {
-		a.muteEngineEcho(func() { a.Engine.UpdateThreadPermissions(extraThreadID, permissions) })
+		ws.UpdateThreadPermissions(extraThreadID, permissions)
 	}
 }
 
@@ -645,7 +665,7 @@ func (a *App) handlePickedDirectory(info git.RepoInfo) {
 		a.syncRealRepoAsync(repo)
 	}
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+	a.selectTabRepo(tab, repo.ID)
 	if repo.NonGit {
 		tab.NewSessionMode = NewSessionMainRepo
 		tab.NewBranchIdx = 0
@@ -716,7 +736,7 @@ func (a *App) confirmFolderImportAsWorkspace() {
 	repo := a.registerRealRepo(info)
 	a.savePreferences()
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+	a.selectTabRepo(tab, repo.ID)
 	tab.NewSessionMode = NewSessionMainRepo
 	tab.NewBranchIdx = 0
 	tab.clearWorktreeTarget()
@@ -738,7 +758,7 @@ func (a *App) confirmFolderImportSubRepos() {
 	}
 	a.FolderImport.Open = false
 
-	// Register in reverse order so the top of a.Repos preserves sorted discovery order.
+	// Register in reverse order so canonical Engine order preserves sorted discovery order.
 	var first Repo
 	for i := len(chosen) - 1; i >= 0; i-- {
 		r := a.registerRealRepo(chosen[i])
@@ -751,7 +771,7 @@ func (a *App) confirmFolderImportSubRepos() {
 	}
 	a.savePreferences()
 	tab := a.openBlankTab(a.focusedPane())
-	tab.NewRepoIdx = a.repoIndexByID(first.ID)
+	a.selectTabRepo(tab, first.ID)
 	tab.NewSessionMode = NewSessionWorktree
 	tab.NewBranchIdx = a.preferredBranchIndex(first)
 	tab.clearWorktreeTarget()
@@ -783,63 +803,78 @@ func (a *App) AddLocalRepo(dir string) (*Repo, error) {
 }
 
 func (a *App) registerRealRepo(info git.RepoInfo) Repo {
-	// If the workspace only had seeded preview repos, replace them cleanly once
+	// If the workspace only had seeded preview fixtures, replace them cleanly once
 	// the user attaches their first real repository or folder.
-	allDemo := len(a.Repos) > 0
-	for _, r := range a.Repos {
-		if !r.IsDemo {
+	repos := a.repos()
+	allDemo := len(repos) > 0
+	for _, r := range repos {
+		if a.engineBackedRepo(r) {
 			allDemo = false
 			break
 		}
 	}
 	if allDemo {
-		a.Repos = nil
-		a.Threads = nil
 		a.ActiveThreadID = ""
+		a.clearDemoData()
 	}
 
 	subRels := repoSubRepoRels(info)
-	for i, existing := range a.Repos {
-		if existing.Path == info.Root {
-			if a.Repos[i].Name == "" {
-				a.Repos[i].Name = info.Name
-			}
-			a.Repos[i].BaseBranch = info.BaseBranch
-			a.Repos[i].CurrentBranch = info.CurrentBranch
-			a.Repos[i].DetachedHead = info.DetachedHead
-			a.Repos[i].Branches = info.Branches
-			a.Repos[i].NonGit = !info.IsGit
-			a.Repos[i].SubRepos = subRels
-			a.Repos[i].RemoteHost = info.RemoteHost
-			a.Repos[i].RemoteSlug = info.RemoteSlug
-			a.Repos[i].IsDemo = false
-			if a.Engine != nil && !a.Repos[i].IsDemo {
-				a.persistEngineRepo(a.Repos[i])
-			}
-			return a.Repos[i]
+	for _, existing := range a.repos() {
+		if existing.Path != info.Root {
+			continue
 		}
+		cr, err := a.workspaceReader().RepoByID(existing.ID)
+		if err != nil {
+			continue
+		}
+		if cr.Name == "" {
+			cr.Name = info.Name
+		}
+		cr.BaseBranch = info.BaseBranch
+		cr.CurrentBranch = info.CurrentBranch
+		cr.DetachedHead = info.DetachedHead
+		cr.Branches = slices.Clone(info.Branches)
+		cr.NonGit = !info.IsGit
+		cr.SubRepos = slices.Clone(subRels)
+		cr.RemoteHost = info.RemoteHost
+		cr.RemoteSlug = info.RemoteSlug
+		if a.ensureEngine() != nil {
+			if out, err := a.workspaceAdapter().adoptRealRepo(context.Background(), cr); err == nil {
+				return a.composeRepoView(out, a.workspaceAdapter())
+			}
+		}
+		if out, err := a.upsertRepoCanonical(cr); err == nil {
+			return a.composeRepoView(out, a.workspaceAdapter())
+		}
+		return existing
 	}
 
-	repo := Repo{
+	cr := core.Repo{
 		ID:            a.nextID("repo"),
 		Name:          info.Name,
 		Path:          info.Root,
 		BaseBranch:    info.BaseBranch,
 		CurrentBranch: info.CurrentBranch,
 		DetachedHead:  info.DetachedHead,
-		Branches:      info.Branches,
+		Branches:      slices.Clone(info.Branches),
 		NonGit:        !info.IsGit,
-		SubRepos:      subRels,
+		SubRepos:      slices.Clone(subRels),
 		RemoteHost:    info.RemoteHost,
 		RemoteSlug:    info.RemoteSlug,
-		IsDemo:        false,
 	}
-	a.Repos = append([]Repo{repo}, a.Repos...)
-	if !repo.IsDemo {
-		a.persistEngineRepo(repo)
+	a.ensureEngine()
+	out, err := a.workspaceAdapter().adoptRealRepo(context.Background(), cr)
+	if err != nil {
+		return a.composeRepoView(cr, a.workspaceAdapter())
 	}
+	// Newly added repositories appear at the top newest-first, matching the
+	// prior presentation order while keeping canonical order Engine-owned.
+	if len(a.repos()) > 1 {
+		_ = a.workspaceMutator().ReorderRepo(context.Background(), out.ID, 0)
+	}
+	repo := a.composeRepoView(out, a.workspaceAdapter())
 	if allDemo {
-		// Create replacement blank tabs after a.Repos is populated so newBlankTab
+		// Create replacement blank tabs after the repository exists so newBlankTab
 		// picks the right default mode and branch for the newly registered project.
 		for _, p := range a.Panes {
 			p.Tabs = []*ChatTab{a.newBlankTab()}
@@ -847,24 +882,6 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		}
 	}
 	return repo
-}
-
-func (a *App) repoIndexByID(id string) int {
-	for i, r := range a.Repos {
-		if r.ID == id {
-			return i
-		}
-	}
-	return 0
-}
-
-func (a *App) repoByID(id string) *Repo {
-	for i := range a.Repos {
-		if a.Repos[i].ID == id {
-			return &a.Repos[i]
-		}
-	}
-	return nil
 }
 
 func (a *App) repoBranches(r Repo) []string {
@@ -922,14 +939,16 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
 				return
 			}
-			th.Branch = finalBranch
-			th.WorktreePath = finalWt
-			th.Title = th.shortBranch()
-			if !th.IsDemo {
-				branch, wt, title := th.Branch, th.WorktreePath, th.Title
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Branch: &branch, WorktreePath: &wt, Title: &title})
+			if a.engineBackedThread(th) {
+				a.setThreadBranchCanonical(th, finalBranch)
+				a.setThreadWorktreeCanonical(th, finalWt)
+				a.setThreadGeneratedTitleUI(th, th.shortBranch())
+				a.savePreferences()
+			} else {
+				th.Branch = finalBranch
+				th.WorktreePath = finalWt
+				th.Title = th.shortBranch()
 			}
-			a.savePreferences()
 			a.refreshThreadDiffsAsync(th, nil, false)
 
 			wantsTUI := openInTUI
@@ -968,52 +987,29 @@ func (a *App) startRealWorktreeAndEngineTurn(repo Repo, th *Thread, placeholder 
 			if err != nil {
 				placeholder.ThinkingLive = false
 				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.worktreeFailed", map[string]any{"err": err.Error()})
-				th.Status = StatusReady
+				a.syncThreadStatusFromWorkspace(th)
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
 				return
 			}
-			th.Branch = finalBranch
-			th.WorktreePath = finalWt
+			if a.engineBackedThread(th) {
+				a.setThreadBranchCanonical(th, finalBranch)
+				a.setThreadWorktreeCanonical(th, finalWt)
+			} else {
+				th.Branch = finalBranch
+				th.WorktreePath = finalWt
+			}
 			placeholder.ThinkingLive = false
 			th.Messages = nil
-			th.Queue = nil
 			th.runningMessage = nil
 			th.RunHandle = nil
-			th.Status = StatusReady
+			// The Engine turn owns the canonical transcript and queue once it
+			// starts; placeholder UI messages are never registered canonically.
+			a.engineClearQueue(th)
 			if !a.startEngineNewThreadTurn(nil, th, queued) {
 				errText := i18n.T(a.currentLocaleTag(), "error.workspaceEngineUnavailable")
 				placeholder.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": errText})
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": errText})
 			}
-		})
-	}()
-}
-
-// startRealWorktreeAndBackgroundTurn creates an isolated Git worktree in the
-// background and submits the first turn to the background-run client service.
-func (a *App) startRealWorktreeAndBackgroundTurn(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
-	runSetup := a.RunSetupScript
-	go func() {
-		finalBranch, finalWt, logs, err := git.CreateWorktree(
-			context.Background(),
-			repo.Path,
-			th.WorktreePath,
-			th.Branch,
-			th.BaseBranch,
-			runSetup,
-		)
-		a.runOnUI(func() {
-			th.TerminalLogs = append(th.TerminalLogs, logs...)
-			if err != nil {
-				msg.ThinkingLive = false
-				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.worktreeFailed", map[string]any{"err": err.Error()})
-				th.Status = StatusReady
-				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
-				return
-			}
-			th.Branch = finalBranch
-			th.WorktreePath = finalWt
-			a.launchBackgroundClientTurn(th, msg, prompt, images)
 		})
 	}()
 }
@@ -1034,600 +1030,12 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 	return ""
 }
 
-// launchBackgroundClientTurn runs a non-demo turn through the detached
-// background-run client service. Normal desktop and headless turns execute in
-// *core.Engine; this path stays local to background client mode.
-func (a *App) launchBackgroundClientTurn(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
-	if a == nil || th == nil || msg == nil || th.IsDemo || !a.usingBackgroundClient() {
-		return
-	}
-	if th.background != nil && th.RunHandle != nil {
-		th.RunHandle.Cancel()
-	}
-	th.cancelPendingTUISync()
-	terminalDone := th.closeAgentTUI()
-	// A preview or failed launch can also hold a now-stale resume command.
-	th.AgentTermCmd = ""
-	th.AgentTermErr = ""
-
-	th.Status = StatusRunning
-	now := time.Now()
-	th.StartedAt = now
-	th.lastActivity = now
-	th.resumeOnQuota = false
-	th.pendingGoal = th.goalControlKey(prompt)
-	th.Elapsed = "0m 00s"
-	msg.ThinkingLive = true
-	msg.activityComplete = false
-
-	var filePaths []string
-	for _, list := range files {
-		filePaths = append(filePaths, list...)
-	}
-	wtPath := a.effectiveWorkDir(th)
-	hasGitDiffs := a.threadHasGitDiffs(th)
-	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
-	baseBranch := th.BaseBranch
-	req := agent.RunRequest{
-		MonitorTasks: true,
-		Provider:     agent.Provider(th.Provider),
-		WorktreePath: wtPath,
-		Prompt:       slashCommandPrompt(th, prompt),
-		Images:       images,
-		Files:        filePaths,
-		SessionID:    th.SessionID,
-		ForkSession:  th.ForkPending && strings.TrimSpace(th.SessionID) != "",
-		Model:        th.ModelID,
-		Effort:       th.Effort,
-		ServiceTier:  th.ServiceTier,
-		Mode:         th.Mode,
-		ThreadID:     th.ID,
-
-		RequireResume:          th.ImportedDir != nil && th.SessionID != "",
-		ContextWindow:          th.ContextWindowID,
-		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
-	}
-	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
-		req.SessionGoal = th.goal
-	}
-	// Decorate only the outgoing request. The visible message, retry text
-	// and terminal log must never acquire another copy of the transcript.
-	if h := msg.handoff; h != nil {
-		req.Prompt = h.prompt(req.Prompt)
-		req.HandoffSnapshot = h.snapshot
-	}
-	if hookURL := a.hookThreadURL(th.ID); hookURL != "" {
-		req.HookURL = hookURL
-	}
-
-	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
-
-	startedAt := th.StartedAt
-	captureBaseline := func(ctx context.Context) turnDiffBaseline {
-		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if hasGitDiffs && wtPath != "" {
-			if acquireDiffWorker(ctx) != nil {
-				return baseline
-			}
-			defer releaseDiffWorker()
-			if isMultiRepo {
-				if changes, err := git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos); err == nil {
-					baseline.Snap = fileChangesSnapshot(changes)
-					baseline.Valid = true
-				}
-			} else {
-				baseline.Head = git.HeadSHA(ctx, wtPath)
-				baseline.ReflogCount = git.HeadReflogCount(ctx, wtPath)
-				if changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch); err == nil {
-					baseline.Snap = fileChangesSnapshot(changes)
-					baseline.Valid = true
-				}
-			}
-		}
-		return baseline
-	}
-	a.launchBackgroundRun(th, msg, req, terminalDone, captureBaseline)
-}
-
 type turnDiffBaseline struct {
 	Head        string
 	ReflogCount int
 	StartedAt   time.Time
 	Snap        map[string]string
 	Valid       bool
-}
-
-// applyBackgroundClientEvent updates the UI projection for a turn executed by
-// the detached background-run client service.
-func (a *App) applyBackgroundClientEvent(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
-	// A follow-up moves runningMessage, but live task events still belong
-	// to the original reply. Route before syncing that reply's signals.
-	if th != nil && (ev.Kind == agent.EventToolUpdate || ev.Kind == agent.EventToolEnd) {
-		for _, task := range th.tasks {
-			if matchesTask(ev.ToolID, task) {
-				if owner, _ := th.taskTool(task, ev.ToolID); owner != nil {
-					msg = owner
-				}
-				break
-			}
-		}
-	}
-	if ev.Kind == agent.EventGoal {
-		a.applyGoalReport(th, msg, ev)
-		return
-	}
-	// Claude repeats the session ID on each chunk. A pending fork still
-	// needs the acknowledgement even when the ID happens to be unchanged.
-	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending {
-		return
-	}
-	defer func() {
-		if th != nil && !th.IsDemo && a.usingBackgroundClient() {
-			a.persistBackgroundThreadState(th)
-		}
-		a.syncAgentEvent(th, msg, ev.Kind)
-	}()
-	wasMonitoring := th.monitoringTasks()
-	if !th.StartedAt.IsZero() {
-		th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
-	}
-
-	if msg.retry != nil {
-		switch ev.Kind {
-		case agent.EventText, agent.EventThinking, agent.EventToolStart, agent.EventTurnCompleted:
-			// Pi may stream a partial response before auto_retry_end reports failure.
-			if msg.retryNeedsResult {
-				break
-			}
-			a.settleRetry(msg, a.t("chat.retryRecovered"), false)
-			if a.canSyncSignals() {
-				bumpSig(msg.activityRev)
-			}
-		case agent.EventError:
-			a.settleRetry(msg, ev.Err, true)
-		}
-	}
-	switch ev.Kind {
-	case agent.EventSession:
-		// Keep a failed fork pending for the next attempt.
-		if ev.SessionID != "" {
-			th.ForkPending = false
-			msg.handoff = nil
-		}
-		a.setThreadSession(th, ev.SessionID)
-
-	case agent.EventSessionConfig:
-		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
-			a.applySessionConfig(th, msg, ev.SessionConfig)
-		}
-
-	case agent.EventThinking:
-		a.applyThinking(th, msg, ev)
-
-	case agent.EventText:
-		msg.applyText(ev)
-
-	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
-		var target *ToolCallItem
-		if msg.Tools != nil {
-			for i := len(msg.Tools.Items) - 1; i >= 0; i-- {
-				it := msg.Tools.Items[i]
-				if (ev.ToolID != "" && it.ID == ev.ToolID) ||
-					(ev.ToolID == "" && ev.Kind != agent.EventToolStart && it.Running) {
-					target = it
-					break
-				}
-			}
-		}
-		if target == nil {
-			if ev.Kind == agent.EventToolUpdate && ev.ToolKind != "subagent" {
-				return
-			}
-			// Some providers emit a file change only when it completes.
-			if msg.Tools == nil {
-				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
-			}
-			target = &ToolCallItem{
-				ID:       ev.ToolID,
-				ParentID: ev.ToolParentID,
-				Kind:     ev.ToolKind,
-				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
-				Meta:     "running",
-				Running:  true,
-				blockID:  ev.BlockID,
-			}
-			if target.ID == "" {
-				target.ID = a.nextID("tc")
-			}
-			if target.Kind == "" {
-				target.Kind = "file"
-			}
-			msg.appendActivity(target)
-		}
-		if ev.ToolKind != "" {
-			target.Kind = ev.ToolKind
-		}
-		if ev.ToolAction != "" {
-			target.Action = ev.ToolAction
-		}
-		if ev.ToolTarget != "" {
-			target.Target = ev.ToolTarget
-		}
-		if ev.ToolSummary != "" {
-			target.Summary = ev.ToolSummary
-		}
-		if ev.ToolCommand != "" {
-			target.command = ev.ToolCommand
-		}
-		if ev.ToolLabel != "" {
-			target.Label = ev.ToolLabel
-		}
-		if ev.ToolHookName != "" {
-			target.HookName = ev.ToolHookName
-		}
-		if ev.ToolParentID != "" {
-			target.ParentID = ev.ToolParentID
-		}
-		if ev.ToolDetail != "" || ev.ToolImages != nil {
-			target.Detail = ev.ToolDetail
-			target.fullOutput = ev.ToolFullOutput
-		}
-		if ev.ToolImages != nil {
-			target.Images = ev.ToolImages
-		}
-		if target.Kind == "subagent" && ev.ToolDetail != "" {
-			if ev.Kind == agent.EventToolUpdate {
-				target.workerText = ev.ToolDetail
-			}
-			if ev.Kind == agent.EventToolEnd && target.workerText != "" && !strings.Contains(ev.ToolDetail, target.workerText) {
-				target.Detail = agent.WorkerPreview(target.workerText + "\n\n" + ev.ToolDetail)
-			}
-		}
-		if ev.Kind == agent.EventToolUpdate && ev.ToolMeta != "" && target.Running {
-			target.Meta = ev.ToolMeta
-		}
-		if ev.Kind == agent.EventToolEnd {
-			target.Running = false
-			target.Failed = ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
-			target.Meta = ev.ToolMeta
-			if target.Meta == "" {
-				target.Meta = "done"
-			}
-			if ev.ToolExitCode != nil {
-				code := *ev.ToolExitCode
-				target.ExitCode = &code
-			}
-			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" {
-				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
-					// A reply can create several PRs. Keep its most recent creation.
-					msg.CreatedPR = pr
-					if a.canSyncSignals() {
-						bumpSig(th.sessionRev)
-					}
-					a.watchCI(th, msg, pr, "", "")
-				} else if r := a.repoByID(th.RepoID); r != nil {
-					if branch, oid := pushedBranch(target.command, ev.ToolDetail, r.RemoteSlug); branch != "" {
-						a.watchCI(th, msg, nil, branch, oid)
-					}
-				}
-			}
-		}
-		updateToolGroupLabel(msg.Tools)
-
-	case agent.EventToolDiscard:
-		if msg.Tools != nil {
-			msg.Tools.Items = slices.DeleteFunc(msg.Tools.Items, func(item *ToolCallItem) bool { return item.ID == ev.ToolID })
-			updateToolGroupLabel(msg.Tools)
-		}
-
-	case agent.EventPlan:
-		if len(ev.PlanSteps) > 0 {
-			steps := make([]PlanStep, len(ev.PlanSteps))
-			for i, s := range ev.PlanSteps {
-				steps[i] = PlanStep{Title: s.Title, Status: s.Status}
-			}
-			if len(msg.PlanSteps) == 0 {
-				msg.PlanOpen = true
-			}
-			msg.PlanSteps = steps
-		}
-
-	case agent.EventQuestions:
-		th.touchActivity()
-		if len(ev.Questions) > 0 {
-			card := newQuestionCardState(ev.Questions, true)
-			card.QuestionID = ev.QuestionID
-			card.toolID = ev.ToolID
-			card.offset = len(msg.Text)
-			if msg.Tools != nil {
-				card.toolIndex = len(msg.Tools.Items)
-			}
-			if ev.AsyncQuestionID != "" {
-				card.ID = "async-" + ev.AsyncQuestionID
-				card.ReplyAsMessage = true
-				if ev.Text != "" && strings.HasSuffix(msg.Text, ev.Text) {
-					card.SourceText = ev.Text
-					card.SourceEnd = len(msg.Text)
-				}
-				msg.LiveQuestions = append(msg.LiveQuestions, card)
-			} else if ev.QuestionRequest != nil {
-				card.ID = a.nextID("q")
-				card.Responder = ev.QuestionRequest
-				card.backgroundPending = th.background != nil
-				msg.LiveQuestions = append(msg.LiveQuestions, card)
-			} else {
-				msg.Questions = card
-				card.backgroundPending = th.background != nil && ev.QuestionID != ""
-			}
-			if card.ReplyAsMessage || card.blocking(msg) {
-				a.notifyThreadQuestion(th, msg, card)
-			}
-			a.markThreadUnreadAuto(th, true, false)
-		} else {
-			if ev.QuestionRequest != nil {
-				// Decline an empty-question responder instead of dropping it
-				// silently so the provider RPC never hangs waiting for a reply.
-				ev.QuestionRequest.Reply(nil)
-			}
-			for _, card := range msg.LiveQuestions {
-				if card.Responder != nil && !card.Responder.Pending() && !card.Submitted {
-					a.applyQuestionDecision(th, card, nil, true)
-				}
-			}
-		}
-		// Set the state before syncAgentEvent publishes the sidebar signal.
-		th.refreshRequestStatus()
-
-	case agent.EventUsage:
-		if ev.Usage != nil {
-			ctxUsed := ev.Usage.ContextUsed
-			ctxWin := ev.Usage.ContextWindow
-			if ctxWin == 0 && th.Provider == ProviderCodeBuddy && th.ContextOptions != nil {
-				ctxWin = th.ContextWindow
-			}
-			if msg.Usage != nil {
-				if ctxUsed == 0 {
-					ctxUsed = msg.Usage.ContextUsed
-				}
-				if ctxWin == 0 {
-					ctxWin = msg.Usage.ContextWindow
-				}
-			}
-			msg.Usage = &MessageUsage{
-				InputTokens:    ev.Usage.InputTokens,
-				OutputTokens:   ev.Usage.OutputTokens,
-				CachedTokens:   ev.Usage.CachedTokens,
-				ThinkingTokens: ev.Usage.ThinkingTokens,
-				TotalTokens:    ev.Usage.TotalTokens,
-				ContextUsed:    ctxUsed,
-				ContextWindow:  ctxWin,
-				CostUSD:        ev.Usage.CostUSD,
-			}
-			if ctxUsed > 0 {
-				th.ContextUsed = ctxUsed
-			}
-			if ctxWin > 0 {
-				th.ContextWindow = ctxWin
-			}
-		}
-
-	case agent.EventCommands:
-		// A reported empty list differs from a session that has not reported yet.
-		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
-		if th.supportsGoal() {
-			th.goalFallback = ""
-		} else {
-			a.discardGoalControls(th, true)
-		}
-
-	case agent.EventSessionInfo:
-		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
-			th.Title = title
-			if !th.IsDemo {
-				a.persistEngineThreadPatch(th, core.ThreadPatch{Title: &title})
-				a.savePreferences()
-			}
-			if th.CustomTitle == "" {
-				// Session bindings update the labels without replacing a pressed tab.
-				if a.CommandPalette.Open {
-					a.markOverlays()
-				}
-			}
-		}
-
-	case agent.EventSuggestions:
-		if len(ev.Suggestions) > 0 {
-			msg.Suggestions = append([]string(nil), ev.Suggestions...)
-		}
-
-	case agent.EventGoalFallback:
-		th.goalFallback = ev.Text
-		msg.outcome = agent.TurnFailed
-		msg.lastError = a.t("goal.tuiOnly")
-		msg.Text = msg.lastError
-		msg.syncSignals()
-	case agent.EventStatus:
-		if ev.StatusKey != "" {
-			// An explicit Codex action can echo the transition already recorded
-			// from the goal notification. Keep the objective-bearing entry.
-			if strings.HasPrefix(ev.StatusKey, "goal.") && msg.Tools != nil && len(msg.Tools.Items) > 0 {
-				last := msg.Tools.Items[len(msg.Tools.Items)-1]
-				if last.Kind == "status" && last.Label == a.t(ev.StatusKey) {
-					return
-				}
-			}
-			a.updateStatus(msg, ev)
-			return
-		}
-		a.appendAgentStatus(msg, ev.Text)
-
-	case agent.EventApproval:
-		th.Status = StatusWaiting
-		th.touchActivity()
-		var params []ApprovalParam
-		for _, p := range ev.ApprovalParams {
-			params = append(params, ApprovalParam{Key: p.Key, Value: p.Value})
-		}
-		msg.Approvals = append(msg.Approvals, &ApprovalCard{
-			ID:             a.nextID("ap"),
-			HookApprovalID: ev.ApprovalID,
-			ToolID:         ev.ToolID,
-			Risk:           ev.ApprovalRisk,
-			Headline:       ev.ApprovalHeadline,
-			Note:           ev.ApprovalNote,
-			Params:         params,
-			Options:        ev.ApprovalOptions,
-			State:          ApprovalPending,
-		})
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
-		if a.NotifyApproval {
-			a.notifyThreadApproval(th, ev.ApprovalID, ev.ApprovalHeadline, ev.ApprovalNote, params)
-		}
-		a.markThreadUnreadAuto(th, true, false)
-
-	case agent.EventLog:
-		if ev.Text != "" {
-			th.TerminalLogs = append(th.TerminalLogs, ev.Text)
-			if len(th.TerminalLogs) > 300 {
-				th.TerminalLogs = th.TerminalLogs[len(th.TerminalLogs)-300:]
-			}
-		}
-
-	case agent.EventError:
-		if ev.Outcome == agent.TurnInterrupted {
-			if msg.outcome == "" {
-				msg.outcome = agent.TurnInterrupted
-			}
-		} else {
-			msg.outcome = agent.TurnFailed
-		}
-		if ev.Err != "" {
-			msg.lastError = ev.Err
-			if msg.Text != "" {
-				msg.Text += "\n\n"
-			}
-			msg.Text += i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
-			th.TerminalLogs = append(th.TerminalLogs, "✕ "+ev.Err)
-			a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
-		}
-
-	case agent.EventBackgroundTasks:
-		th.updateTasks(msg, ev.Tasks)
-	case agent.EventTurnCompleted:
-		msg.completeActivity()
-		a.invalidateLocalImageChecks()
-
-	case agent.EventDone:
-		th.tasks = nil
-		a.invalidateLocalImageChecks()
-		if msg.outcome == "" {
-			msg.outcome = ev.Outcome
-		}
-		if msg.outcome != agent.TurnFailed {
-			msg.handoff = nil
-		}
-		msg.finishStream()
-		if len(msg.PlanSteps) > 0 {
-			allDone := true
-			for _, st := range msg.PlanSteps {
-				if st.Status != "done" && st.Status != "skipped" {
-					allDone = false
-					break
-				}
-			}
-			if allDone {
-				msg.PlanOpen = false
-			}
-		}
-		if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
-			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
-			if sec >= 60 {
-				msg.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
-			} else {
-				msg.WorkDuration = fmt.Sprintf("%ds", sec)
-			}
-		}
-		th.finishGoalTurn()
-		th.RunHandle = nil
-		th.runningMessage = nil
-		th.Status = StatusReady
-		if th.pendingApproval() != nil {
-			th.Status = StatusWaiting
-		}
-		th.touchActivity()
-		locale := a.currentLocaleTag()
-		var interruptedReason string
-		switch msg.outcome {
-		case agent.TurnFailed:
-			th.TerminalLogs = append(th.TerminalLogs, "✕ "+i18n.T(locale, "reply.turnFailed"))
-		case agent.TurnCancelled, agent.TurnInterrupted:
-			key := "reply.turnCancelled"
-			if msg.outcome == agent.TurnInterrupted {
-				key = "reply.turnInterrupted"
-			}
-			switch ev.Text {
-			case "max_tokens":
-				key = "reply.turnTokenLimit"
-			case "max_turn_requests":
-				key = "reply.turnRequestLimit"
-			case "refusal":
-				key = "reply.turnRefused"
-			}
-			status := i18n.T(locale, key)
-			interruptedReason = status
-			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
-			a.appendAgentStatus(msg, status)
-		default:
-			th.TerminalLogs = append(th.TerminalLogs, "✓ "+i18n.Tf(locale, "toast.agentFinished", map[string]any{
-				"model": th.ModelLabel, "title": th.displayTitle(),
-			}))
-		}
-		// A queued follow-up keeps the session running until its final turn settles.
-		// Explicitly cancelled turns should not trigger a new unread indicator.
-		if msg.outcome != agent.TurnCancelled &&
-			(len(th.Queue) == 0 || msg.outcome != "" || th.pendingApproval() != nil) {
-			a.markThreadUnreadAuto(th, false, false)
-		}
-		if !th.IsDemo {
-			a.savePreferences()
-			if a.threadHasGitDiffs(th) {
-				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
-			}
-		}
-		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
-			next := th.Queue[0]
-			th.Queue = th.Queue[1:]
-			a.dispatchQueuedMessage(nil, th, next)
-			return
-		}
-		// Tool updates and Markdown choices only become interactive after streaming.
-		// The transcript resolver also filters out echoes of live questions.
-		var question *QuestionCardState
-		if msg.outcome == "" {
-			_, question = pendingTextQuestion(msg, th)
-			if question != nil {
-				a.notifyThreadQuestion(th, msg, question)
-			}
-		}
-		if a.NotifyComplete && (question == nil || !a.NotifyApproval) {
-			switch msg.outcome {
-			case "":
-				a.notifyThreadCompleted(th, msg)
-			case agent.TurnFailed:
-				a.notifyThreadFailed(th, msg, msg.lastError)
-			case agent.TurnInterrupted:
-				a.notifyThreadInterrupted(th, msg, interruptedReason)
-			}
-		}
-	}
-	// Claude may announce tasks before turn completion, Codex after it.
-	// Drain exactly one queued prompt when both signals have arrived.
-	if !wasMonitoring && th.monitoringTasks() && len(th.Queue) > 0 && msg.outcome == "" {
-		if a.continueWithTasks(nil, th, th.Queue[0]) {
-			th.Queue = th.Queue[1:]
-			a.publishQueue(th)
-		}
-	}
 }
 
 func (a *App) appendAgentStatus(msg *Message, text string) {
@@ -1671,10 +1079,9 @@ func (m *Message) clearAgentRequests() {
 			clear(card.Answers)
 		}
 		card.Responder = nil
-		card.backgroundPending = false
 	}
 	if m.Questions != nil {
-		m.Questions.backgroundPending = false
+		m.Questions.Responder = nil
 	}
 	for _, ap := range m.Approvals {
 		if ap.State == ApprovalPending {
@@ -1776,7 +1183,7 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 // Using previewRequestSeq prevents an older slow git call from overwriting a
 // newer file click when the user clicks multiple rows rapidly.
 func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
-	if th == nil || th.IsDemo || !a.threadHasGitDiffs(th) {
+	if th == nil || !a.engineBackedThread(th) || !a.threadHasGitDiffs(th) {
 		return
 	}
 	wtPath := th.WorktreePath
@@ -1829,7 +1236,10 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 
 		a.runOnUI(func() {
 			if statusErr == nil {
-				th.Files = files
+				if a.setThreadDiffsCanonical(th, files) {
+					th.Files = files
+					th.syncEphemeralSidecar()
+				}
 			}
 			if a.ActiveThreadID != th.ID || reqSeq != a.previewRequestSeq {
 				a.markDiff()
@@ -1879,7 +1289,7 @@ func buildDiffFiles(changes []git.FileChange) []*DiffFile {
 // (`git pull`, `git merge --ff-only`, `git checkout`, `git reset`, `git rebase`)
 // that move HEAD without local file edits.
 func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, baseline turnDiffBaseline, notify bool) {
-	if th == nil || th.IsDemo || !a.threadHasGitDiffs(th) {
+	if th == nil || !a.engineBackedThread(th) || !a.threadHasGitDiffs(th) {
 		return
 	}
 	wtPath := th.WorktreePath
@@ -1926,12 +1336,20 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 		files := buildDiffFiles(changes)
 		snapshot := snapshotChanges(turnChanges, files)
 		a.postOnUI(func() {
-			th.Files = files
+			if a.setThreadDiffsCanonical(th, files) {
+				th.Files = files
+				th.syncEphemeralSidecar()
+			}
 			a.overlaps.nextIdle = time.Time{}
 			if snapshot != nil && attachToMsg.InlineDiff == nil {
-				attachToMsg.InlineDiff = snapshot
-				a.persistEngineMessageSidecars(th, attachToMsg)
-				a.savePreferences()
+				changedFiles := coreDiffFilesFromInlineBlock(snapshot)
+				if a.setMessageChangedFilesCanonical(th, attachToMsg, changedFiles) {
+					attachToMsg.setInlineDiff(snapshot)
+					if cur := threadMessageByID(a.threadByID(th.ID), attachToMsg.ID); cur != nil && cur != attachToMsg {
+						cur.setInlineDiff(snapshot)
+					}
+					a.savePreferences()
+				}
 			}
 			if a.canSyncSignals() {
 				bumpSig(th.filesRev)
@@ -2138,7 +1556,7 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 	if msg == "" {
 		msg = th.Title
 	}
-	if th.IsDemo {
+	if !a.engineBackedThread(th) {
 		if push {
 			a.toast(a.tf("toast.committed", map[string]any{"branch": th.Branch}))
 		} else {
@@ -2168,7 +1586,7 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 }
 
 func (a *App) openThreadInIDE(th *Thread) {
-	if th == nil || th.IsDemo || !th.hasWorkspaceDir() {
+	if th == nil || !a.engineBackedThread(th) || !th.hasWorkspaceDir() {
 		return
 	}
 	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
@@ -2177,33 +1595,32 @@ func (a *App) openThreadInIDE(th *Thread) {
 }
 
 func (a *App) setThreadSession(th *Thread, sessionID string) {
-	if sessionID != "" && sessionID != th.SessionID {
-		// Pi and ZCode discover worktree commands before the new session ID.
-		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
-			th.AvailableCommands = nil
-		}
-		if th.SessionID != "" {
-			a.discardGoalControls(th, true)
-			th.pendingGoal = ""
-		}
-		th.SessionID = sessionID
-		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
-		th.goalFallback = ""
-		th.SessionMode = ""
-		// A replacement session must report its own capabilities. The explicit
-		// choice stays pending until the agent validates it against that list.
-		th.ServiceTiers = nil
-		th.CurrentTier = ""
-		th.ContextOptions = nil
-		if th.Provider == ProviderCodeBuddy {
-			th.ContextWindow = 0
-			th.ContextUsed = 0
-		}
-		a.prepareEngineThreadForTurn(th)
-		if !th.IsDemo {
-			a.savePreferences()
-		}
+	if th == nil {
+		return
 	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || (sessionID == th.SessionID && !th.ForkPending) {
+		return
+	}
+	prev := th.SessionID
+	if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
+		return ws.SetThreadSession(context.Background(), th.ID, sessionID, false)
+	}); !ok {
+		return
+	} else {
+		applyThreadSessionView(th, updated)
+	}
+	if prev != "" && prev != sessionID {
+		a.discardGoalControls(th, true)
+		th.pendingGoal = ""
+	}
+	th.goalUnsupported, th.resumeOnQuota = false, false
+	th.goalFallback = ""
+	th.SessionMode = ""
+	if a.engineBackedThread(th) {
+		a.savePreferences()
+	}
+	a.markChat()
 }
 
 // handleHookEvent processes the Engine HookFallback events that belong to the
@@ -2266,7 +1683,7 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 		return
 	}
 	th.TerminalLogs = append(th.TerminalLogs, "$ "+cmdLine)
-	if th.IsDemo || a.Runner == nil {
+	if !a.engineBackedThread(th) || a.Runner == nil {
 		th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0 (in "+th.WorktreePath+")")
 		return
 	}
@@ -2316,11 +1733,6 @@ func (a *App) checkAgentCLI(p Provider) bool {
 	return installed
 }
 
-// ensureSavedReposRemoved helper used when keeping slices clean.
-func removeRepoByID(repos []Repo, id string) []Repo {
-	return slices.DeleteFunc(repos, func(r Repo) bool { return r.ID == id })
-}
-
 func (th *Thread) closeAgentTUI() <-chan struct{} {
 	th.cancelPendingTUISync()
 	hadTUI := th.cancelTUIStart != nil || th.AgentTerm != nil
@@ -2334,16 +1746,18 @@ func (th *Thread) closeAgentTUI() <-chan struct{} {
 		th.cacheGeneration = rand.Text()
 	}
 	if th.AgentTerm == nil {
+		th.syncEphemeralSidecar()
 		return nil
 	}
 	th.sessionRelease = th.AgentTerm.Done()
 	th.AgentTerm.Close()
 	th.AgentTerm = nil
+	th.syncEphemeralSidecar()
 	return th.sessionRelease
 }
 
-func (th *Thread) needsTUISession() bool {
-	return !th.IsDemo && len(th.Messages) > 0 && th.SessionID == ""
+func (a *App) needsTUISession(th *Thread) bool {
+	return th != nil && a.engineBackedThread(th) && len(th.Messages) > 0 && th.SessionID == ""
 }
 
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
@@ -2356,7 +1770,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		return
 	}
 	// Only an explicit new-session action may start over an existing chat.
-	if !restart && th.needsTUISession() {
+	if !restart && a.needsTUISession(th) {
 		return
 	}
 	if restart {
@@ -2369,14 +1783,17 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	th.tuiUsed = true
 	if restart || th.tuiStartedAt.IsZero() {
 		th.tuiStartedAt = time.Now()
-		if !th.IsDemo && a.PrefsPath != "" {
+		if a.engineBackedThread(th) && a.PrefsPath != "" {
 			a.savePreferences()
 		}
 	}
+	th.syncEphemeralSidecar()
 	// Release any warm pooled ACP worker before the interactive TUI mutates
 	// the session on disk, and force subsequent Chat turns to reload fresh.
 	a.closeThreadAgentWorker(th.ID)
-	a.closeBackgroundThread(th)
+	if j := a.backgroundRunJournal(); j != nil && a.engineBackedThread(th) {
+		j.CloseThread(th.ID)
+	}
 	th.cacheGeneration = rand.Text()
 
 	dir := a.effectiveWorkDir(th)
@@ -2398,6 +1815,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	// installation-dependent arguments.
 	previewSpec, _ := agent.BuildInteractiveCommand(req, false)
 	th.AgentTermCmd = previewSpec.Display
+	th.syncEphemeralSidecar()
 
 	open := a.openAgentTerminal
 	if open == nil || th.WorktreeCreating {
@@ -2424,6 +1842,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	th.cancelTUIStart = cancel
 	th.AgentTermErr = ""
+	th.syncEphemeralSidecar()
 	released := th.sessionRelease
 
 	// CLI lookup and Ghostty library loading can block the window's event loop.
@@ -2460,6 +1879,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			if err != nil {
 				cancel()
 				th.AgentTermErr = err.Error()
+				th.syncEphemeralSidecar()
 				a.toast(i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()}))
 				return
 			}
@@ -2472,6 +1892,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			th.AgentTerm = term
 			th.agentTermToken = sessionToken
 			th.TerminalLogs = append(th.TerminalLogs, "$ "+spec.Display)
+			th.syncEphemeralSidecar()
 			if term != nil {
 				doneCh := term.Done()
 				go func() {
@@ -2488,6 +1909,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 							th.AgentTerm = nil
 							th.agentTermToken = ""
 							th.cacheGeneration = rand.Text()
+							th.syncEphemeralSidecar()
 							a.markChat()
 						}
 						a.syncThreadFromTUIAsync(th, false)

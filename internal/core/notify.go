@@ -42,14 +42,19 @@ func cloneNotificationMessage(m Message) Message {
 		}
 	}
 	cp.Questions = append([]Questionnaire(nil), m.Questions...)
-	cp.ChangedFiles = append([]DiffFile(nil), m.ChangedFiles...)
+	cp.ChangedFiles = CloneDiffFiles(m.ChangedFiles)
 	cp.CI = append([]config.SavedCI(nil), m.CI...)
 	cp.Images = append([]MessageImage(nil), m.Images...)
 	cp.ImageFiles = append([]string(nil), m.ImageFiles...)
 	cp.Files = append([]MessageFile(nil), m.Files...)
 	cp.AttachmentFiles = append([]string(nil), m.AttachmentFiles...)
 	cp.Suggestions = append([]string(nil), m.Suggestions...)
-	cp.SavedQuestions = append([]byte(nil), m.SavedQuestions...)
+	cp.QuestionHistory = cloneQuestionHistory(m.QuestionHistory)
+	if len(cp.QuestionHistory) > 0 {
+		cp.SavedQuestions = projectSavedQuestions(cp.QuestionHistory)
+	} else {
+		cp.SavedQuestions = append([]byte(nil), m.SavedQuestions...)
+	}
 	cp.Approvals = append([]config.SavedApproval(nil), m.Approvals...)
 	if m.Usage != nil {
 		usage := *m.Usage

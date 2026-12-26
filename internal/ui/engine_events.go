@@ -27,30 +27,21 @@ func engineEventThreadID(payload any) string {
 }
 
 func (a *App) onEngineEvent(ev core.Event) {
-	if a == nil || a.suppressEngineEcho.Load() {
+	if a == nil {
 		return
 	}
 	switch ev.Kind {
 	case "repo.added", "repo.removed":
 		a.postOnUI(func() {
-			if eng := a.Engine; eng != nil {
-				a.renderReposFromEngine(eng.Repos())
-			}
+			a.renderReposFromWorkspace()
+			a.reconcileWorkspaceInvalidation(true)
 			a.markSidebar()
 		})
 	case "workspace.updated":
-		var deletedIDs []string
-		if p, ok := ev.Payload.(map[string]any); ok {
-			if ids, ok := p["deleted_thread_ids"].([]string); ok {
-				deletedIDs = slices.Clone(ids)
-			} else if id, ok := p["deleted_thread_id"].(string); ok && id != "" {
-				deletedIDs = []string{id}
-			}
-		}
+		// Workspace index/revision reconciliation owns deletion effects rather
+		// than payload-specific event handlers.
 		a.postOnUI(func() {
-			if len(deletedIDs) > 0 {
-				a.removeRenderedThreads(deletedIDs)
-			}
+			a.reconcileWorkspaceInvalidation(true)
 			a.markSidebar()
 			a.markTabs()
 			a.markChat()
@@ -83,11 +74,8 @@ func (a *App) onEngineEvent(ev core.Event) {
 	case "approval.requested":
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
-				th := a.threadByID(ap.ThreadID)
 				a.renderThreadFromEngine(ap.ThreadID)
-				th = a.threadByID(ap.ThreadID)
-				if th != nil && !th.IsDemo {
-					renderEngineApprovalRequested(th, ap)
+				if th := a.threadByID(ap.ThreadID); th != nil {
 					th.touchActivity()
 					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
 				}
@@ -104,9 +92,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 		if ap, ok := ev.Payload.(core.Approval); ok {
 			a.postOnUI(func() {
 				a.renderThreadFromEngine(ap.ThreadID)
-				if th := a.threadByID(ap.ThreadID); th != nil && !th.IsDemo {
-					renderEngineApprovalResolved(th, ap)
-				}
 				a.markChat()
 				a.markSidebar()
 			})
@@ -121,10 +106,6 @@ func (a *App) onEngineEvent(ev core.Event) {
 		a.postOnUI(func() {
 			if tid != "" {
 				a.renderThreadFromEngine(tid)
-				if th := a.threadByID(tid); th != nil && !th.IsDemo {
-					a.markLegacyEngineQuestionsResolved(th)
-					th.refreshRequestStatus()
-				}
 			}
 			a.markChat()
 			a.markSidebar()
@@ -141,7 +122,14 @@ func (a *App) onEngineEvent(ev core.Event) {
 			a.markChat()
 			a.markSidebar()
 		})
-	case "thread.updated", "thread.status", "thread.finished", "thread.deleted", "thread.error", "thread.queue",
+	case "thread.deleted":
+		a.postOnUI(func() {
+			a.reconcileWorkspaceInvalidation(true)
+			a.markSidebar()
+			a.markTabs()
+			a.markChat()
+		})
+	case "thread.updated", "thread.status", "thread.finished", "thread.error", "thread.queue",
 		"message.added", "message.created", "message.delta", "message.thinking", "message.plan",
 		"tool.started", "tool.updated", "tool.finished":
 		tid := engineEventThreadID(ev.Payload)
@@ -174,7 +162,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 			return
 		}
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.appendTerminalLog(line)
 				a.markChat()
 			}
@@ -182,20 +170,16 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	case agent.EventBackgroundTasks:
 		tasks := slices.Clone(ev.Tasks)
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.tasks = tasks
 				a.engineContinueQueuedTasks(th)
 				a.markChat()
 			}
 		})
 	case agent.EventSession:
-		sessionID := strings.TrimSpace(ev.SessionID)
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				a.renderThreadFromEngine(threadID)
-				if sessionID != "" {
-					th.SessionID = sessionID
-				}
 				bumpSig(th.terminalRev)
 				bumpSig(th.sessionRev)
 				a.markChat()
@@ -203,7 +187,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		})
 	case agent.EventTurnCompleted:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				if msg := threadMessageByID(th, messageID); msg != nil {
 					msg.completeActivity()
 				}
@@ -215,7 +199,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	case agent.EventError:
 		errText := strings.TrimSpace(ev.Err)
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				msg := threadMessageByID(th, messageID)
 				if msg == nil && len(th.Messages) > 0 {
 					msg = th.Messages[len(th.Messages)-1]
@@ -240,7 +224,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 	case agent.EventDone:
 		outcome := ev.Outcome
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				if msg := threadMessageByID(th, messageID); msg != nil {
 					if msg.outcome == "" {
 						msg.outcome = outcome
@@ -251,51 +235,18 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 		})
 	case agent.EventApproval:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.touchActivity()
 				a.markChat()
 			}
 		})
 	case agent.EventQuestions:
 		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil && !th.IsDemo {
+			if th := a.threadByID(threadID); th != nil {
 				th.touchActivity()
 				a.markChat()
 			}
 		})
-	}
-}
-
-// markLegacyEngineQuestionsResolved handles UI-built question cards that were
-// mirrored into Engine before the first Engine projection assigned IDs.
-func (a *App) markLegacyEngineQuestionsResolved(th *Thread) {
-	if a == nil || th == nil || a.Engine == nil {
-		return
-	}
-	canonical, err := a.Engine.ThreadByID(th.ID)
-	if err != nil {
-		return
-	}
-	pending := make(map[string]bool)
-	for _, m := range canonical.Messages {
-		for _, q := range m.Questions {
-			pending[q.ID] = true
-		}
-	}
-	for _, m := range th.Messages {
-		if m == nil {
-			continue
-		}
-		for _, card := range m.questionCards() {
-			if card == nil || card.engineQuestionID != "" || card.Submitted || card.Skipped {
-				continue
-			}
-			if !pending[questionCardID(m, card)] && !pending[card.QuestionID] {
-				if card.ReplyAsMessage || card.Responder != nil && !card.Responder.Pending() {
-					card.Submitted = true
-				}
-			}
-		}
 	}
 }
 

@@ -110,6 +110,9 @@ type wbContractEnv struct {
 	prefsPath string
 	tester    *ui.Tester
 	closeFn   func()
+	// sessionPrefix is the host session-cache generation prefix used by the
+	// backend under test (captured from its canonical Engine read seam).
+	sessionPrefix string
 }
 
 func (e wbContractEnv) waitRequest(t *testing.T, ch <-chan agent.RunRequest) agent.RunRequest {
@@ -250,13 +253,14 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		t.Fatalf("core.NewEngine: %v", err)
 	}
 	return wbContractEnv{
-		name:      "core.Engine",
-		backend:   eng,
-		engine:    eng,
-		runner:    runner,
-		repoDir:   initContractGitRepo(t),
-		nonGitDir: t.TempDir(),
-		prefsPath: prefsPath,
+		name:          "core.Engine",
+		backend:       eng,
+		engine:        eng,
+		runner:        runner,
+		repoDir:       initContractGitRepo(t),
+		nonGitDir:     t.TempDir(),
+		prefsPath:     prefsPath,
+		sessionPrefix: eng.SessionCacheGeneration(),
 		closeFn: func() {
 			runner.release()
 			_ = eng.Close()
@@ -274,7 +278,6 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 	app.WorktreeRoot = filepath.Join(t.TempDir(), "worktrees")
 	app.HookPort = "0"
 	app.engineDeltaCoalesceWindow = time.Hour
-	app.background.sessionCacheGeneration = "contract-base-"
 	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true}
 	app.DefaultModels = map[Provider]string{ProviderCodex: "gpt-5-codex"}
 	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
@@ -291,14 +294,15 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 		t.Fatalf("UpdatePresentation: %v", err)
 	}
 	return wbContractEnv{
-		name:      "desktopAppEngine",
-		backend:   eng,
-		engine:    eng,
-		runner:    runner,
-		repoDir:   initContractGitRepo(t),
-		nonGitDir: t.TempDir(),
-		prefsPath: prefsPath,
-		tester:    tt,
+		name:          "desktopAppEngine",
+		backend:       eng,
+		engine:        eng,
+		runner:        runner,
+		repoDir:       initContractGitRepo(t),
+		nonGitDir:     t.TempDir(),
+		prefsPath:     prefsPath,
+		sessionPrefix: eng.SessionCacheGeneration(),
+		tester:        tt,
 		closeFn: func() {
 			runner.release()
 			app.Close()
@@ -416,14 +420,17 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				sessionID := "session-abc"
 				forkPending := true
 				cacheGen := "thread-gen-"
-				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
-					ContextWindowID: &ctxWindow,
-					SessionID:       &sessionID,
-					ForkPending:     &forkPending,
-					Goal:            goal,
-					ImportedDir:     &imported,
-				}); err != nil {
-					t.Fatalf("PatchThread metadata: %v", err)
+				if _, err := env.engine.SetThreadSession(ctx, th.ID, sessionID, forkPending); err != nil {
+					t.Fatalf("SetThreadSession metadata: %v", err)
+				}
+				if _, err := env.engine.SetThreadGoal(ctx, th.ID, goal); err != nil {
+					t.Fatalf("SetThreadGoal metadata: %v", err)
+				}
+				if _, err := env.engine.SetThreadContextWindow(ctx, th.ID, ctxWindow); err != nil {
+					t.Fatalf("SetThreadContextWindow metadata: %v", err)
+				}
+				if _, err := env.engine.SetThreadImportedDir(ctx, th.ID, imported); err != nil {
+					t.Fatalf("SetThreadImportedDir metadata: %v", err)
 				}
 				env.engine.SetThreadCacheGeneration(th.ID, cacheGen)
 
@@ -472,7 +479,7 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
 					HandoffSnapshot:        "supplemental snapshot",
-					SessionCacheGeneration: "contract-base-thread-gen-",
+					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
 					ContextWindow:          "200k",
 				}
 				if !reflect.DeepEqual(req1, want1) {
@@ -486,13 +493,11 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					t.Fatal("expected ForkPending to clear after forked turn started")
 				}
 
-				clearImported := true
-				notForked := false
-				if _, err := env.engine.PatchThread(th.ID, core.ThreadPatch{
-					ClearImportedDir: clearImported,
-					ForkPending:      &notForked,
-				}); err != nil {
-					t.Fatalf("PatchThread turn 2 metadata: %v", err)
+				if _, err := env.engine.SetThreadImportedDir(ctx, th.ID, ""); err != nil {
+					t.Fatalf("SetThreadImportedDir clear: %v", err)
+				}
+				if _, err := env.engine.SetThreadSession(ctx, th.ID, afterFork.SessionID, false); err != nil {
+					t.Fatalf("SetThreadSession turn 2 metadata: %v", err)
 				}
 				pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 				noteBytes := []byte("hello attachment\n")
@@ -533,7 +538,7 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("auto_edit")),
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
-					SessionCacheGeneration: "contract-base-thread-gen-",
+					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
 					ContextWindow:          "200k",
 				}
 				if !reflect.DeepEqual(req2, want2) {
@@ -1676,8 +1681,8 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				}
 				msgID := snap.Messages[len(snap.Messages)-1].ID
 				ci := []config.SavedCI{{Head: "0123456789012345678901234567890123456789", Branch: "feat/ci", Started: 1}}
-				if err := env.engine.PatchMessagePresentation(th.ID, msgID, core.MessagePatch{CI: &ci}); err != nil {
-					t.Fatalf("PatchMessagePresentation: %v", err)
+				if _, err := env.engine.RecordMessageCIWatch(ctx, th.ID, msgID, ci[0]); err != nil {
+					t.Fatalf("RecordMessageCIWatch: %v", err)
 				}
 				unread := false
 				if _, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{Unread: &unread}); err != nil {
@@ -1786,7 +1791,9 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					t.Fatalf("RegisterRepo: %v", err)
 				}
 				repo.RemoteSlug = "example-owner/mock-project"
-				env.engine.UpsertRepo(repo)
+				if _, err := env.engine.UpsertRepo(repo); err != nil {
+					t.Fatalf("UpsertRepo: %v", err)
+				}
 				th, err := env.backend.CreateThread(ctx, core.CreateThreadInput{
 					RepoName:      repo.Name,
 					Provider:      "codex",

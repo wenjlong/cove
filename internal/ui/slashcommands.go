@@ -100,13 +100,6 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	return out
 }
 
-func slashCommandPrompt(t *Thread, prompt string) string {
-	if t == nil {
-		return prompt
-	}
-	return core.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
-}
-
 type composerCommandQuery struct {
 	Trigger string
 	Query   string

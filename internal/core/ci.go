@@ -29,8 +29,10 @@ func (e *Engine) ApplyCIResult(threadID string, in CIResult) (bool, error) {
 		e.mu.Unlock()
 		return false, ErrThreadNotFound
 	}
+	threadSnap := cloneThreadForRollback(th)
 	terminal := in.Result == "passed" || in.Result == "failed"
 	changed := false
+	var changedMessageIDs []string
 	for mi := range th.Messages {
 		msg := &th.Messages[mi]
 		msgChanged := false
@@ -55,12 +57,17 @@ func (e *Engine) ApplyCIResult(threadID string, in CIResult) (bool, error) {
 			}
 		}
 		if msgChanged {
-			e.markThreadDirtyLocked(threadID)
-			_ = e.persistThreadMessagesLocked(th)
+			changedMessageIDs = append(changedMessageIDs, msg.ID)
 		}
 	}
 	if changed {
-		_ = e.persistLocked()
+		if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
+			e.mu.Unlock()
+			return false, err
+		}
+		for _, id := range changedMessageIDs {
+			e.bumpMessageRevision(threadID, id)
+		}
 	}
 	e.mu.Unlock()
 	if changed {

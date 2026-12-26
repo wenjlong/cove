@@ -117,31 +117,41 @@ func nextDesktopEngineTurn(t *testing.T, tester *ui.Tester, runner *desktopEngin
 	return turn
 }
 
-func prepareEngineTurnTestThread(app *App) (*Thread, *ChatTab) {
-	th, tab := app.activeThread(), app.activeTab()
-	th.IsDemo = false
-	th.Workspace = WorkspaceQuick
-	th.WorktreePath = ""
-	th.RepoID = ""
-	th.Provider = ProviderClaude
-	th.ModelLabel = "Claude"
-	th.ModelID = ""
-	th.Mode = agent.ModeAsk
-	th.Status = StatusReady
-	th.Messages = nil
-	th.Queue = nil
-	th.TerminalLogs = nil
-	th.RunHandle = nil
-	th.runningMessage = nil
-	th.SessionID = ""
-	th.Unread = false
-	th.goal = nil
-	th.tasks = nil
-	tab.ComposerInput = ""
-	tab.QuotedRefs = nil
-	tab.Attachments = nil
+func prepareEngineTurnThread(app *App, th *Thread) (*Thread, *ChatTab) {
+	app.clearDemoData()
+	app.ensureEngine()
+	if th.Status == StatusRunning && len(th.Messages) == 0 && len(th.Queue) == 0 {
+		th.Status = StatusReady
+	}
+	setTestThreads(app, th)
+	app.ActiveThreadID = th.ID
+	app.openThreadInPane(app.focusedPane(), th.ID)
+	tab := app.activeTab()
+	if tab == nil || tab.ThreadID != th.ID {
+		app.resetChatPanes()
+		app.openThreadInPane(app.focusedPane(), th.ID)
+		tab = app.activeTab()
+	}
+	if tab != nil {
+		tab.ComposerInput = ""
+		tab.QuotedRefs = nil
+		tab.Attachments = nil
+	}
 	app.Sync()
 	return th, tab
+}
+
+func prepareEngineTurnTestThread(app *App) (*Thread, *ChatTab) {
+	return prepareEngineTurnThread(app, &Thread{
+		ID:           "th-engine-test",
+		Title:        "Engine test",
+		Workspace:    WorkspaceQuick,
+		Provider:     ProviderClaude,
+		ModelLabel:   "Claude",
+		Mode:         agent.ModeAsk,
+		Status:       StatusReady,
+		TerminalLogs: nil,
+	})
 }
 
 func TestDesktopTurnSubmitLiveRenderingAndStopThroughEngine(t *testing.T) {
@@ -519,22 +529,24 @@ func TestDesktopCIResultOwnedByEngineMarksUnreadAndPersists(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
 	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
-	th, _ := prepareEngineTurnTestThread(app)
+	app.clearDemoData()
 	const raw = "https://github.com/example-owner/mock-project/pull/42"
 	head := strings.Repeat("a", 40)
-	th.Messages = []*Message{
-		{ID: "msg-user-push", IsUser: true, Text: "git push"},
-		{ID: "msg-reply-push", Text: "Pushed", CI: []config.SavedCI{{Head: head, Branch: "feat/ci", URL: raw, Started: 1}}},
+	th := &Thread{
+		ID: "th-ci-result", Title: "CI result", Workspace: WorkspaceQuick,
+		Provider: ProviderClaude, Status: StatusReady,
+		Messages: []*Message{
+			{ID: "msg-user-push", IsUser: true, Text: "git push"},
+			{ID: "msg-reply-push", Text: "Pushed", CI: []config.SavedCI{{Head: head, Branch: "feat/ci", URL: raw, Started: 1}}},
+		},
 	}
-	if !app.persistEngineThreadTranscript(th) {
-		t.Fatal("failed to register transcript with Engine")
-	}
+	setTestThreads(app, th)
+	app.ActiveThreadID = th.ID
 	app.Sync()
 	tester.Frame()
 	eng := app.ensureEngine()
-	read := false
-	if _, err := eng.UpdateThread(t.Context(), th.ID, core.UpdateThreadInput{Unread: &read}); err != nil {
-		t.Fatalf("UpdateThread unread=false: %v", err)
+	if _, err := app.workspaceMutator().SetThreadUnread(t.Context(), th.ID, false); err != nil {
+		t.Fatalf("SetThreadUnread false: %v", err)
 	}
 	app.renderThreadFromEngine(th.ID)
 	tester.Frame()
@@ -570,12 +582,13 @@ func TestDesktopQueuedAutoDrainRunsFinishHookAndInlineDiff(t *testing.T) {
 	defer app.Close()
 	runner := newDesktopEngineRunner()
 	app.Runner = runner
-	th, tab := prepareEngineTurnTestThread(app)
-	th.RepoID = "repo-inline"
-	th.BaseBranch = "main"
-	th.WorktreePath = repoDir
-	th.Workspace = WorkspaceMainRepo
-	app.Repos = append(app.Repos, Repo{ID: "repo-inline", Name: "inline", Path: repoDir, BaseBranch: "main"})
+	th, tab := prepareEngineTurnThread(app, &Thread{
+		ID: "th-inline-drain", Title: "Inline drain", RepoID: "repo-inline",
+		BaseBranch: "main", WorktreePath: repoDir, Workspace: WorkspaceMainRepo,
+		Provider: ProviderClaude, ModelLabel: "Claude", Mode: agent.ModeAsk, Status: StatusReady,
+	})
+	appendTestRepos(t, app, Repo{ID: "repo-inline", Name: "inline", Path: repoDir, BaseBranch: "main"})
+	refreshTestThreadRecord(app, th)
 	app.Sync()
 	tester.Frame()
 
@@ -729,7 +742,7 @@ func TestDesktopHookAgentStartFailureShowsToast(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
 	th := &Thread{ID: "th-hook-failure", Status: StatusRunning, Messages: []*Message{{ID: "m-hook-failure"}}}
-	a.Threads = []*Thread{th}
+	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
 	a.onEngineAgentEvent(th.ID, "m-hook-failure", agent.Event{Kind: agent.EventError, Err: "original hook error"})
 	msg := th.Messages[0]
@@ -749,7 +762,7 @@ func TestDemoFixtureTurnStaysUILocal(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	app.PrefsPath = prefsPath
 	th, tab := app.activeThread(), app.activeTab()
-	if !th.IsDemo {
+	if !app.workspaceAdapter().ownsDemoThread(th.ID) {
 		t.Fatal("expected seeded demo fixture thread")
 	}
 	th.Messages = nil

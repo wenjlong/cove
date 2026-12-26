@@ -2,7 +2,6 @@ package coveui
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 
@@ -11,27 +10,35 @@ import (
 	"cove/internal/i18n"
 )
 
-// usingBackgroundClient reports whether turns for t are executed by the
-// detached desktop-run service. That client mode keeps its original path.
+// usingBackgroundClient reports whether new turns use the detached
+// desktop-run service through the Engine journal adapter.
 func (a *App) usingBackgroundClient() bool {
-	return a != nil && a.BackgroundRuns && a.background.client != nil && a.PrefsPath != ""
+	if a == nil || !a.BackgroundRuns || a.PrefsPath == "" {
+		return false
+	}
+	j := a.backgroundRunJournal()
+	return j != nil && j.hasClient()
 }
 
 // engineTurnEligible reports whether a desktop turn for t must execute on
-// *core.Engine. Demo fixtures and the background-run client mode stay local.
+// *core.Engine. Demo fixtures stay local.
 func (a *App) engineTurnEligible(t *Thread) bool {
-	return a != nil && t != nil && !t.IsDemo && a.Runner != nil && !a.usingBackgroundClient()
+	return a != nil && t != nil && a.engineBackedThread(t) && (a.Runner != nil || a.usingBackgroundClient())
 }
 
 // engineThread returns the App's Engine when it already owns thread t.
 func (a *App) engineThread(t *Thread) *core.Engine {
-	if a == nil || t == nil || t.IsDemo || a.Engine == nil {
+	if a == nil || t == nil || !a.engineOwnsThreadID(t.ID) {
 		return nil
 	}
-	if _, err := a.Engine.ThreadByID(t.ID); err != nil {
+	eng := a.engineSnapshot()
+	if eng == nil {
 		return nil
 	}
-	return a.Engine
+	if _, err := a.workspaceReader().ThreadByID(t.ID); err != nil {
+		return nil
+	}
+	return eng
 }
 
 func coreHandoffFromUI(t *Thread, h *handoffInput) *core.Handoff {
@@ -90,37 +97,46 @@ func (a *App) dispatchEngineQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMes
 			if titleSrc == "" && len(atts) > 0 {
 				titleSrc = atts[0].Name
 			}
-			t.Title = promptTitle(titleSrc)
+			if !a.setThreadGeneratedTitleUI(t, promptTitle(titleSrc)) {
+				return true, false
+			}
 		}
 	}
 	if msg.PermissionMode != "" {
-		t.Mode = msg.PermissionMode
+		if !a.setThreadPermissionUI(t, string(msg.PermissionMode)) {
+			return true, false
+		}
 	}
 	eng := a.prepareEngineThreadForTurn(t)
 	if eng == nil {
 		return false, false
 	}
+	ws := a.workspaceMutator()
 	msg.Attachments = atts
 	input := coreSendInputFromUI(t, msg)
-	userMsg, err := eng.SendMessage(context.Background(), t.ID, input)
-	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+	busy, _ := threadActiveRun(t)
+	if busy || ws.HasActiveRun(t.ID) {
+		userMsg, err := ws.AddQueuedMessage(context.Background(), t.ID, input)
+		if err != nil {
+			a.reportQueueMutationFailure(t, err)
+			return true, false
+		}
+		a.renderThreadFromEngine(t.ID)
+		a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
+		a.scrollThreadIntoTab(tab, t)
 		a.markChat()
+		a.markSidebar()
+		return true, true
+	}
+	userMsg, err := ws.SendMessage(context.Background(), t.ID, input)
+	if err != nil {
+		a.reportMutationFailure(t, err)
 		return true, false
 	}
-	a.renderThreadFromEngine(t.ID)
+	_ = eng
+	a.reloadThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
-	if tab != nil {
-		tab.ForceScrollBottom = true
-	} else {
-		for _, p := range a.Panes {
-			for _, pt := range p.Tabs {
-				if pt.ThreadID == t.ID {
-					pt.ForceScrollBottom = true
-				}
-			}
-		}
-	}
+	a.scrollThreadIntoTab(tab, t)
 	if userMsg.ID != "" {
 		for _, q := range t.Queue {
 			if q.ID == userMsg.ID {
@@ -184,17 +200,16 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 	if th == nil || !a.engineTurnEligible(th) {
 		return false
 	}
-	th.Status = StatusReady
 	eng := a.prepareEngineThreadForTurn(th)
 	if eng == nil {
 		return false
 	}
-	eng.AnnounceThreadCreated(th.ID)
+	ws := a.workspaceMutator()
+	ws.AnnounceThreadCreated(th.ID)
 	input := coreSendInputFromUI(th, msg)
-	userMsg, err := eng.SendMessage(context.Background(), th.ID, input)
+	userMsg, err := ws.SendMessage(context.Background(), th.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
-		a.markChat()
+		a.reportMutationFailure(th, err)
 		return true
 	}
 	a.renderThreadFromEngine(th.ID)
@@ -210,7 +225,7 @@ func (a *App) startEngineNewThreadTurn(tab *ChatTab, th *Thread, msg QueuedMessa
 			}
 		}
 	}
-	if !th.IsDemo {
+	if a.engineBackedThread(th) {
 		a.savePreferences()
 	}
 	a.markChat()
@@ -225,17 +240,28 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 		return false
 	}
 	eng := a.engineThread(t)
-	if eng == nil || !eng.HasActiveRun(t.ID) {
+	ws := a.workspaceMutator()
+	if eng == nil || !ws.HasActiveRun(t.ID) {
 		return false
 	}
+	if msg.ID != "" {
+		if header, err := a.workspaceReader().ThreadHeaderByID(t.ID); err == nil &&
+			slices.ContainsFunc(header.QueuedMessages, func(m core.Message) bool { return m.ID == msg.ID }) {
+			if ok, err := ws.SteerQueuedMessage(context.Background(), t.ID, msg.ID); err == nil && ok {
+				a.renderThreadFromEngine(t.ID)
+				a.markChat()
+				a.markSidebar()
+			}
+			return true
+		}
+	}
 	input := coreSendInputFromUI(t, msg)
-	userMsg, err := eng.SendMessage(context.Background(), t.ID, input)
+	userMsg, err := ws.AddQueuedMessage(context.Background(), t.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
-		a.markChat()
+		a.reportQueueMutationFailure(t, err)
 		return true
 	}
-	_, _ = eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, string(engineQueueSteer))
+	_, _ = ws.SteerQueuedMessage(context.Background(), t.ID, userMsg.ID)
 	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, msg, input)
 	a.markChat()
@@ -246,7 +272,7 @@ func (a *App) engineContinueTaskPrompt(t *Thread, msg QueuedMessage) bool {
 // engineContinueQueuedTasks drains one Engine-owned queued prompt into an
 // active task-monitoring turn using native steering.
 func (a *App) engineContinueQueuedTasks(th *Thread) {
-	if th == nil || th.IsDemo || !th.monitoringTasks() || len(th.Queue) == 0 {
+	if th == nil || !th.monitoringTasks() || len(th.Queue) == 0 {
 		return
 	}
 	if msg := th.runningMessage; msg != nil && msg.outcome != "" {
@@ -260,10 +286,11 @@ func (a *App) engineContinueQueuedTasks(th *Thread) {
 		return
 	}
 	eng := a.engineThread(th)
-	if eng == nil || !eng.HasActiveRun(th.ID) {
+	ws := a.workspaceMutator()
+	if eng == nil || !ws.HasActiveRun(th.ID) {
 		return
 	}
-	if ok, err := eng.UpdateQueue(context.Background(), th.ID, first.ID, string(engineQueueSteer)); err != nil || !ok {
+	if ok, err := ws.SteerQueuedMessage(context.Background(), th.ID, first.ID); err != nil || !ok {
 		return
 	}
 	a.renderThreadFromEngine(th.ID)
@@ -281,17 +308,18 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 	if eng == nil {
 		return false
 	}
+	ws := a.workspaceMutator()
 	input := coreSendInputFromUI(t, prompt)
-	userMsg, err := eng.SendMessage(context.Background(), t.ID, input)
+	userMsg, err := ws.AddQueuedMessage(context.Background(), t.ID, input)
 	if err != nil {
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+		a.reportQueueMutationFailure(t, err)
 		return false
 	}
-	ok, err := eng.UpdateQueue(context.Background(), t.ID, userMsg.ID, string(engineQueueSend))
+	_, err = ws.SendQueuedMessage(context.Background(), t.ID, userMsg.ID)
 	if err != nil {
 		// The turn may have finished between queueing and steering; if the
 		// message was already promoted by normal draining it is still handled.
-		_ = ok
+		_ = err
 	}
 	a.renderThreadFromEngine(t.ID)
 	a.mergeEngineSentSidecars(t, userMsg.ID, prompt, input)
@@ -300,79 +328,191 @@ func (a *App) engineSteerPrompt(t *Thread, prompt QueuedMessage) bool {
 	return true
 }
 
-func (a *App) engineMoveQueuedMessage(t *Thread, messageID string, to int) bool {
-	eng := a.engineThread(t)
-	if eng == nil {
-		return false
+func (a *App) scrollThreadIntoTab(tab *ChatTab, t *Thread) {
+	if tab != nil {
+		tab.ForceScrollBottom = true
+		return
 	}
-	if ok, err := eng.MoveQueuedMessage(context.Background(), t.ID, messageID, to); err != nil || !ok {
-		return false
+	if a == nil || t == nil {
+		return
+	}
+	for _, p := range a.Panes {
+		for _, pt := range p.Tabs {
+			if pt.ThreadID == t.ID {
+				pt.ForceScrollBottom = true
+			}
+		}
+	}
+}
+
+func (a *App) ensureQueueWorkspaceThread(t *Thread) error {
+	if a == nil || t == nil || t.ID == "" {
+		return errWorkspaceUnavailable
+	}
+	if a.workspaceReader().HasThread(t.ID) {
+		return nil
+	}
+	_, err := a.ensureEngineThread(t)
+	return err
+}
+
+func (a *App) finishQueueMutation(t *Thread) {
+	if a == nil || t == nil {
+		return
 	}
 	a.renderThreadFromEngine(t.ID)
 	a.markChat()
+	a.markSidebar()
+}
+
+// reportQueueMutationFailure refreshes the committed canonical thread into the
+// visible view and shows feedback without leaving speculative state behind.
+func (a *App) reportQueueMutationFailure(t *Thread, err error) {
+	if a == nil {
+		return
+	}
+	if t != nil && t.ID != "" {
+		a.reloadThreadFromEngine(t.ID)
+	}
+	if err != nil {
+		a.toast(i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()}))
+	}
+	a.markChat()
+	a.markSidebar()
+}
+
+// addQueuedMessage appends one draft to the workspace-owned queue through the
+// typed semantic mutation seam and updates the visible queue from canonical.
+func (a *App) addQueuedMessage(t *Thread, msg QueuedMessage) (core.Message, bool) {
+	if a == nil || t == nil {
+		return core.Message{}, false
+	}
+	if err := a.ensureQueueWorkspaceThread(t); err != nil {
+		a.reportQueueMutationFailure(t, err)
+		return core.Message{}, false
+	}
+	input := coreSendInputFromUI(t, msg)
+	added, err := a.workspaceMutator().AddQueuedMessage(context.Background(), t.ID, input)
+	if err != nil {
+		a.reportQueueMutationFailure(t, err)
+		return core.Message{}, false
+	}
+	a.renderThreadFromEngine(t.ID)
+	a.mergeEngineSentSidecars(t, added.ID, msg, input)
+	a.markChat()
+	a.markSidebar()
+	return added, true
+}
+
+func (a *App) mutateQueueThread(t *Thread, fn func(ws workspaceMutator, ctx context.Context) (bool, error)) bool {
+	if a == nil || t == nil {
+		return false
+	}
+	if err := a.ensureQueueWorkspaceThread(t); err != nil {
+		a.reportQueueMutationFailure(t, err)
+		return false
+	}
+	ok, err := fn(a.workspaceMutator(), context.Background())
+	if err != nil {
+		a.reportQueueMutationFailure(t, err)
+		return false
+	}
+	if !ok {
+		a.renderThreadFromEngine(t.ID)
+		return false
+	}
+	a.finishQueueMutation(t)
 	return true
 }
 
-type engineQueueOp string
+func (a *App) engineMoveQueuedMessage(t *Thread, messageID string, to int) bool {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+		return ws.MoveQueuedMessage(ctx, t.ID, messageID, to)
+	})
+}
 
-const (
-	engineQueuePromote engineQueueOp = "promote"
-	engineQueueRemove  engineQueueOp = "remove"
-	engineQueueSend    engineQueueOp = "send"
-	engineQueueSteer   engineQueueOp = "steer"
-)
+func (a *App) engineRemoveQueuedMessage(t *Thread, messageID string) bool {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+		return ws.RemoveQueuedMessage(ctx, t.ID, messageID)
+	})
+}
 
-func (a *App) engineQueueAction(t *Thread, messageID string, action engineQueueOp) bool {
-	eng := a.engineThread(t)
-	if eng == nil {
+func (a *App) deliverQueuedMessage(t *Thread, messageID string, steer bool) bool {
+	if a == nil || t == nil {
 		return false
 	}
-	ok, err := eng.UpdateQueue(context.Background(), t.ID, messageID, string(action))
-	if err != nil || !ok {
+	var queued QueuedMessage
+	haveQueued := false
+	for _, q := range t.Queue {
+		if q.ID == messageID {
+			queued = q
+			haveQueued = true
+			break
+		}
+	}
+	if err := a.ensureQueueWorkspaceThread(t); err != nil {
+		a.reportQueueMutationFailure(t, err)
+		return false
+	}
+	ws := a.workspaceMutator()
+	var (
+		ok  bool
+		err error
+	)
+	if steer {
+		ok, err = ws.SteerQueuedMessage(context.Background(), t.ID, messageID)
+	} else {
+		ok, err = ws.SendQueuedMessage(context.Background(), t.ID, messageID)
+	}
+	if err != nil {
+		a.reportQueueMutationFailure(t, err)
+		return false
+	}
+	if !ok {
+		a.renderThreadFromEngine(t.ID)
 		return false
 	}
 	a.renderThreadFromEngine(t.ID)
+	if haveQueued {
+		input := coreSendInputFromUI(t, queued)
+		a.mergeEngineSentSidecars(t, messageID, queued, input)
+	}
 	a.markChat()
 	a.markSidebar()
 	return true
 }
 
+func (a *App) engineSendQueuedMessage(t *Thread, messageID string) bool {
+	return a.deliverQueuedMessage(t, messageID, false)
+}
+
 func (a *App) engineClearQueue(t *Thread) bool {
-	eng := a.engineThread(t)
-	if eng == nil {
+	return a.mutateQueueThread(t, func(ws workspaceMutator, ctx context.Context) (bool, error) {
+		return ws.ClearQueue(ctx, t.ID)
+	})
+}
+
+func (a *App) workspacePendingApproval(threadID, approvalID string) bool {
+	if a == nil || threadID == "" || approvalID == "" {
 		return false
 	}
-	ids := make([]string, 0, len(t.Queue))
-	for _, q := range t.Queue {
-		if q.ID != "" {
-			ids = append(ids, q.ID)
+	for _, ap := range a.workspaceReader().PendingApprovals(threadID) {
+		if ap.ID == approvalID || (ap.HookApprovalID != "" && ap.HookApprovalID == approvalID) {
+			return true
 		}
 	}
-	// Read the engine's canonical queue in case the UI projection lags.
-	if snapshot, err := eng.ThreadByID(t.ID); err == nil {
-		if len(snapshot.QueuedMessages) > 0 {
-			ids = ids[:0]
-			for _, q := range snapshot.QueuedMessages {
-				if q.ID != "" {
-					ids = append(ids, q.ID)
-				}
-			}
-		}
-	}
-	for _, id := range ids {
-		_, _ = eng.UpdateQueue(context.Background(), t.ID, id, string(engineQueueRemove))
-	}
-	a.renderThreadFromEngine(t.ID)
-	a.markChat()
-	return true
+	return false
 }
 
 func (a *App) engineResolveApproval(t *Thread, ap *ApprovalCard, decision agent.ApprovalDecision) (handled bool, resolved bool) {
 	if a == nil || t == nil || ap == nil {
 		return false, false
 	}
-	eng := a.engineThread(t)
-	if eng == nil {
+	if !a.workspaceReader().HasThread(t.ID) {
+		return false, false
+	}
+	if a.engineThread(t) == nil && !a.workspacePendingApproval(t.ID, strings.TrimSpace(ap.ID)) &&
+		!a.workspacePendingApproval(t.ID, strings.TrimSpace(ap.HookApprovalID)) {
 		return false, false
 	}
 	id := strings.TrimSpace(ap.HookApprovalID)
@@ -389,13 +529,12 @@ func (a *App) engineResolveApproval(t *Thread, ap *ApprovalCard, decision agent.
 	case agent.ApprovalDeny:
 		decStr = "denied"
 	}
-	if _, err := eng.ResolveApproval(id, decStr); err != nil {
-		if errors.Is(err, core.ErrApprovalResolved) {
-			a.renderThreadFromEngine(t.ID)
-			return true, false
-		}
+	resolvedApproval, err := a.workspaceMutator().ResolveApproval(context.Background(), t.ID, id, decStr)
+	if err != nil {
+		a.reportMutationFailure(t, err)
 		return true, false
 	}
+	_ = resolvedApproval
 	a.renderThreadFromEngine(t.ID)
 	return true, true
 }
@@ -404,8 +543,7 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 	if a == nil || t == nil || card == nil {
 		return false, false
 	}
-	eng := a.engineThread(t)
-	if eng == nil {
+	if !a.workspaceReader().HasThread(t.ID) {
 		return false, false
 	}
 	questionID := strings.TrimSpace(card.engineQuestionID)
@@ -418,13 +556,34 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 	if questionID == "" {
 		return true, false
 	}
+	// Only route through the workspace mutation seam when the canonical
+	// transcript actually holds this pending question. Transient view-only
+	// question responders remain handled by the local card path.
+	canonical, err := a.workspaceReader().ThreadByID(t.ID)
+	if err != nil {
+		return false, false
+	}
+	pending := false
+	for _, msg := range canonical.Messages {
+		for _, q := range msg.Questions {
+			if q.ID == questionID || q.ID+"-text" == questionID {
+				pending = true
+				break
+			}
+		}
+		if pending {
+			break
+		}
+	}
+	if !pending {
+		return false, false
+	}
 	in := core.AnswerQuestionInput{Cancel: cancel}
 	if !cancel {
 		in.Answers = answers
 	}
-	err := eng.AnswerQuestion(context.Background(), t.ID, questionID, in)
-	if err != nil {
-		a.renderThreadFromEngine(t.ID)
+	if _, err := a.workspaceMutator().AnswerQuestion(context.Background(), t.ID, questionID, in); err != nil {
+		a.reportMutationFailure(t, err)
 		return true, false
 	}
 	a.renderThreadFromEngine(t.ID)
@@ -432,54 +591,29 @@ func (a *App) engineAnswerQuestion(t *Thread, card *QuestionCardState, answers [
 }
 
 func (a *App) engineCancelThread(t *Thread) bool {
-	eng := a.engineThread(t)
-	if eng == nil {
+	if a.engineThread(t) == nil {
 		return false
 	}
-	_ = eng.CancelThread(t.ID)
+	_ = a.workspaceMutator().CancelThread(t.ID)
 	a.renderThreadFromEngine(t.ID)
 	a.markChat()
 	a.markSidebar()
 	return true
 }
 
-func (a *App) engineStopTask(t *Thread, taskID string) bool {
-	eng := a.engineThread(t)
-	if eng == nil {
-		return false
-	}
-	ok := eng.StopTask(t.ID, taskID)
-	a.renderThreadFromEngine(t.ID)
-	return ok
-}
-
-// cancelThreadTurn stops any live turn owned by t through its owner: the
-// background-run client handle in client mode, or *core.Engine otherwise.
+// cancelThreadTurn stops any live turn owned by t through Engine.
 func (a *App) cancelThreadTurn(t *Thread) bool {
 	if t == nil {
 		return false
 	}
-	if t.background != nil {
-		if t.RunHandle != nil {
-			t.RunHandle.Cancel()
-		}
-		return true
-	}
-	if a.usingBackgroundClient() {
-		if t.RunHandle != nil {
-			t.RunHandle.Cancel()
-			return true
-		}
+	if a.engineThread(t) == nil {
 		return false
 	}
-	eng := a.engineThread(t)
-	if eng == nil {
+	ws := a.workspaceMutator()
+	if !ws.HasActiveRun(t.ID) {
 		return false
 	}
-	if !eng.HasActiveRun(t.ID) {
-		return false
-	}
-	_ = eng.CancelThread(t.ID)
+	_ = ws.CancelThread(t.ID)
 	a.renderThreadFromEngine(t.ID)
 	return true
 }
@@ -487,13 +621,6 @@ func (a *App) cancelThreadTurn(t *Thread) bool {
 // stopActiveThreadTurn handles the desktop Stop control for the active tab.
 func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 	if th := t; th != nil {
-		if th.background != nil {
-			if th.RunHandle != nil {
-				th.RunHandle.Cancel()
-			}
-			a.syncThreadTurn(th)
-			return
-		}
 		if a.engineCancelThread(th) {
 			return
 		}
@@ -502,6 +629,7 @@ func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 		}
 		if th.RunHandle != nil {
 			th.sessionRelease = th.RunHandle.Done()
+			th.syncEphemeralSidecar()
 			th.RunHandle.Cancel()
 			th.tasks = nil
 			th.finishGoalTurn()
@@ -513,44 +641,23 @@ func (a *App) stopActiveThreadTurn(t *Thread, m *Message) {
 			a.appendAgentStatus(m, a.t("reply.agentStopped"))
 		}
 		th.runningMessage = nil
-		th.Status = StatusReady
+		a.syncThreadStatusFromWorkspace(th)
 		th.touchActivity()
 		th.appendTerminalLog("■ " + a.t("reply.agentStopped"))
+		if !a.engineOwnsThreadID(th.ID) && a.workspaceReader().HasThread(th.ID) {
+			_ = a.workspaceMutator().CancelThread(th.ID)
+			a.renderThreadFromEngine(th.ID)
+		}
 		a.syncThreadTurn(th)
 	}
 }
 
 // engineThreadActive reports whether Engine currently runs a turn for t.
 func (a *App) engineThreadActive(t *Thread) bool {
-	if eng := a.engineThread(t); eng != nil {
-		return eng.HasActiveRun(t.ID)
+	if a.engineThread(t) != nil {
+		return a.workspaceMutator().HasActiveRun(t.ID)
 	}
 	return false
-}
-
-// updateEngineThreadFields sends desktop-originated thread metadata mutations
-// (title, pin, unread) through the Engine so persistence and paired-client
-// events stay canonical.
-func (a *App) updateEngineThreadFields(th *Thread, in core.UpdateThreadInput) (core.Thread, bool) {
-	if a == nil || th == nil || th.IsDemo {
-		return core.Thread{}, false
-	}
-	return a.persistEngineThreadUpdate(th, in)
-}
-
-// updateEngineThreadUnread sends explicit desktop unread changes through the
-// Engine, which owns canonical unread state and single-writer persistence.
-func (a *App) updateEngineThreadUnread(th *Thread, unread, manual bool) bool {
-	updated, ok := a.updateEngineThreadFields(th, core.UpdateThreadInput{Unread: &unread})
-	if !ok {
-		return false
-	}
-	if cur := a.threadByID(th.ID); cur != nil {
-		applyEngineThreadView(cur, updated)
-		cur.manualUnread = manual
-		bumpSig(cur.turnRev)
-	}
-	return true
 }
 
 // deleteEngineThreadRecord removes a host-deleted thread from the Engine (when
@@ -559,16 +666,14 @@ func (a *App) deleteEngineThreadRecord(threadID string) bool {
 	if a == nil || threadID == "" {
 		return false
 	}
-	eng := a.ensureEngine()
-	if eng == nil {
+	if a.ensureEngine() == nil {
 		return false
 	}
-	if _, err := eng.ThreadByID(threadID); err != nil {
+	ws := a.workspaceMutator()
+	if _, err := a.workspaceReader().ThreadByID(threadID); err != nil {
 		return false
 	}
-	a.muteEngineEcho(func() {
-		_ = eng.DeleteThread(context.Background(), threadID, false, false)
-	})
+	_ = ws.DeleteThread(context.Background(), threadID, false, false)
 	return true
 }
 
@@ -579,16 +684,4 @@ func engineTurnActiveAt(t *Thread) bool {
 	}
 	busy, _ := threadActiveRun(t)
 	return busy || t.Status == StatusRunning || t.Status == StatusWaiting
-}
-
-func threadHasLiveMessage(t *Thread) bool {
-	if t == nil {
-		return false
-	}
-	for _, m := range t.Messages {
-		if m != nil && m.ThinkingLive {
-			return true
-		}
-	}
-	return false
 }

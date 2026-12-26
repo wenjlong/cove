@@ -22,7 +22,7 @@ func (n desktopNotifier) OnApprovalRequested(ap core.Approval, _, _ int) {
 	}
 	var thSnap core.Thread
 	if a.Engine != nil {
-		thSnap, _ = a.Engine.ThreadByID(ap.ThreadID)
+		thSnap, _ = a.workspaceReader().ThreadByID(ap.ThreadID)
 	}
 	a.postOnUI(func() {
 		if !a.NotifyApproval {
@@ -87,9 +87,6 @@ func (a *App) notificationThread(id string, src core.Thread) *Thread {
 		id = src.ID
 	}
 	if th := a.threadByID(id); th != nil {
-		if th.IsDemo {
-			return th
-		}
 		return th
 	}
 	if id == "" {
@@ -97,7 +94,6 @@ func (a *App) notificationThread(id string, src core.Thread) *Thread {
 	}
 	th := applyEngineThreadView(nil, src)
 	th.ID = id
-	th.IsDemo = false
 	return th
 }
 

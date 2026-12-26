@@ -43,27 +43,6 @@ func matchesTask(id string, task agent.BackgroundTask) bool {
 	return id != "" && (id == task.ToolID || id == "task-"+task.ID)
 }
 
-func (t *Thread) updateTasks(m *Message, tasks []agent.BackgroundTask) {
-	t.tasks = tasks
-	if m.Tools == nil {
-		return
-	}
-	// A tool handed off to the provider is no longer foreground work.
-	// Only a real tool result can say whether it failed or was stopped.
-	for _, item := range m.Tools.Items {
-		if !item.Running {
-			continue
-		}
-		for _, task := range tasks {
-			if matchesTask(item.ID, task) {
-				item.Running, item.Meta = false, ""
-				break
-			}
-		}
-	}
-	updateToolGroupLabel(m.Tools)
-}
-
 func (t *Thread) taskTool(task agent.BackgroundTask, id string) (*Message, *ToolCallItem) {
 	for i := len(t.Messages) - 1; i >= 0; i-- {
 		if tools := t.Messages[i].Tools; tools != nil {
@@ -85,11 +64,17 @@ func (t *Thread) taskOutput(task agent.BackgroundTask) string {
 }
 
 func (a *App) stopAgentTask(t *Thread, id string) {
-	if a.engineThread(t) != nil && !a.usingBackgroundClient() {
+	if a.engineThread(t) != nil {
+		ws := a.workspaceMutator()
 		go func() {
-			if !a.engineStopTask(t, id) {
-				a.runOnUI(func() { a.toast(a.t("chat.stopTaskFailed")) })
-			}
+			ok := ws.StopTask(t.ID, id)
+			a.runOnUI(func() {
+				if ok {
+					a.renderThreadFromEngine(t.ID)
+					return
+				}
+				a.toast(a.t("chat.stopTaskFailed"))
+			})
 		}()
 		return
 	}
@@ -121,13 +106,6 @@ func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool
 	}
 	if msg.PermissionMode != "" && msg.PermissionMode != t.Mode {
 		return false
-	}
-	if t.background != nil {
-		if len(t.background.steering) > 0 {
-			return false
-		}
-		a.steerBackgroundRun(t, msg)
-		return true
 	}
 	if a.engineTurnEligible(t) {
 		if a.engineThreadActive(t) {

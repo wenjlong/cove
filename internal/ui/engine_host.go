@@ -2,11 +2,11 @@ package coveui
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
 )
@@ -60,52 +60,30 @@ func (a *App) defaultModelMap() map[string]string {
 	return models
 }
 
-func (a *App) desktopHostSettingsUpdate() core.HostSettingsUpdate {
-	root := a.WorktreeRoot
-	setup := a.RunSetupScript
-	return core.HostSettingsUpdate{
-		WorktreeRoot:   &root,
-		RunSetupScript: &setup,
-		EnabledAgents:  a.enabledAgentIDs(),
-		DefaultModels:  a.defaultModelMap(),
+// engineInitialPrefs supplies the pre-hydration preference record used to
+// construct a fresh Engine. Persisted preferences hydrate through the Engine's
+// canonical load path; first-launch defaults start from the shared defaults
+// plus the App's current host settings.
+func (a *App) engineInitialPrefs() *config.Preferences {
+	if a == nil {
+		return nil
 	}
-}
-
-// seedEngineHostSettings carries desktop-edited host settings into a newly
-// created Engine once. Later saves update them through UpdateHostSettings.
-func (a *App) seedEngineHostSettings(eng *core.Engine) {
-	if a == nil || eng == nil {
-		return
+	if a.hydratePrefs != nil {
+		p := *a.hydratePrefs
+		return &p
 	}
-	update := a.desktopHostSettingsUpdate()
-	cur, err := eng.HostSettings(context.Background())
-	if err == nil {
-		if cur.WorktreeRoot == a.WorktreeRoot {
-			update.WorktreeRoot = nil
-		}
-		if cur.RunSetupScript == a.RunSetupScript {
-			update.RunSetupScript = nil
-		}
-		if slices.Equal(cur.EnabledAgents, update.EnabledAgents) {
-			update.EnabledAgents = nil
-		}
-		if len(cur.DefaultModels) == len(update.DefaultModels) {
-			equal := true
-			for k, v := range update.DefaultModels {
-				if cur.DefaultModels[k] != v {
-					equal = false
-					break
-				}
-			}
-			if equal {
-				update.DefaultModels = nil
-			}
-		}
-		if update.WorktreeRoot == nil && update.RunSetupScript == nil && update.EnabledAgents == nil && update.DefaultModels == nil {
-			return
-		}
+	prefs := config.DefaultPreferences()
+	if strings.TrimSpace(a.WorktreeRoot) != "" {
+		prefs.WorktreeRoot = a.WorktreeRoot
 	}
-	_, _ = eng.UpdateHostSettings(context.Background(), update)
+	prefs.RunSetupScript = a.RunSetupScript
+	if a.EnabledAgents != nil {
+		prefs.EnabledAgents = a.enabledAgentIDs()
+	}
+	if len(a.DefaultModels) > 0 {
+		prefs.DefaultModels = a.defaultModelMap()
+	}
+	return &prefs
 }
 
 // updateEngineHostSettings routes desktop host-setting edits through the

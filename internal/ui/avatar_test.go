@@ -74,7 +74,9 @@ func TestRepoAvatarUsesGitHubOwnerAsFallback(t *testing.T) {
 		{ID: "repo-5", Name: "Archive", Path: filepath.Join(root, "Archive"), RemoteHost: "git.example.test", RemoteSlug: "fixture-team/archive"},
 		{ID: "repo-6", Name: "Journal", Path: filepath.Join(root, "Journal"), RemoteHost: "github.com", RemoteSlug: "fixture-manual/journal", AvatarPath: filepath.Join(root, "custom.png")},
 	}})
-	app.RepoCollapsed = map[string]bool{"repo-1": true, "repo-2": true, "repo-3": true, "repo-4": true, "repo-5": true, "repo-6": true}
+	for _, id := range []string{"repo-1", "repo-2", "repo-3", "repo-4", "repo-5", "repo-6"} {
+		app.setRepoCollapsed(id, true)
+	}
 	tester := ui.NewTester(app.View, 1100, 680)
 	assertAvatarColor(t, tester, "Aurora", localColor)
 	assertAvatarColor(t, tester, "Signal", teamColor)

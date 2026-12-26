@@ -292,6 +292,7 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	src.ContextWindowID = "old"
 	src.ServiceTier = "fast"
 	src.AvailableCommands = []agent.SlashCommand{{Name: "old"}}
+	promoteTestThread(a, src)
 	tab := a.activeTab()
 	tab.ComposerInput = "continue now"
 	a.stageSwitch(tab, src, ProviderCodex, "example-model", "high")
@@ -343,11 +344,11 @@ func TestHandoffNewChat(t *testing.T) {
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	src := a.activeThread()
-	src.IsDemo = false
 	src.WorktreePath = t.TempDir()
 	src.Status = StatusReady
 	src.Messages = sampleHandoff().Messages
 	src.Messages[1].Text = strings.Repeat("a", 5000) + "missing detail" + strings.Repeat("b", 5000)
+	promoteTestThread(a, src)
 	src.SessionID = "original"
 	src.Files = nil
 	src.Workspace = WorkspaceMainRepo
@@ -469,7 +470,7 @@ func fetch(send func() int) int {
 			shot("preview")
 			tester.Key(0, ui.KeyEscape)
 			tester.Advance(300 * time.Millisecond)
-			if a.activeThread() != th || len(a.Threads) != 3 {
+			if a.activeThread() != th || len(a.threads()) != 3 {
 				t.Fatal("cancel created a chat")
 			}
 			a.ShowDiff = true
@@ -491,7 +492,7 @@ func fetch(send func() int) int {
 			}
 			shot("verify")
 			click(a.t("handoff.submitVerify"))
-			if a.activeThread() == th || a.activeThread().HandoffSource != th.ID || a.activeThread().Provider != ProviderKimi || len(a.Threads) != 4 {
+			if a.activeThread() == th || a.activeThread().HandoffSource != th.ID || a.activeThread().Provider != ProviderKimi || len(a.threads()) != 4 {
 				t.Fatal("verify should run once in new tab")
 			}
 			shot("result")
@@ -514,10 +515,10 @@ func TestHandoffReviewRevalidation(t *testing.T) {
 	src := a.activeThread()
 	src.WorktreePath = dir
 	src.Workspace = WorkspaceMainRepo
-	src.IsDemo = false
 	src.Status = StatusReady
 	src.Messages = sampleHandoff().Messages
 	src.Files = []*DiffFile{newDiffFile("README.md", "README.md", "M", "# Sample\n", "first patch\n")}
+	promoteTestThread(a, src)
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	a.openHandoff(src, handoffReview)
@@ -551,10 +552,10 @@ func TestHandoffStartupRetry(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()
 	src := a.activeThread()
-	src.IsDemo = false
 	src.Status = StatusReady
 	src.Workspace = WorkspaceQuick
 	src.Messages = sampleHandoff().Messages
+	promoteTestThread(a, src)
 	tab := a.activeTab()
 	tab.ComposerInput = "next step"
 	tab.Attachments = []Attachment{{Name: "fixture.txt", Path: "/tmp/synthetic-fixture.txt"}}

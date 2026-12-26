@@ -3782,7 +3782,7 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 	}
 	// A path grant identifies a single checkout even when repository names collide.
 	byPath := filepath.IsAbs(repoName)
-	for _, r := range a.Repos {
+	for _, r := range a.repos() {
 		if (byPath && r.Path == repoName) || (!byPath && strings.EqualFold(r.Name, repoName)) {
 			repoName = r.Name
 			repoPath = r.Path

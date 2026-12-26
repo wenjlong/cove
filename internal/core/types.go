@@ -5,6 +5,8 @@
 package core
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,9 +131,13 @@ type Message struct {
 	QuotedFiles       []string               `json:"-"`
 	StagedAttachments []StagedAttachment     `json:"-"`
 
-	SavedQuestions   []byte // Preserve desktop question history without reviving its RPC actions.
+	// SavedQuestions preserves the pre-QuestionHistory public wire field. It is
+	// a serialization projection of canonical QuestionHistory, not storage.
+	SavedQuestions   []byte                 // Wire-compatible JSON projection of QuestionHistory.
+	QuestionHistory  []QuestionHistoryEntry `json:"-"` // Canonical resolved/dismissed questionnaire history.
 	activities       []ToolCall
 	timelineRecorded bool
+	tuiSynced        bool                 // Created or updated by TUI session capture.
 	PermissionMode   agent.PermissionMode `json:"-"` // Preserved on queued messages for UI projection.
 }
 
@@ -232,6 +238,62 @@ type Approval struct {
 	Command              string    `json:"command"`
 	CreatedAt            time.Time `json:"created_at"`
 	Decision             string    `json:"decision,omitempty"` // "", "approved", "always_allowed", "denied"
+	MessageID            string    `json:"-"`                  // Transcript message that owns this approval gate.
+	ToolID               string    `json:"-"`                  // Work-log tool row that requested approval.
+}
+
+// QuestionHistoryEntry is the canonical presentation record of a resolved,
+// submitted, or dismissed questionnaire attached to a transcript message.
+type QuestionHistoryEntry struct {
+	ID        string                 `json:"id"`
+	Items     []agent.QuestionItem   `json:"items"`
+	Answers   []agent.QuestionAnswer `json:"answers,omitempty"`
+	Submitted bool                   `json:"submitted,omitempty"`
+	Skipped   bool                   `json:"skipped,omitempty"`
+	Async     bool                   `json:"async,omitempty"`
+	Echo      string                 `json:"echo,omitempty"`
+	Offset    int                    `json:"offset,omitempty"`
+	ToolIndex int                    `json:"tool_index,omitempty"`
+}
+
+func cloneQuestionHistoryEntry(in QuestionHistoryEntry) QuestionHistoryEntry {
+	cp := in
+	cp.Items = make([]agent.QuestionItem, len(in.Items))
+	for i, item := range in.Items {
+		cp.Items[i] = cloneQuestionItem(item)
+	}
+	cp.Answers = make([]agent.QuestionAnswer, len(in.Answers))
+	for i, ans := range in.Answers {
+		cp.Answers[i] = agent.QuestionAnswer{
+			Selected: slices.Clone(ans.Selected),
+			Other:    ans.Other,
+		}
+	}
+	return cp
+}
+
+func cloneQuestionHistory(entries []QuestionHistoryEntry) []QuestionHistoryEntry {
+	if entries == nil {
+		return nil
+	}
+	out := make([]QuestionHistoryEntry, len(entries))
+	for i, entry := range entries {
+		out[i] = cloneQuestionHistoryEntry(entry)
+	}
+	return out
+}
+
+// projectSavedQuestions serializes canonical question history into the legacy
+// SavedQuestions wire bytes without storing it as canonical state.
+func projectSavedQuestions(history []QuestionHistoryEntry) []byte {
+	if len(history) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(history)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // ModelOption describes one selectable LLM model for a CLI agent provider.

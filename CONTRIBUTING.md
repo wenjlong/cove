@@ -19,6 +19,24 @@ CGO_ENABLED=0 go test -count=1 ./...
 
 On Windows PowerShell, set `$env:CGO_ENABLED = '0'` and run the same `go` commands without the `CGO_ENABLED=0` prefix. Format changed Go files with `gofmt`.
 
+### Optional pre-commit hook (`gofmt`)
+
+Cove includes an opt-in pre-commit hook at [scripts/hooks/pre-commit](scripts/hooks/pre-commit) that checks **only staged `.go` files** with `gofmt -l` (it does not run `go vet` or `go test`). It is never enabled automatically.
+
+Enable it for your local clone (Windows PowerShell, Git Bash, macOS, or Linux):
+
+```sh
+git config core.hooksPath scripts/hooks
+```
+
+Disable it at any time:
+
+```sh
+git config --unset core.hooksPath
+```
+
+On Windows, Git runs the hook with the POSIX `sh` bundled in Git for Windows. If a commit is blocked, run `gofmt -w` on the reported files and re-stage them with `git add`.
+
 ### iOS
 
 Open [CoveMobile.xcodeproj](mobile/ios/CoveMobile.xcodeproj) in Xcode on macOS. Select the **CoveMobile** scheme and an iOS 18 or newer simulator. Use **Product → Run** or **Product → Test**. A physical-device build requires a signing team.

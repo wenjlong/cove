@@ -70,6 +70,10 @@ _Avoid_: Thread patch, structural update, optimistic write, UI state mutation
 Ephemeral desktop UI state owned by the single UI-thread-confined Sidecar store and keyed by canonical repository, thread, or message ID, such as navigation/selection, open flags, scroll position, drafts, terminals, TUI state, diff buffers, expanded work-log state, and rendering caches. Sidecars are created lazily, pruned by workspace index reconciliation, and never persisted, synced, read by the Workspace Engine, or treated as domain truth. Canonical fields never live in a Sidecar.
 _Avoid_: Mirror, shadow copy, view model, canonical cache
 
+**Derived View Cache**:
+An App-owned, UI-thread-confined transient cache of rendered `*Thread`/`*Message` views keyed by canonical thread ID and revision, composed from immutable workspace reads plus Sidecars. It exists only to skip unchanged revisions and reuse rendered pointers/backing arrays; it is never persisted, synced, read by the Workspace Engine, or treated as canonical truth, and it is not a Sidecar.
+_Avoid_: Canonical cache, mirror, projection store
+
 **Demo Fixture**:
 An ephemeral sample repository or thread shown during onboarding or previews, owned only by the UI-local Demo Fixture adapter behind the composite Workspace Seam. Demo Fixtures never enter Workspace Engine state, persistence, remote sync, or notifications, and production views and handlers contain no Demo identity branches.
 _Avoid_: Mock thread, seed workspace, demo repo

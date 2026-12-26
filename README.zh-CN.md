@@ -237,21 +237,27 @@ cove/
 ├── assets/                 # 应用图标与 SVG 品牌资源
 ├── docs/                   # 使用文档（Tailscale、自建中转、隐私说明）
 ├── internal/
-│   ├── agent/              # 本地 CLI Agent 流式运行器、ACP 进程池、Hook 服务与 CLI 更新器
+│   ├── agent/              # 本地 CLI Agent 流式运行器、ACP 会话、Hook 服务与斜杠命令
+│   ├── bots/               # 常驻 Bots 领域：连接器、调度、记忆、目标与 MCP OAuth
 │   ├── components/         # 可复用、领域无关的原生 UI 组件库（MyGo）
 │   ├── config/             # 本地 JSON 偏好设置持久化
-│   ├── core/               # 供 `cove serve` 使用的共享无界面核心引擎
+│   ├── core/               # 桌面与 `cove serve` 共用的唯一 Workspace Engine：状态、回合、队列、审批/问题、持久化、Hook 与事件（ADR-0002）
+│   ├── diagram/            # Mermaid、ASCII 与 SVG 图表解析与渲染
+│   ├── extsync/            # Orca 与 T3 Code 工作区数据的单向导入
 │   ├── git/                # 基于系统 `git` 与 `gh` CLI 的纯 Go 封装
 │   ├── i18n/               # 内嵌 8 种语言的 ARB/ICU 多语言词典
 │   ├── process/            # 跨平台子进程管理
+│   ├── pty/                # 跨平台 PTY 基础封装
 │   ├── remote/             # 移动端 HTTP/SSE 同步服务、二维码配对、Tailscale 探测与 APNs 推送
-│   ├── ui/                 # Cove 桌面工作区视图、标签页、Diff 面板、设置与引导页
+│   ├── ui/                 # 原生桌面 UI：Workspace Seam、Sidecar 存储、视图、标签页、Diff 面板、设置与引导页
 │   └── updater/            # 基于 GitHub Releases 的 SemVer + SHA-256 自动更新器
 ├── mobile/
 │   ├── ios/                # 原生 SwiftUI iOS 客户端与 Live Activity 组件
 │   └── android/            # 原生 Kotlin Jetpack Compose Android 客户端
 └── scripts/                # macOS、Windows、iOS、Android 打包与发布脚本
 ```
+
+桌面与 `cove serve` 共用同一个规范 `core.Engine`（ADR-0002）。桌面通过 `internal/ui/workspace.go` 的 Workspace Seam 读取与变更工作区状态；临时 UI 状态仅保存在 UI 线程专属的 Sidecar 存储中；Demo Fixture 仅存在于 UI 本地适配器；后台客户端回合通过 Engine journal 适配器执行。
 
 ## 开发与验证
 
@@ -267,7 +273,7 @@ CGO_ENABLED=0 go test -v ./...
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 ```
 
-设计规范和工程约定请参阅 [DESIGN.md](DESIGN.md) 与 [AGENTS.md](AGENTS.md)。
+设计规范、工程约定及最终的工作区所有权架构请参阅 [DESIGN.md](DESIGN.md)、[AGENTS.md](AGENTS.md)、[docs/agents/architecture.md](docs/agents/architecture.md)、[GLOSSARY.md](GLOSSARY.md) 与 [ADR-0002](docs/adr/0002-collapse-workspace-backend-onto-core-engine.md)。
 
 ## 项目信息
 

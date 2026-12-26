@@ -237,21 +237,27 @@ cove/
 ├── assets/                 # App icon and SVG branding assets
 ├── docs/                   # Guides (Tailscale, self-hosted relay, privacy)
 ├── internal/
-│   ├── agent/              # Streaming runners for 8 local CLI agents, ACP pool, hook server, CLI updater
+│   ├── agent/              # Streaming runners for local CLI agents, ACP sessions, hook server, slash commands
+│   ├── bots/               # Resident Bots domain: connectors, scheduler, memory, goals, MCP OAuth
 │   ├── components/         # Reusable, domain-agnostic native UI kit (MyGo)
 │   ├── config/             # Atomic local JSON preferences
-│   ├── core/               # Shared headless workspace engine used by `cove serve`
+│   ├── core/               # Canonical Workspace Engine shared by desktop and `cove serve`: state, turns, queues, approvals/questions, persistence, hooks, events (ADR-0002)
+│   ├── diagram/            # Mermaid, ASCII, and SVG diagram parsing/rendering
+│   ├── extsync/            # One-way import of Orca and T3 Code workspace data
 │   ├── git/                # Pure-Go wrappers around system `git` and `gh` CLIs
 │   ├── i18n/               # Embedded ARB/ICU catalogs for 8 languages
 │   ├── process/            # Cross-platform subprocess management
+│   ├── pty/                # Cross-platform PTY plumbing
 │   ├── remote/             # Mobile HTTP/SSE sync server, QR pairing, Tailscale detection, APNs
-│   ├── ui/                 # Cove desktop workspace views, tabs, diff panel, settings, onboarding
+│   ├── ui/                 # Native desktop UI: Workspace Seam, Sidecar store, views, tabs, diff panel, settings, onboarding
 │   └── updater/            # SemVer GitHub Releases auto-updater with SHA-256 verification
 ├── mobile/
 │   ├── ios/                # Native SwiftUI iOS companion app & Live Activity widget
 │   └── android/            # Native Kotlin Jetpack Compose Android companion app
 └── scripts/                # macOS, Windows, iOS, and Android packaging scripts
 ```
+
+Desktop and `cove serve` share one canonical `core.Engine` (ADR-0002). The desktop reads and mutates workspace state through the Workspace Seam in `internal/ui/workspace.go`; ephemeral UI state lives only in the UI-thread-confined Sidecar store; Demo Fixtures live only in the UI-local adapter; background-client turns execute through the Engine journal adapter.
 
 ## Development & Verification
 
@@ -267,7 +273,7 @@ CGO_ENABLED=0 go test -v ./...
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 ```
 
-For design tokens and engineering conventions, see [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
+For design tokens, engineering conventions, and the final workspace ownership architecture, see [DESIGN.md](DESIGN.md), [AGENTS.md](AGENTS.md), [docs/agents/architecture.md](docs/agents/architecture.md), [GLOSSARY.md](GLOSSARY.md), and [ADR-0002](docs/adr/0002-collapse-workspace-backend-onto-core-engine.md).
 
 ## Project information
 

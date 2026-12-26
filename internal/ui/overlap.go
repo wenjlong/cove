@@ -26,7 +26,7 @@ func (a *App) StartOverlapPolling() {
 		a.overlaps.timer.Stop()
 	}
 	a.pollOverlaps()
-	a.overlaps.timer = time.AfterFunc(5*time.Second, func() { a.Win.Update(a.StartOverlapPolling) })
+	a.overlaps.timer = time.AfterFunc(5*time.Second, func() { a.postOnUI(a.StartOverlapPolling) })
 }
 
 func (a *App) stopOverlapPolling() {

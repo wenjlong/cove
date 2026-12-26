@@ -253,7 +253,7 @@ func (a *App) loadImage(target string, cache *imageCache, remote, inSidebar bool
 	if win := a.Win; win != nil {
 		go func() {
 			result := load()
-			win.Update(func() { apply(result) })
+			a.postToWindow(win, func() { apply(result) })
 		}()
 	} else {
 		apply(load())

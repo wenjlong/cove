@@ -517,8 +517,14 @@ func (a *App) runOnUI(fn func()) {
 // postOnUI lets streaming callbacks update only the signals they own. A full
 // Sync remounts unrelated controls and loses clicks between press and release.
 func (a *App) postOnUI(fn func()) {
-	if a.Win != nil {
-		a.Win.Update(fn)
+	a.postToWindow(a.Win, fn)
+}
+
+// postToWindow dispatches fn on a window reference captured before leaving the
+// UI thread, avoiding an unsynchronized re-read of a.Win on background goroutines.
+func (a *App) postToWindow(win *mygo.Window, fn func()) {
+	if win != nil {
+		win.Update(fn)
 		return
 	}
 	// Nested posts from an Engine observer triggered inside a headless callback

@@ -83,7 +83,7 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 			if err != nil || len(prefs.Threads) != 1 || prefs.Threads[0].ContextWindowID != "1000000" || th.ContextWindow != 200000 {
 				t.Fatalf("selected budget was not saved separately from actual usage: threads=%+v, actual=%d, err=%v", prefs.Threads, th.ContextWindow, err)
 			}
-			req := captureSessionFollowup(t, app, th, runner)
+			req := captureSessionFollowup(t, app, tester, th, runner)
 			tester.Frame()
 			if req.SessionID != "mock-session" || req.ContextWindow != "1000000" {
 				t.Fatalf("next prompt missing selected budget: %+v", req)
@@ -110,21 +110,18 @@ func (r *sessionConfigRunner) Start(ctx context.Context, req agent.RunRequest, o
 	return agent.NewRunHandle(func() {}, done), nil
 }
 
-func captureSessionFollowup(t *testing.T, app *App, th *Thread, runner *sessionConfigRunner) agent.RunRequest {
+func captureSessionFollowup(t *testing.T, app *App, tester *ui.Tester, th *Thread, runner *sessionConfigRunner) agent.RunRequest {
 	t.Helper()
 	runner.finish = make(chan struct{})
 	msg := &Message{ID: "mock-followup"}
 	th.Messages = append(th.Messages, msg)
 	app.launchLocalTurnForTest(th, msg, "Mock follow-up")
-	handle := th.RunHandle
 	select {
 	case req := <-runner.requests:
 		close(runner.finish)
-		select {
-		case <-handle.Done():
-		case <-time.After(5 * time.Second):
-			t.Fatal("fixture follow-up did not finish")
-		}
+		frameUntil(t, tester, "fixture follow-up to finish", func() bool {
+			return th.Status == StatusReady
+		})
 		return req
 	case <-time.After(5 * time.Second):
 		t.Fatal("fixture did not receive a follow-up")

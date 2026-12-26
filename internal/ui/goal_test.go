@@ -446,9 +446,9 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	tab.ensureComposerSig().Set("/goal Check mock data")
 	tester.Frame()
 	a.sendMessageInTab(a.Panes[0], tab)
-	if th.RunHandle != nil {
-		<-th.RunHandle.Done()
-	}
+	frameUntil(t, tester, "unavailable goal rejection to settle", func() bool {
+		return th.Status == StatusReady && (a.pendingToast == a.t("goal.tuiOnly") || tester.HasText(a.t("goal.tuiOnly")))
+	})
 	tester.Frame()
 	if len(runner.reqs) != 0 || tab.ComposerInput != "/goal Check mock data" {
 		t.Fatal("an unavailable goal was submitted")

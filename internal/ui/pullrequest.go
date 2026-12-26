@@ -46,7 +46,7 @@ func (a *App) StartPRPolling() {
 		a.prs.timer.Stop()
 	}
 	a.pollPRs()
-	a.prs.timer = time.AfterFunc(30*time.Second, func() { a.Win.Update(a.StartPRPolling) })
+	a.prs.timer = time.AfterFunc(30*time.Second, func() { a.postOnUI(a.StartPRPolling) })
 }
 
 func (a *App) stopPRPolling() {

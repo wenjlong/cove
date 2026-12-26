@@ -250,10 +250,10 @@ func (a *App) loadImage(target string, cache *imageCache, remote, inSidebar bool
 	apply := func(result imageResult) {
 		a.applyCachedImageResult(target, key, cache, entry, remote, result, a.Win != nil)
 	}
-	if win := a.Win; win != nil {
+	if a.Win != nil {
 		go func() {
 			result := load()
-			win.Update(func() { apply(result) })
+			a.postOnUI(func() { apply(result) })
 		}()
 	} else {
 		apply(load())

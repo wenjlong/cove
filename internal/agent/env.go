@@ -33,7 +33,11 @@ func (req RunRequest) getenv(name string) string {
 		return os.Getenv(name)
 	}
 	for i := len(req.Environment) - 1; i >= 0; i-- {
-		if key, value, ok := strings.Cut(req.Environment[i], "="); ok && key == name {
+		key, value, ok := strings.Cut(req.Environment[i], "=")
+		if !ok {
+			continue
+		}
+		if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
 			return value
 		}
 	}
@@ -45,9 +49,33 @@ func (req RunRequest) resolveCLI(name string) (string, error) {
 		return ResolveCLI(name)
 	}
 	path := req.getenv("PATH")
+	var winExts []string
+	if runtime.GOOS == "windows" {
+		for _, ext := range strings.Split(mergeWindowsPATHEXT(req.getenv("PATHEXT")), ";") {
+			if ext != "" {
+				winExts = append(winExts, strings.ToLower(ext))
+			}
+		}
+	}
 	lookPath := func(name string) (string, error) {
 		for _, dir := range filepath.SplitList(path) {
 			if !filepath.IsAbs(dir) {
+				continue
+			}
+			if runtime.GOOS == "windows" {
+				if filepath.Ext(name) != "" {
+					executable := filepath.Join(dir, name)
+					if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
+						return executable, nil
+					}
+					continue
+				}
+				for _, ext := range winExts {
+					executable := filepath.Join(dir, name+ext)
+					if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
+						return executable, nil
+					}
+				}
 				continue
 			}
 			executable := filepath.Join(dir, name)

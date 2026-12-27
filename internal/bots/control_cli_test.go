@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1117,5 +1118,32 @@ func TestMultipleCustomMCPViaCLIAndControlAPI(t *testing.T) {
 	}
 	if len(listed) != 1 || listed[0].ID != second.ID || listed[0].Command != "npx" {
 		t.Fatalf("expected only second custom MCP to remain, got %+v", listed)
+	}
+}
+
+func TestControlEnvPreservesMixedCasePathOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Path casing test")
+	}
+	t.Setenv("COVE_BIN", filepath.Join(t.TempDir(), "cove.exe"))
+	root := t.TempDir()
+	mgr, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	origDir := t.TempDir()
+	env := mgr.ControlEnv("bot-1", "chat-1", []string{"Path=" + origDir})
+	var pathValues []string
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "PATH") {
+			pathValues = append(pathValues, v)
+		}
+	}
+	if len(pathValues) != 1 {
+		t.Fatalf("expected exactly 1 PATH entry, got %d: %v", len(pathValues), pathValues)
+	}
+	shimDir := filepath.Join(root, ".bin")
+	if !strings.Contains(pathValues[0], origDir) || !strings.Contains(pathValues[0], shimDir) {
+		t.Fatalf("expected PATH entry %q to contain both %q and %q", pathValues[0], origDir, shimDir)
 	}
 }

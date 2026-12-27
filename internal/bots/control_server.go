@@ -206,12 +206,13 @@ func (m *Manager) ControlEnv(botID, chatID string, baseEnv []string) []string {
 	binDir := m.EnsureCLIShim()
 	pathUpdated := false
 	for _, kv := range baseEnv {
-		if binDir != "" && strings.HasPrefix(kv, "PATH=") {
-			cur := strings.TrimPrefix(kv, "PATH=")
-			if !strings.Contains(cur, binDir) {
-				kv = "PATH=" + binDir + string(os.PathListSeparator) + cur
+		if binDir != "" {
+			if key, cur, ok := strings.Cut(kv, "="); ok && (key == "PATH" || (runtime.GOOS == "windows" && strings.EqualFold(key, "PATH"))) {
+				if !strings.Contains(cur, binDir) {
+					kv = key + "=" + binDir + string(os.PathListSeparator) + cur
+				}
+				pathUpdated = true
 			}
-			pathUpdated = true
 		}
 		if strings.HasPrefix(kv, "COVE_BOT_ID=") ||
 			strings.HasPrefix(kv, "COVE_BOT_CHAT_ID=") ||

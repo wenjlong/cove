@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -355,11 +356,12 @@ func TestLinuxDefaultShellAndNVMFallbackDiscovery(t *testing.T) {
 }
 
 func TestRunEnvironmentResolvesCallerCLI(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("desktop background runs use a Unix socket and POSIX PATH")
-	}
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "synthetic-agent")
+	binaryName := "synthetic-agent"
+	if runtime.GOOS == "windows" {
+		binaryName += ".exe"
+	}
+	binary := filepath.Join(dir, binaryName)
 	if err := os.WriteFile(binary, []byte("synthetic executable"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -377,4 +379,83 @@ func TestRunEnvironmentResolvesCallerCLI(t *testing.T) {
 	if req.getenv("COVE_TEST_RUN_SETTING") != "desktop" {
 		t.Fatal("child environment modified the caller's snapshot")
 	}
+}
+
+func TestRunEnvironmentWindowsPathCasingAndPATHEXT(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PATH casing and PATHEXT lookup test")
+	}
+
+	t.Run("mixed-case Path and ignores extensionless shim", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(dir, "agy.exe")
+		if err := os.WriteFile(want, []byte("synthetic exe"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		req := RunRequest{Environment: []string{"Path=" + dir}}
+		got, err := req.resolveCLI("agy")
+		if err != nil || got != want {
+			t.Fatalf("resolveCLI(agy) = %q, %v, want %q", got, err, want)
+		}
+	})
+
+	t.Run("mixed-case PathExt supports .COM", func(t *testing.T) {
+		dir := t.TempDir()
+		want := filepath.Join(dir, "agy.com")
+		if err := os.WriteFile(want, []byte("synthetic com"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		req := RunRequest{Environment: []string{"Path=" + dir, "PathExt=.COM;.EXE"}}
+		got, err := req.resolveCLI("agy")
+		if err != nil || got != want {
+			t.Fatalf("resolveCLI(agy) = %q, %v, want %q", got, err, want)
+		}
+	})
+}
+
+func TestExecRunnerStartResolvesAntigravityWithCallerEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	workDir := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+
+	env := []string{"PATH=" + dir}
+	if runtime.GOOS == "windows" {
+		script := filepath.Join(dir, "agy.cmd")
+		if err := os.WriteFile(script, []byte("@exit /b 0\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env = []string{"Path=" + dir}
+		for _, k := range []string{"SystemRoot", "COMSPEC", "TEMP", "TMP"} {
+			if v := os.Getenv(k); v != "" {
+				env = append(env, k+"="+v)
+			}
+		}
+	} else {
+		script := filepath.Join(dir, "agy")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runner := NewExecRunner()
+	defer runner.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	handle, err := runner.Start(ctx, RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: workDir,
+		Prompt:       "hi",
+		Environment:  env,
+	}, func(Event) {})
+	if err != nil {
+		if strings.Contains(err.Error(), "CLI not found in PATH") {
+			t.Fatalf("ExecRunner.Start failed to resolve agy from caller environment: %v", err)
+		}
+		t.Fatalf("ExecRunner.Start unexpected error: %v", err)
+	}
+	<-handle.Done()
 }

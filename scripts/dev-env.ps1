@@ -328,13 +328,16 @@ function Start-ComponentWindow {
         [Parameter(Mandatory = $true)][string]$Key,
         [Parameter(Mandatory = $true)][string]$Title,
         [Parameter(Mandatory = $true)][string]$ExePath,
-        [Parameter(Mandatory = $true)][string[]]$ExeArgs,
+        [string[]]$ExeArgs = @(),
         [string]$PrefsFile = "",
         [string]$RelaySecretFile = "",
         [string]$RelayUrl = ""
     )
     $runnerPath = Join-Path $DataDir "run-$Key.ps1"
-    $argsLiteral = ($ExeArgs | ForEach-Object { Quote-PsLiteral -Value $_ }) -join ", "
+    $argsLiteral = ""
+    if (@($ExeArgs).Count -gt 0) {
+        $argsLiteral = ($ExeArgs | ForEach-Object { Quote-PsLiteral -Value $_ }) -join ", "
+    }
 
     $lines = @(
         "Set-StrictMode -Version Latest"
@@ -459,6 +462,67 @@ function Show-DevStatus {
     }
 }
 
+function Stop-IsolatedService {
+    param([string]$CliExe)
+    if (-not $CliExe -or -not (Test-Path -LiteralPath $CliExe) -or -not (Test-Path -LiteralPath $PrefsPath)) {
+        return
+    }
+    Invoke-WithEnv -Vars @{ COVE_PREFS_PATH = $PrefsPath } -Script {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & $CliExe serve --stop *> $null
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+    }
+}
+
+function Stop-DevBinary {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExePath,
+        [string[]]$WindowKeys = @(),
+        [switch]$StopIsolatedService
+    )
+    $running = @(Get-ProcessesAtPath -ExePath $ExePath)
+    if ($running.Count -gt 0) {
+        if ($StopIsolatedService) {
+            Stop-IsolatedService -CliExe $ExePath
+            $running = @(Get-ProcessesAtPath -ExePath $ExePath)
+        }
+        foreach ($p in $running) {
+            Write-Info "Stopping running $($p.ProcessName) (PID $($p.Id))..."
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
+        # Wait briefly for Windows to release the executable file handle before rebuilding.
+        foreach ($p in $running) {
+            try {
+                Wait-Process -Id $p.Id -Timeout 5 -ErrorAction SilentlyContinue
+            } catch {
+                # Process already exited.
+            }
+        }
+    }
+    if (@($WindowKeys).Count -gt 0) {
+        $tracked = Read-TrackedPids
+        $changed = $false
+        foreach ($key in $WindowKeys) {
+            if ($tracked.ContainsKey($key)) {
+                Stop-TrackedWindow -Entry $tracked[$key]
+                $tracked.Remove($key)
+                $changed = $true
+            }
+        }
+        if ($changed) {
+            if ($tracked.Count -gt 0) {
+                Save-TrackedPids -Map $tracked
+            } elseif (Test-Path -LiteralPath $PidsPath) {
+                Remove-Item -LiteralPath $PidsPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
 function Stop-DevEnv {
     Write-Info "Stopping Cove local dev environment..."
 
@@ -468,24 +532,10 @@ function Stop-DevEnv {
     } elseif (Test-Path -LiteralPath $CoveExe) {
         $cliExe = $CoveExe
     }
-    if ($cliExe -and (Test-Path -LiteralPath $PrefsPath)) {
-        Invoke-WithEnv -Vars @{ COVE_PREFS_PATH = $PrefsPath } -Script {
-            $prevEap = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            try {
-                & $cliExe serve --stop *> $null
-            } finally {
-                $ErrorActionPreference = $prevEap
-            }
-        }
-    }
+    Stop-IsolatedService -CliExe $cliExe
 
-    foreach ($exe in @($CoveExe, $CoveServeExe)) {
-        foreach ($p in @(Get-ProcessesAtPath -ExePath $exe)) {
-            Write-Info "Stopping $($p.ProcessName) (PID $($p.Id))"
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Stop-DevBinary -ExePath $CoveExe -WindowKeys @("desktop")
+    Stop-DevBinary -ExePath $CoveServeExe -WindowKeys @("relay", "serve")
 
     $tracked = Read-TrackedPids
     foreach ($key in $tracked.Keys) {
@@ -550,17 +600,19 @@ if ($NoBuild) {
     }
 } else {
     if ($needServeExe) {
-        # Ensure we don't fail overwriting a running binary built in this same dev BinDir.
         $existingServe = @(Get-ProcessesAtPath -ExePath $CoveServeExe)
         if ($existingServe.Count -gt 0) {
-            throw "dev cove-serve.exe is currently running (PID: $(($existingServe | ForEach-Object { $_.Id }) -join ', ')). Run '.\scripts\dev-env.ps1 -Stop' first, or pass -NoBuild."
+            Write-Warn "dev cove-serve.exe is running; stopping old process before rebuilding..."
+            $serveKeys = @("relay", "serve")
+            Stop-DevBinary -ExePath $CoveServeExe -WindowKeys $serveKeys
         }
         Build-Binary -Name "cove-serve.exe" -Package "./cmd/cove-serve" -OutPath $CoveServeExe
     }
     if ($needDesktop) {
         $existingDesktop = @(Get-ProcessesAtPath -ExePath $CoveExe)
         if ($existingDesktop.Count -gt 0) {
-            throw "dev cove.exe is currently running (PID: $(($existingDesktop | ForEach-Object { $_.Id }) -join ', ')). Run '.\scripts\dev-env.ps1 -Stop' first, or pass -NoBuild."
+            Write-Warn "dev cove.exe is running; stopping old process before rebuilding..."
+            Stop-DevBinary -ExePath $CoveExe -WindowKeys @("desktop") -StopIsolatedService
         }
         Build-Binary -Name "cove.exe" -Package "." -OutPath $CoveExe
     }

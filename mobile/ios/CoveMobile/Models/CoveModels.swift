@@ -781,6 +781,37 @@ public struct SlashCommand: Identifiable, Hashable, Codable, Sendable {
         }
         return prefixMatches + containsMatches
     }
+
+    public static func effective(for provider: AgentProvider, advertised: [SlashCommand] = []) -> [SlashCommand] {
+        var seen = Set<String>()
+        var out: [SlashCommand] = []
+        func add(_ raw: SlashCommand) {
+            let trig = raw.effectiveTrigger
+            let clean = raw.cleanName
+            guard !clean.isEmpty else { return }
+            let key = trig.lowercased() + clean.lowercased()
+            guard seen.insert(key).inserted else { return }
+            out.append(SlashCommand(
+                name: clean,
+                description: raw.description,
+                inputHint: raw.inputHint,
+                trigger: trig,
+                builtin: raw.builtin
+            ))
+        }
+        if provider == .codex {
+            add(SlashCommand(name: "goal", trigger: "/", builtin: "goal"))
+        }
+        advertised.forEach(add)
+        switch provider {
+        case .claude, .codex, .pi:
+            add(SlashCommand(name: "compact", trigger: "/", builtin: "compact"))
+        default:
+            break
+        }
+        add(SlashCommand(name: "review", trigger: "/", builtin: "review"))
+        return out
+    }
 }
 
 public struct ComposerCommandQuery: Equatable, Sendable {
@@ -1290,6 +1321,7 @@ public struct HostAgent: Identifiable, Hashable, Codable, Sendable {
     public var defaultModel: String
     public var models: [HostModelOption] = []
     public var permissions: [PermissionMode]? = nil
+    public var availableCommands: [SlashCommand]? = nil
 }
 
 public struct HostDirEntry: Identifiable, Hashable, Codable, Sendable {

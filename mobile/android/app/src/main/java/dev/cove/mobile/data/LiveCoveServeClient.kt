@@ -982,7 +982,8 @@ private data class AgentInfoDTO(
     val installed: Boolean = false,
     @SerialName("default_model") val defaultModel: String = "",
     val models: List<ModelOptionDTO>? = null,
-    val permissions: List<PermissionOptionDTO>? = null
+    val permissions: List<PermissionOptionDTO>? = null,
+    @SerialName("available_commands") val availableCommands: List<SlashCommandDTO>? = null
 ) {
     fun toDomain(): HostAgent {
         val prov = AgentProvider.fromApiId(id)
@@ -995,7 +996,8 @@ private data class AgentInfoDTO(
             installed = installed,
             defaultModel = defaultModel.ifEmpty { prov.defaultModel },
             models = models.orEmpty().map { it.toDomain() },
-            permissions = permissions?.map { it.toDomain() }
+            permissions = permissions?.map { it.toDomain() },
+            availableCommands = availableCommands.orEmpty().mapNotNull { it.toDomain() }
         )
     }
 }

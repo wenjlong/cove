@@ -220,7 +220,8 @@ data class HostAgent(
     val installed: Boolean,
     val defaultModel: String,
     val models: List<HostModelOption> = emptyList(),
-    val permissions: List<PermissionMode>? = null
+    val permissions: List<PermissionMode>? = null,
+    val availableCommands: List<SlashCommand> = emptyList()
 )
 
 data class HostDirEntry(
@@ -551,6 +552,34 @@ fun filterSlashCommands(commands: List<SlashCommand>, input: String): List<Slash
         val normalized = cmd.name.lowercase()
         normalized.startsWith(q.query) || normalized.contains(q.query) || cmd.description.lowercase().contains(q.query)
     }
+}
+
+fun effectiveSlashCommands(
+    provider: AgentProvider,
+    advertised: List<SlashCommand> = emptyList()
+): List<SlashCommand> {
+    val seen = mutableSetOf<String>()
+    val out = mutableListOf<SlashCommand>()
+    fun add(raw: SlashCommand) {
+        val trigger = raw.effectiveTrigger
+        val clean = raw.name.trim().removePrefix(trigger)
+        if (clean.isEmpty()) return
+        val key = trigger.lowercase() + clean.lowercase()
+        if (!seen.add(key)) return
+        out += raw.copy(name = clean, trigger = trigger)
+    }
+    if (provider == AgentProvider.CODEX) {
+        add(SlashCommand(name = "goal", trigger = "/", builtin = "goal"))
+    }
+    advertised.forEach(::add)
+    when (provider) {
+        AgentProvider.CLAUDE, AgentProvider.CODEX, AgentProvider.PI -> {
+            add(SlashCommand(name = "compact", trigger = "/", builtin = "compact"))
+        }
+        else -> {}
+    }
+    add(SlashCommand(name = "review", trigger = "/", builtin = "review"))
+    return out
 }
 
 data class ServiceTierOption(

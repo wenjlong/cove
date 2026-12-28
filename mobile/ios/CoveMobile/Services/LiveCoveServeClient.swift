@@ -1025,6 +1025,7 @@ private struct AgentInfoDTO: Decodable {
     let default_model: String?
     let models: [ModelOptionDTO]?
     let permissions: [PermissionOptionDTO]?
+    let available_commands: [SlashCommand]?
 
     func toDomain() -> HostAgent {
         let prov = AgentProvider.from(apiID: id)
@@ -1037,7 +1038,8 @@ private struct AgentInfoDTO: Decodable {
             installed: installed,
             defaultModel: (default_model?.isEmpty == false) ? default_model! : prov.defaultModel,
             models: (models ?? []).map { $0.toDomain() },
-            permissions: permissions?.map { $0.toDomain() }
+            permissions: permissions?.map { $0.toDomain() },
+            availableCommands: available_commands
         )
     }
 }

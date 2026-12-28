@@ -1,5 +1,6 @@
 package dev.cove.mobile.ui.sheets
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.CovePrimaryButton
 import dev.cove.mobile.ui.components.CoveSegmented
 import dev.cove.mobile.ui.components.ProviderBrandIcon
+import dev.cove.mobile.ui.components.slashCommandDescription
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 import kotlinx.coroutines.launch
@@ -405,8 +407,79 @@ fun NewTaskSheet(
                     }
 
                     // Optional Task Prompt
+                    val cachedCommands = state.agents
+                        .firstOrNull { it.provider == draft.provider }
+                        ?.availableCommands
+                        .orEmpty()
+                    val availableCommands = remember(draft.provider, cachedCommands) {
+                        effectiveSlashCommands(draft.provider, cachedCommands)
+                    }
+                    val commandQuery = remember(draft.prompt) {
+                        commandQueryFor(draft.prompt)
+                    }
+                    val slashMatches = remember(availableCommands, draft.prompt) {
+                        filterSlashCommands(availableCommands, draft.prompt)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(l10n.t("newTask.promptOptional"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textMuted)
+                        AnimatedVisibility(visible = slashMatches.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(pal.background)
+                                    .border(1.dp, pal.border, RoundedCornerShape(13.dp))
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                slashMatches.forEach { cmd ->
+                                    val description = slashCommandDescription(cmd, l10n)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val trigger = cmd.effectiveTrigger
+                                                val next = if (trigger == "@" && commandQuery != null && commandQuery.trigger == "@") {
+                                                    draft.prompt.substring(0, commandQuery.start) + trigger + cmd.name + " "
+                                                } else {
+                                                    trigger + cmd.name + " "
+                                                }
+                                                draft = draft.copy(prompt = next)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = cmd.label,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = pal.text
+                                        )
+                                        if (cmd.inputHint.isNotBlank()) {
+                                            Text(
+                                                text = cmd.inputHint,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = pal.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (description.isNotBlank()) {
+                                            Text(
+                                                text = description,
+                                                fontSize = 11.5.sp,
+                                                color = pal.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = draft.prompt,
                             onValueChange = { draft = draft.copy(prompt = it) },

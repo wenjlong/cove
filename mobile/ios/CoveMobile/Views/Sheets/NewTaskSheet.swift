@@ -303,8 +303,64 @@ public struct NewTaskSheet: View {
                     }
 
                     // Task prompt (optional)
+                    let cachedCommands = store.agents.first { $0.provider == draft.provider }?.availableCommands ?? []
+                    let matchedCommands = SlashCommand.matching(
+                        for: draft.prompt,
+                        in: SlashCommand.effective(for: draft.provider, advertised: cachedCommands)
+                    )
                     VStack(alignment: .leading, spacing: 7) {
                         fieldLabel(l10n.t("newTask.promptLabel"))
+                        if !matchedCommands.isEmpty {
+                            VStack(spacing: 0) {
+                                ForEach(Array(matchedCommands.enumerated()), id: \.offset) { idx, cmd in
+                                    let description = coveSlashCommandDescription(cmd, l10n: l10n)
+                                    Button {
+                                        if cmd.effectiveTrigger == "@",
+                                           let query = composerCommandQuery(for: draft.prompt),
+                                           query.trigger == "@" {
+                                            let cut = draft.prompt.index(draft.prompt.startIndex, offsetBy: query.start)
+                                            draft.prompt = String(draft.prompt[..<cut]) + cmd.effectiveTrigger + cmd.cleanName + " "
+                                        } else {
+                                            draft.prompt = cmd.insertionText
+                                        }
+                                    } label: {
+                                        HStack(alignment: .center, spacing: 8) {
+                                            Text(cmd.label)
+                                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(pal.text)
+                                            if !cmd.inputHint.isEmpty {
+                                                Text(cmd.inputHint)
+                                                    .font(.system(size: 11, design: .monospaced))
+                                                    .foregroundStyle(pal.textMuted)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 4)
+                                            if !description.isEmpty {
+                                                Text(description)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(pal.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 38)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    if idx < matchedCommands.count - 1 {
+                                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                                    }
+                                }
+                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .fill(pal.background)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                            .strokeBorder(pal.border, lineWidth: 1)
+                                    )
+                            )
+                        }
                         TextEditor(text: $draft.prompt)
                             .font(.system(size: 14))
                             .foregroundStyle(pal.text)

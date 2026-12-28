@@ -44,6 +44,26 @@ func (a *App) builtinCommandDescription(builtin string, provider Provider, fallb
 	return fallback
 }
 
+func (a *App) cachedCommandsFor(provider Provider, worktreePath string) []agent.SlashCommand {
+	if a == nil || a.Engine == nil || provider == "" {
+		return nil
+	}
+	return a.Engine.CachedCommands(string(provider), worktreePath)
+}
+
+func (a *App) newTabCommandWorkDir(tab *ChatTab) string {
+	if a == nil || tab == nil || tab.NewSessionMode == NewSessionQuick {
+		return ""
+	}
+	if tab.NewSessionMode == NewSessionExistingWorktree && tab.TargetWorktreePath != "" {
+		return tab.TargetWorktreePath
+	}
+	if repo, ok := a.repoForTab(tab); ok {
+		return repo.Path
+	}
+	return ""
+}
+
 func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []slashCommandOption {
 	seen := map[string]bool{}
 	var out []slashCommandOption
@@ -61,7 +81,11 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	}
 
 	if t != nil {
-		for _, c := range core.EffectiveCommands(string(t.Provider), t.AvailableCommands) {
+		advertised := t.AvailableCommands
+		if advertised == nil {
+			advertised = a.cachedCommandsFor(t.Provider, t.WorktreePath)
+		}
+		for _, c := range core.EffectiveCommands(string(t.Provider), advertised) {
 			if c.Builtin == "goal" && !t.supportsGoal() {
 				continue
 			}
@@ -77,11 +101,20 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 		}
 	}
 	if t == nil {
-		add(slashCommandOption{
-			Name:        "review",
-			Description: a.t("chat.slashReviewDesc"),
-			Trigger:     "/",
-		})
+		provider := Provider("")
+		workDir := ""
+		if tab != nil {
+			provider = tab.NewProvider
+			workDir = a.newTabCommandWorkDir(tab)
+		}
+		for _, c := range core.EffectiveCommands(string(provider), a.cachedCommandsFor(provider, workDir)) {
+			add(slashCommandOption{
+				Name:        c.Name,
+				Description: a.builtinCommandDescription(c.Builtin, provider, c.Description),
+				InputHint:   c.InputHint,
+				Trigger:     c.Trigger,
+			})
+		}
 	}
 	if t != nil && t.canFork() {
 		add(slashCommandOption{
@@ -181,8 +214,16 @@ func (a *App) activeSlashCommands(pane *ChatPane, tab *ChatTab, t *Thread, cur s
 	if !ok {
 		return nil
 	}
-	if q.Trigger == "/" && t != nil && tab.pendingSwitch == nil && tab.edit == nil && agent.IsGoalCommand(agent.Provider(t.Provider), cur) {
-		return nil
+	if q.Trigger == "/" && tab.pendingSwitch == nil && tab.edit == nil {
+		provider := Provider("")
+		if t != nil {
+			provider = t.Provider
+		} else {
+			provider = tab.NewProvider
+		}
+		if provider != "" && agent.IsGoalCommand(agent.Provider(provider), cur) {
+			return nil
+		}
 	}
 	return filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)
 }
@@ -201,7 +242,11 @@ func (a *App) applySlashCommandOption(pane *ChatPane, tab *ChatTab, composerSig 
 			next = cur[:q.Start] + trigger + opt.Name + " "
 		}
 	}
-	tab.ComposerInput = next
+	if tab.newPromptSig != nil && composerSig == tab.newPromptSig {
+		tab.NewPrompt = next
+	} else {
+		tab.ComposerInput = next
+	}
 	tab.slashDismissed = false
 	if composerSig != nil {
 		composerSig.Set(next)

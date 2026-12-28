@@ -133,6 +133,8 @@ type Engine struct {
 	approvals              []*Approval
 	activeRuns             map[string]*activeRun
 	removingWorktrees      map[string]bool
+	commandsByWorktree     map[string][]agent.SlashCommand
+	commandsByProvider     map[string][]agent.SlashCommand
 	runner                 agent.Runner
 	attachmentCacheDir     string
 	hookServer             *agent.HookServer
@@ -701,7 +703,9 @@ func (e *Engine) Snapshot() Snapshot {
 	repos := slices.Clone(e.repos)
 	threads := make([]Thread, 0, len(e.threads))
 	for _, t := range e.threads {
-		threads = append(threads, cloneThread(t, false))
+		cp := cloneThread(t, false)
+		e.attachCachedCommandsLocked(&cp)
+		threads = append(threads, cp)
 	}
 	approvals := make([]Approval, 0, len(e.approvals))
 	for _, a := range e.approvals {
@@ -881,14 +885,15 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 			defModel = e.prefs.DefaultModels[idStr]
 		}
 		out = append(out, AgentInfo{
-			ID:           idStr,
-			Name:         d.name,
-			Label:        d.label,
-			Enabled:      enabled,
-			Installed:    installed,
-			DefaultModel: defModel,
-			Models:       ConvertAgentModels(agent.DefaultModels(d.id)),
-			Permissions:  ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
+			ID:                idStr,
+			Name:              d.name,
+			Label:             d.label,
+			Enabled:           enabled,
+			Installed:         installed,
+			DefaultModel:      defModel,
+			Models:            ConvertAgentModels(agent.DefaultModels(d.id)),
+			Permissions:       ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
+			AvailableCommands: e.cachedCommandsLocked(idStr, ""),
 		})
 	}
 	return out
@@ -918,6 +923,7 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 	for _, t := range e.threads {
 		if t.ID == id {
 			snapshot := cloneThread(t, true)
+			e.attachCachedCommandsLocked(&snapshot)
 			if e.activeRuns[id] == nil {
 				if message, ok := textQuestionMessage(t); ok {
 					presentMessage(&message)
@@ -1086,6 +1092,7 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		return Thread{}, wrapPersistFailure(err)
 	}
 	created := cloneThread(th, true)
+	e.attachCachedCommandsLocked(&created)
 	e.mu.Unlock()
 
 	e.publishEvent("thread.created", created)
@@ -2425,6 +2432,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		}
 	case agent.EventCommands:
 		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
+		e.recordCachedCommandsLocked(th.Provider, th.WorktreePath, ev.Commands)
 		persistIndex = true
 		pubKind = "thread.updated"
 		pubPayload = map[string]string{"thread_id": threadID}
@@ -3070,7 +3078,9 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			reviewNotes:       st.ReviewNotes,
 		})
 	}
-	for _, th := range e.threads {
+	for i := len(e.threads) - 1; i >= 0; i-- {
+		th := e.threads[i]
+		e.recordCachedCommandsLocked(th.Provider, th.WorktreePath, th.AvailableCommands)
 		e.bumpThreadRevision(th.ID)
 		e.bumpMessageRevisions(th.ID, th.Messages)
 	}

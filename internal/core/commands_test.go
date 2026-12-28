@@ -257,6 +257,123 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 	}
 }
 
+func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *testing.T) {
+	dir := t.TempDir()
+	prefsPath := filepath.Join(dir, "preferences.json")
+	sendEmpty := false
+	runner := &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) {
+		if sendEmpty {
+			emit(agent.Event{Kind: agent.EventCommands})
+		} else {
+			emit(agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{
+				{Name: "skill:release", Description: "Release notes", Trigger: "@"},
+				{Name: "deploy", Description: "Deploy preview"},
+			}})
+		}
+		emit(agent.Event{Kind: agent.EventDone})
+	}}
+	eng, err := NewEngine(Options{
+		PrefsPath:             prefsPath,
+		Runner:                runner,
+		DisableHookServer:     true,
+		DisableStartupRefresh: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thA, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SendMessage(t.Context(), thA.ID, SendMessageInput{Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilCore(t, func() bool {
+		cur, err := eng.ThreadByID(thA.ID)
+		return err == nil && cur.Status == "ready" && len(cur.AvailableCommands) == 2
+	})
+
+	// New thread before its first turn keeps raw AvailableCommands nil, while
+	// JSON projection and CachedCommands expose the discovered commands.
+	thB, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thB.AvailableCommands != nil {
+		t.Fatalf("expected raw AvailableCommands nil on fresh thread, got %+v", thB.AvailableCommands)
+	}
+	if got := eng.CachedCommands("codex", thB.WorktreePath); len(got) != 2 || got[1].Name != "deploy" {
+		t.Fatalf("CachedCommands = %+v, want skill:release + deploy", got)
+	}
+	data, err := json.Marshal(thB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Commands []struct {
+			Name    string `json:"Name"`
+			Trigger string `json:"trigger"`
+		} `json:"available_commands"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range wire.Commands {
+		names = append(names, NormalizeCommandTrigger(c.Trigger)+c.Name)
+	}
+	for _, want := range []string{"/goal", "@skill:release", "/deploy", "/compact", "/review"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("fresh thread JSON missing %s: %v", want, names)
+		}
+	}
+
+	// Snapshot AgentInfo exposes cached per-provider commands for new-chat sheets.
+	snap := eng.Snapshot()
+	foundAgent := false
+	for _, ag := range snap.Agents {
+		if ag.ID == "codex" {
+			foundAgent = len(ag.AvailableCommands) == 2 && ag.AvailableCommands[1].Name == "deploy"
+			break
+		}
+	}
+	if !foundAgent {
+		t.Fatalf("snapshot AgentInfo missing cached codex commands: %+v", snap.Agents)
+	}
+
+	// An empty EventCommands clears only that thread's list, not the shared cache.
+	sendEmpty = true
+	if _, err := eng.SendMessage(t.Context(), thB.ID, SendMessageInput{Text: "empty"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilCore(t, func() bool {
+		cur, err := eng.ThreadByID(thB.ID)
+		return err == nil && cur.Status == "ready"
+	})
+	if got := eng.CachedCommands("codex", thB.WorktreePath); len(got) != 2 {
+		t.Fatalf("empty EventCommands wiped shared cache: %+v", got)
+	}
+
+	if err := eng.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload seeds the cache from persisted threads.
+	reloaded, err := NewEngine(Options{
+		PrefsPath:             prefsPath,
+		Runner:                runner,
+		DisableHookServer:     true,
+		DisableStartupRefresh: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	if got := reloaded.CachedCommands("codex", ""); len(got) != 2 || got[1].Name != "deploy" {
+		t.Fatalf("reloaded CachedCommands = %+v, want skill:release + deploy", got)
+	}
+}
+
 func waitUntilCore(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

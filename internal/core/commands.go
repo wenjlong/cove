@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -9,6 +11,68 @@ import (
 )
 
 const defaultCommandTrigger = "/"
+
+func commandCacheWorktreeKey(provider, worktreePath string) string {
+	p := string(NormalizeProvider(provider))
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return ""
+	}
+	return p + "\x00" + filepath.Clean(expandHomeDir(wt))
+}
+
+func (e *Engine) recordCachedCommandsLocked(provider, worktreePath string, commands []agent.SlashCommand) {
+	if len(commands) == 0 {
+		return
+	}
+	p := string(NormalizeProvider(provider))
+	if e.commandsByProvider == nil {
+		e.commandsByProvider = map[string][]agent.SlashCommand{}
+	}
+	cp := slices.Clone(commands)
+	e.commandsByProvider[p] = cp
+	if key := commandCacheWorktreeKey(p, worktreePath); key != "" {
+		if e.commandsByWorktree == nil {
+			e.commandsByWorktree = map[string][]agent.SlashCommand{}
+		}
+		e.commandsByWorktree[key] = slices.Clone(cp)
+	}
+}
+
+func (e *Engine) cachedCommandsLocked(provider, worktreePath string) []agent.SlashCommand {
+	if e == nil {
+		return nil
+	}
+	p := string(NormalizeProvider(provider))
+	if key := commandCacheWorktreeKey(p, worktreePath); key != "" {
+		if cmds := e.commandsByWorktree[key]; len(cmds) > 0 {
+			return slices.Clone(cmds)
+		}
+	}
+	if cmds := e.commandsByProvider[p]; len(cmds) > 0 {
+		return slices.Clone(cmds)
+	}
+	return nil
+}
+
+func (e *Engine) attachCachedCommandsLocked(t *Thread) {
+	if t == nil || t.AvailableCommands != nil {
+		return
+	}
+	t.cachedCommands = e.cachedCommandsLocked(t.Provider, t.WorktreePath)
+}
+
+// CachedCommands returns the most recently discovered provider command catalog
+// for worktreePath (falling back to provider-wide discoveries). It never
+// mutates any thread's raw AvailableCommands list.
+func (e *Engine) CachedCommands(provider, worktreePath string) []agent.SlashCommand {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cachedCommandsLocked(provider, worktreePath)
+}
 
 // NormalizeCommandTrigger returns the invocation prefix for a provider command.
 func NormalizeCommandTrigger(raw string) string {
@@ -65,7 +129,11 @@ func EffectiveCommands(provider string, advertised []agent.SlashCommand) []agent
 func (t Thread) MarshalJSON() ([]byte, error) {
 	type threadAlias Thread
 	cp := threadAlias(t)
-	cp.AvailableCommands = EffectiveCommands(t.Provider, t.AvailableCommands)
+	advertised := t.AvailableCommands
+	if advertised == nil {
+		advertised = t.cachedCommands
+	}
+	cp.AvailableCommands = EffectiveCommands(t.Provider, advertised)
 	return json.Marshal(cp)
 }
 

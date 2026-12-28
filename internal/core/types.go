@@ -221,6 +221,7 @@ type Thread struct {
 	ReviewNotes       []config.SavedReviewNote   `json:"review_notes,omitempty"`
 	customTitle       string
 	serviceTier       string
+	cachedCommands    []agent.SlashCommand
 	queue             []queuedMessage
 	reviewNotes       []config.SavedReviewNote
 }
@@ -318,8 +319,9 @@ type AgentInfo struct {
 	Enabled      bool               `json:"enabled"`
 	Installed    bool               `json:"installed"`
 	DefaultModel string             `json:"default_model,omitempty"`
-	Models       []ModelOption      `json:"models,omitempty"`
-	Permissions  []PermissionOption `json:"permissions,omitempty"`
+	Models            []ModelOption        `json:"models,omitempty"`
+	Permissions       []PermissionOption   `json:"permissions,omitempty"`
+	AvailableCommands []agent.SlashCommand `json:"available_commands,omitempty"`
 }
 
 // DirEntry describes one subdirectory returned by the host directory browser.

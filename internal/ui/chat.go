@@ -1281,6 +1281,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 	promptSig := tab.ensureNewPromptSig()
 	ui.Watch(promptSig.Get, func(v, _ string) {
 		tab.NewPrompt = v
+		tab.slashDismissed = false
+		if tab.slashSelSig != nil && tab.slashSelSig.Peek() != 0 {
+			tab.slashSelSig.Set(0)
+		}
 	})
 	dragOverSig := ui.NewSignal(false)
 
@@ -1485,16 +1489,21 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			surface := components.ComposerSurface(pal).
-				Style(
-					style.MaxWidth(740),
-					style.Dynamic(func() style.Attr {
-						if dragOverSig.Get() {
-							return style.Of(style.BorderWidth(1.5), style.BorderColor(pal.PrimaryBg))
-						}
-						return style.Attr{}
-					}),
-				).
+			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740), style.Gap(8)).Children(func() {
+				ui.Dynamic(func() {
+					_ = a.sig.locale.Get()
+					a.renderSlashCommandMenu(pal, pane, tab, nil, promptSig)
+				})
+
+				surface := components.ComposerSurface(pal).
+					Style(
+						style.Dynamic(func() style.Attr {
+							if dragOverSig.Get() {
+								return style.Of(style.BorderWidth(1.5), style.BorderColor(pal.PrimaryBg))
+							}
+							return style.Attr{}
+						}),
+					).
 				OnFileDrop(func(dropped []string) {
 					dragOverSig.Set(false)
 					if len(dropped) > 0 {
@@ -1559,6 +1568,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						return ok
 					}).
 					OnTextKey(func(k ui.TextKey) bool {
+						if a.handleSlashMenuKey(pane, tab, nil, promptSig, k) {
+							return true
+						}
 						if k.Key != ui.KeyEnter {
 							return false
 						}
@@ -1781,6 +1793,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						})
 					})
 				})
+			})
 			})
 		})
 	})

@@ -683,6 +683,45 @@ struct ThreadPRGitTests {
         #expect(SlashCommand.matching(for: "/zzz", in: commands).isEmpty)
     }
 
+    @Test func effectiveSlashCommandsMatchesProviderBuiltinsAndDedupes() {
+        let codex = SlashCommand.effective(for: .codex)
+        #expect(codex.map(\.cleanName) == ["goal", "compact", "review"])
+        #expect(codex.map(\.builtin) == ["goal", "compact", "review"])
+        #expect(SlashCommand.effective(for: .claude).map(\.cleanName) == ["compact", "review"])
+        #expect(SlashCommand.effective(for: .pi).map(\.cleanName) == ["compact", "review"])
+        #expect(SlashCommand.effective(for: .opencode).map(\.cleanName) == ["review"])
+
+        let custom = SlashCommand.effective(for: .codex, advertised: [
+            SlashCommand(name: "review", description: "Native review"),
+            SlashCommand(name: "/deploy", description: "Deploy preview"),
+            SlashCommand(name: "DEPLOY", description: "Duplicate")
+        ])
+        #expect(custom.map(\.cleanName) == ["goal", "review", "deploy", "compact"])
+        #expect(custom.first(where: { $0.cleanName == "review" })?.builtin == "")
+        #expect(SlashCommand.matching(for: "/re", in: codex).map(\.cleanName) == ["review"])
+    }
+
+    @Test func hostAgentDecodesCachedAvailableCommandsForNewTask() throws {
+        let json = """
+        {
+          "id": "codex",
+          "provider": "codex",
+          "name": "Codex",
+          "label": "Codex",
+          "enabled": true,
+          "installed": true,
+          "defaultModel": "Codex",
+          "availableCommands": [
+            {"Name": "deploy", "Description": "Deploy preview"},
+            {"Name": "skill:ship", "Description": "Ship it", "trigger": "@"}
+          ]
+        }
+        """.data(using: .utf8)!
+        let agent = try JSONDecoder().decode(HostAgent.self, from: json)
+        let merged = SlashCommand.effective(for: agent.provider, advertised: agent.availableCommands ?? [])
+        #expect(merged.map(\.cleanName) == ["goal", "deploy", "skill:ship", "compact", "review"])
+    }
+
     // MARK: - Store behavior
 
     @MainActor

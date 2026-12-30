@@ -22,11 +22,10 @@ func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		Runner:                runner,
 		CreatePRFunc: func(context.Context, string, string, string, string) (PRResult, error) {
 			return PRResult{Number: "#99", URL: "https://github.com/acme/fail/pull/99"}, nil
 		},

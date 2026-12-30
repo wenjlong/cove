@@ -7,6 +7,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 )
 
@@ -122,6 +123,28 @@ func (a *App) onEngineEvent(ev core.Event) {
 			a.markChat()
 			a.markSidebar()
 		})
+	case "thread.error":
+		tid := engineEventThreadID(ev.Payload)
+		errText := ""
+		if payload, ok := ev.Payload.(map[string]any); ok {
+			errText, _ = payload["error"].(string)
+		}
+		a.postOnUI(func() {
+			if tid != "" {
+				a.renderThreadFromEngine(tid)
+				if th := a.threadByID(tid); th != nil && strings.TrimSpace(errText) != "" {
+					if len(th.Messages) > 0 {
+						msg := th.Messages[len(th.Messages)-1]
+						msg.outcome = agent.TurnFailed
+						msg.lastError = errText
+					}
+					th.appendTerminalLog("✕ " + errText)
+					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": errText})
+				}
+			}
+			a.markChat()
+			a.markSidebar()
+		})
 	case "thread.deleted":
 		a.postOnUI(func() {
 			a.reconcileWorkspaceInvalidation(true)
@@ -129,7 +152,7 @@ func (a *App) onEngineEvent(ev core.Event) {
 			a.markTabs()
 			a.markChat()
 		})
-	case "thread.updated", "thread.status", "thread.finished", "thread.error", "thread.queue",
+	case "thread.updated", "thread.status", "thread.finished", "thread.queue",
 		"message.added", "message.created", "message.delta", "message.thinking", "message.plan",
 		"tool.started", "tool.updated", "tool.finished":
 		tid := engineEventThreadID(ev.Payload)
@@ -151,13 +174,13 @@ func (a *App) onEngineEvent(ev core.Event) {
 	}
 }
 
-func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
+func (a *App) onEngineAgentEvent(threadID, messageID string, ev harness.Event) {
 	if a == nil {
 		return
 	}
-	switch ev.Kind {
-	case agent.EventLog:
-		line := strings.TrimSpace(ev.Text)
+	switch typed := ev.(type) {
+	case harness.LogEntry:
+		line := strings.TrimSpace(typed.Text)
 		if line == "" {
 			return
 		}
@@ -167,16 +190,21 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 				a.markChat()
 			}
 		})
-	case agent.EventBackgroundTasks:
-		tasks := slices.Clone(ev.Tasks)
+	case harness.BackgroundTasksChanged:
+		tasks := slices.Clone(typed.Tasks)
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil {
 				th.tasks = tasks
+				if len(tasks) > 0 {
+					if msg := threadMessageByID(th, messageID); msg != nil {
+						msg.completeActivity()
+					}
+				}
 				a.engineContinueQueuedTasks(th)
 				a.markChat()
 			}
 		})
-	case agent.EventSession:
+	case harness.SessionBound:
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil {
 				a.renderThreadFromEngine(threadID)
@@ -185,62 +213,7 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 				a.markChat()
 			}
 		})
-	case agent.EventTurnCompleted:
-		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil {
-				if msg := threadMessageByID(th, messageID); msg != nil {
-					msg.completeActivity()
-				}
-				a.invalidateLocalImageChecks()
-				a.engineContinueQueuedTasks(th)
-				a.markChat()
-			}
-		})
-	case agent.EventError:
-		errText := strings.TrimSpace(ev.Err)
-		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil {
-				msg := threadMessageByID(th, messageID)
-				if msg == nil && len(th.Messages) > 0 {
-					msg = th.Messages[len(th.Messages)-1]
-				}
-				if msg != nil {
-					if ev.Outcome == agent.TurnInterrupted {
-						if msg.outcome == "" {
-							msg.outcome = agent.TurnInterrupted
-						}
-					} else {
-						msg.outcome = agent.TurnFailed
-					}
-					if errText != "" {
-						msg.lastError = errText
-						th.appendTerminalLog("✕ " + errText)
-						a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": errText})
-					}
-				}
-				a.markChat()
-			}
-		})
-	case agent.EventDone:
-		outcome := ev.Outcome
-		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil {
-				if msg := threadMessageByID(th, messageID); msg != nil {
-					if msg.outcome == "" {
-						msg.outcome = outcome
-					}
-				}
-				a.markChat()
-			}
-		})
-	case agent.EventApproval:
-		a.postOnUI(func() {
-			if th := a.threadByID(threadID); th != nil {
-				th.touchActivity()
-				a.markChat()
-			}
-		})
-	case agent.EventQuestions:
+	case harness.InteractionRequested:
 		a.postOnUI(func() {
 			if th := a.threadByID(threadID); th != nil {
 				th.touchActivity()
@@ -248,8 +221,8 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev agent.Event) {
 			}
 		})
 	}
+	_ = messageID
 }
-
 func threadMessageByID(th *Thread, messageID string) *Message {
 	if th == nil || messageID == "" {
 		return nil

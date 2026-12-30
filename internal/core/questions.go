@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/harness"
 )
 
 var (
@@ -36,6 +37,9 @@ type Questionnaire struct {
 	runnerID  string
 	response  agent.QuestionResponder
 	sourceEnd int
+
+	interactionRef     *harness.InteractionRef
+	interactionAdapter harness.Adapter
 }
 
 // NewQuestionnaire builds a pending Questionnaire backed by an existing
@@ -63,7 +67,7 @@ func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
 }
 
 func textQuestionMessage(thread *Thread) (Message, bool) {
-	if thread.Status != "ready" || len(thread.Messages) == 0 || thread.Provider == string(agent.ProviderCodex) {
+	if thread.Status != "ready" || len(thread.Messages) == 0 {
 		return Message{}, false
 	}
 	message := thread.Messages[len(thread.Messages)-1]
@@ -127,6 +131,13 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 	return err
 }
 
+func (e *Engine) interactionResolvingLocked(ref harness.InteractionRef) bool {
+	if e == nil || e.resolvingRefs == nil {
+		return false
+	}
+	return e.resolvingRefs[ref]
+}
+
 // ResolveQuestion answers, cancels, or dismisses a pending questionnaire and
 // returns the canonical transcript message carrying the committed history.
 func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID string, in AnswerQuestionInput) (Message, error) {
@@ -158,7 +169,7 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 		if !message.IsStreaming {
 			continue
 		}
-		for i, question := range message.Questions {
+		for _, question := range message.Questions {
 			if question.ID != questionID || question.Async || !question.pending() {
 				continue
 			}
@@ -166,17 +177,29 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 				e.mu.Unlock()
 				return Message{}, ErrQuestionAnswer
 			}
-			var handle *agent.RunHandle
-			if run := e.activeRuns[threadID]; run != nil {
-				handle = run.handle
-			}
-			if !question.replyWithOther(handle, in, otherLabel) {
+			adapter := question.interactionAdapter
+			var ref harness.InteractionRef
+			hasAdapter := adapter != nil && question.interactionRef != nil
+			if hasAdapter {
+				ref = *question.interactionRef
+			} else if !question.replyWithOther(in, otherLabel) {
 				e.mu.Unlock()
 				return Message{}, ErrQuestionClosed
 			}
 			// Copy before mutation: thread detail can be encoding a previous snapshot.
 			threadSnap := cloneThreadForRollback(thread)
-			message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
+			idx := -1
+			for i, candidate := range message.Questions {
+				if candidate.ID == question.ID {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				e.mu.Unlock()
+				return Message{}, ErrQuestionClosed
+			}
+			message.Questions = append(append([]Questionnaire(nil), message.Questions[:idx]...), message.Questions[idx+1:]...)
 			message.QuestionHistory = append(message.QuestionHistory, questionHistoryEntry(question, in.Answers, in.Cancel))
 			if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 				thread.Status = "running"
@@ -189,6 +212,17 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 			e.bumpMessageRevision(threadID, message.ID)
 			messageID := message.ID
 			e.mu.Unlock()
+			if hasAdapter {
+				status, err := adapter.ResolveInteraction(contextOrBackground(ctx), ref, harness.InteractionResponse{
+					Question: &harness.QuestionResponse{Answers: in.Answers, Cancel: in.Cancel},
+				})
+				if err != nil {
+					return Message{}, err
+				}
+				if status != harness.ResolutionAccepted && status != harness.ResolutionAlreadyResolved {
+					return Message{}, ErrQuestionClosed
+				}
+			}
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 			if canonical, err := e.WorkspaceThreadMessageByID(threadID, messageID); err == nil {
 				return canonical, nil
@@ -198,6 +232,13 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 	}
 	e.mu.Unlock()
 	return Message{}, ErrQuestionClosed
+}
+
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 func (e *Engine) questionMessageID(threadID, questionID string) string {
@@ -291,21 +332,20 @@ func (e *Engine) hasPendingApprovalLocked(threadID string) bool {
 	return false
 }
 
-func (q Questionnaire) reply(handle *agent.RunHandle, in AnswerQuestionInput) bool {
-	return q.replyWithOther(handle, in, "Other")
+func (q Questionnaire) reply(handle interface{}, in AnswerQuestionInput) bool {
+	_ = handle
+	return q.replyWithOther(in, "Other")
 }
 
-func (q Questionnaire) replyWithOther(handle *agent.RunHandle, in AnswerQuestionInput, otherLabel string) bool {
-	if q.response != nil {
-		if in.Cancel {
-			return q.response.Reply(nil)
-		}
-		return q.response.Reply(in.Answers)
+func (q Questionnaire) replyWithOther(in AnswerQuestionInput, otherLabel string) bool {
+	_ = otherLabel
+	if q.response == nil {
+		return false
 	}
-	if strings.TrimSpace(otherLabel) == "" {
-		otherLabel = "Other"
+	if in.Cancel {
+		return q.response.Reply(nil)
 	}
-	return handle != nil && handle.ResolveUserInput(q.runnerID, agent.FormatQuestionReply(q.Items, in.Answers, otherLabel))
+	return q.response.Reply(in.Answers)
 }
 
 func cancelPendingQuestions(questions []Questionnaire) {
@@ -316,10 +356,26 @@ func cancelPendingQuestions(questions []Questionnaire) {
 	}
 }
 
-func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.Event) (Questionnaire, bool) {
-	if len(ev.Questions) > 0 && message.IsStreaming && ev.AsyncQuestionID != "" {
+// cancelQuestionInteractions resolves adapter-backed questions as cancelled
+// outside the Engine lock so providers never wait on detached responders.
+func cancelQuestionInteractions(questions []Questionnaire) {
+	for _, q := range questions {
+		if q.interactionAdapter == nil || q.interactionRef == nil {
+			continue
+		}
+		_, _ = q.interactionAdapter.ResolveInteraction(context.Background(), *q.interactionRef, harness.InteractionResponse{
+			Question: &harness.QuestionResponse{Cancel: true},
+		})
+	}
+}
+
+func (e *Engine) applyQuestionRequestLocked(thread *Thread, message *Message, req *harness.QuestionRequest, ref *harness.InteractionRef, adapter harness.Adapter, responder agent.QuestionResponder, echo string, end int) (Questionnaire, bool) {
+	if req == nil || len(req.Items) == 0 {
+		return Questionnaire{}, false
+	}
+	if req.Async && message.IsStreaming {
 		id := fmt.Sprintf("%s-%s-async", message.ID, randomHex(8))
-		message.AddAsyncQuestion(id, ev.Questions, ev.Text, len(message.Text))
+		message.AddAsyncQuestion(id, req.Items, echo, end)
 		for i := len(message.Questions) - 1; i >= 0; i-- {
 			if message.Questions[i].ID == id {
 				return cloneNotificationQuestion(message.Questions[i]), true
@@ -327,36 +383,29 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		}
 		return Questionnaire{}, false
 	}
-	if len(ev.Questions) != 0 && message.IsStreaming && (ev.QuestionRequest != nil && ev.QuestionRequest.Pending() ||
-		ev.QuestionRequest == nil && ev.QuestionID != "") {
+	if message.IsStreaming {
+		runnerID := ""
+		var refCopy *harness.InteractionRef
+		if ref != nil {
+			runnerID = ref.ID
+			copied := *ref
+			refCopy = &copied
+		}
+		canCancel := req.CanCancel || responder != nil
 		question := Questionnaire{
-			ID: fmt.Sprintf("%s-%s", message.ID, randomHex(8)), Items: ev.Questions,
-			CanCancel: ev.QuestionRequest != nil, runnerID: ev.QuestionID, RunnerID: ev.QuestionID,
-			response: ev.QuestionRequest, HasResponder: ev.QuestionRequest != nil,
+			ID:                 fmt.Sprintf("%s-%s", message.ID, randomHex(8)),
+			Items:              req.Items,
+			CanCancel:          canCancel,
+			runnerID:           runnerID,
+			RunnerID:           runnerID,
+			response:           responder,
+			interactionRef:     refCopy,
+			interactionAdapter: adapter,
+			HasResponder:       responder != nil || req.CanCancel,
 		}
 		message.Questions = append(message.Questions, question)
 		thread.Status = "waiting"
 		return cloneNotificationQuestion(question), true
-	}
-	// Decline any unaccepted blocking responder (empty questions or a late
-	// question arriving after EventError stopped streaming) so the provider RPC
-	// never hangs waiting for a reply.
-	if ev.QuestionRequest != nil {
-		ev.QuestionRequest.Reply(nil)
-	}
-	pending := make([]Questionnaire, 0, len(message.Questions))
-	var removed []Questionnaire
-	for _, q := range message.Questions {
-		if q.pending() {
-			pending = append(pending, q)
-		} else {
-			removed = append(removed, q)
-		}
-	}
-	message.Questions = pending
-	appendSkippedQuestions(message, removed)
-	if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
-		thread.Status = "running"
 	}
 	return Questionnaire{}, false
 }

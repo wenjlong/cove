@@ -2,53 +2,14 @@ package core
 
 import (
 	"fmt"
+	"mime"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
-	"cove/internal/agent"
+	"cove/internal/harness"
 )
-
-const reviewSlashPrompt = "Review the changes on the current branch. Report actionable findings with file and line references where available. Do not edit files."
-
-// ExpandSlashCommandPrompt applies the built-in /review fallback when the
-// provider did not advertise its own review command. Codex handles /review
-// natively, so its prompt is left untouched.
-func ExpandSlashCommandPrompt(provider agent.Provider, commands []agent.SlashCommand, prompt string) string {
-	name, args := agent.SplitSlashCommand(prompt)
-	if name != "review" || provider == agent.ProviderCodex {
-		return prompt
-	}
-	for _, command := range commands {
-		if command.Name == name && command.Builtin != "review" {
-			return prompt
-		}
-	}
-	if args != "" {
-		return reviewSlashPrompt + "\n\n" + args
-	}
-	return reviewSlashPrompt
-}
-
-// GoalControlKey identifies an exact goal control command (such as
-// "/goal pause") without treating an objective as an action.
-func GoalControlKey(provider agent.Provider, hasGoal bool, text string) string {
-	if !agent.IsGoalCommand(provider, text) {
-		return ""
-	}
-	_, args := agent.SplitSlashCommand(text)
-	controls := agent.GoalControls(provider)
-	if provider == agent.ProviderGrok && hasGoal {
-		controls = append(controls, agent.GoalControl{LabelKey: "goal.clear", Prompt: "/goal clear"})
-	}
-	for _, control := range controls {
-		_, arg := agent.SplitSlashCommand(control.Prompt)
-		if args == arg {
-			return control.LabelKey
-		}
-	}
-	return ""
-}
 
 func resolveTurnWorkDir(th *Thread) string {
 	if th == nil {
@@ -66,66 +27,172 @@ func resolveTurnWorkDir(th *Thread) string {
 	return ""
 }
 
-// buildTurnRequest is the single owner of RunRequest decoration for every
-// non-demo thread turn, on desktop and headless hosts alike.
-func (e *Engine) buildTurnRequest(th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment, forkSession bool) agent.RunRequest {
+func turnAttachments(attachments []StagedAttachment) []harness.Attachment {
+	if len(attachments) == 0 {
+		return nil
+	}
+	out := make([]harness.Attachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		kind := harness.AttachmentFile
+		if attachment.IsImage {
+			kind = harness.AttachmentImage
+		}
+		name := strings.TrimSpace(attachment.Name)
+		if name == "" && attachment.Path != "" {
+			name = filepath.Base(attachment.Path)
+		}
+		mimeType := mime.TypeByExtension(filepath.Ext(attachment.Path))
+		if attachment.IsDir {
+			mimeType = "inode/directory"
+		} else if mimeType == "" && attachment.IsImage {
+			mimeType = "image/*"
+		}
+		out = append(out, harness.Attachment{
+			Kind:     kind,
+			Path:     attachment.Path,
+			Name:     name,
+			MIMEType: mimeType,
+		})
+	}
+	return out
+}
+
+// buildHandoffContext converts host handoff metadata and canonical prior
+// conversation data into the neutral contract shape. Adapters own formatting
+// and materialization.
+func (e *Engine) buildHandoffContext(th *Thread, userMsg Message, in SendMessageInput) *harness.HandoffContext {
+	if in.Handoff == nil {
+		return nil
+	}
+	var source *Thread
+	if e != nil && th != nil {
+		if th.HandoffSource != "" && th.HandoffSource != th.ID {
+			source = e.findThreadLocked(th.HandoffSource)
+		}
+		if source == nil {
+			source = th
+		}
+		// Caller holds Engine.mu (read or write).
+		var messages []Message
+		if source != nil {
+			messages = slices.Clone(source.Messages)
+		}
+		turns := make([]harness.SessionTurn, 0, len(messages))
+		for _, m := range messages {
+			if m.ID == userMsg.ID || m.IsStreaming || m.Role == "" || m.AutoHandoff {
+				continue
+			}
+			turn := harness.SessionTurn{IsUser: m.Role == "user", Text: m.Text}
+			if len(m.ReasoningSteps) > 0 {
+				turn.Reasoning = slices.Clone(m.ReasoningSteps)
+			}
+			if len(m.Tools) > 0 {
+				for _, tool := range m.Tools {
+					turn.Tools = append(turn.Tools, harness.SessionToolCall{
+						ID:      tool.ID,
+						Kind:    tool.Kind,
+						Action:  harness.ToolAction(tool.Action),
+						Target:  tool.Target,
+						Summary: tool.Summary,
+						Label:   tool.Label,
+						Detail:  tool.Output,
+						Failed:  tool.Failed,
+					})
+				}
+			}
+			if m.Usage != nil {
+				turn.Usage = &harness.Usage{
+					InputTokens:    m.Usage.InputTokens,
+					OutputTokens:   m.Usage.OutputTokens,
+					CachedTokens:   m.Usage.CachedTokens,
+					ThinkingTokens: m.Usage.ThinkingTokens,
+					TotalTokens:    m.Usage.TotalTokens,
+					ContextUsed:    m.Usage.ContextUsed,
+					ContextWindow:  m.Usage.ContextWindow,
+					CostUSD:        m.Usage.CostUSD,
+				}
+			}
+			turns = append(turns, turn)
+		}
+		ctx := &harness.HandoffContext{Turns: turns}
+		if note := in.Handoff.Context; note != "" {
+			ctx.Note = note
+		}
+		return ctx
+	}
+	return &harness.HandoffContext{Note: in.Handoff.Context}
+}
+
+// buildTurnRequest is the single owner of neutral TurnRequest construction for
+// every non-demo thread turn, on desktop and headless hosts alike.
+func (e *Engine) buildTurnRequest(adapter harness.Adapter, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment, forkSession bool) harness.TurnRequest {
 	prompt := userMsg.Text
 	if len(in.QuotedFiles) > 0 {
 		prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), prompt)
 	}
-	prompt, images, files := AttachmentPrompt(prompt, attachments)
-	provider := agent.Provider(th.Provider)
-	pendingGoal := GoalControlKey(provider, th.Goal != nil, prompt)
-	prompt = ExpandSlashCommandPrompt(provider, th.AvailableCommands, prompt)
-	if in.Handoff != nil {
-		prompt = in.Handoff.Prompt(prompt)
+	harnessID := harness.ID(th.Provider)
+	if adapter != nil {
+		harnessID = adapter.ID()
 	}
-
-	req := agent.RunRequest{
-		MonitorTasks:           true,
-		Provider:               provider,
-		WorktreePath:           resolveTurnWorkDir(th),
-		Prompt:                 prompt,
-		Images:                 images,
-		Files:                  files,
-		SessionID:              th.SessionID,
-		ForkSession:            forkSession,
-		RequireResume:          th.ImportedDir != nil && strings.TrimSpace(th.SessionID) != "",
-		Model:                  th.ModelID,
-		Effort:                 th.Effort,
-		ServiceTier:            firstNonEmptyStr(th.serviceTier, th.ServiceTier),
-		Mode:                   agent.PermissionMode(th.PermissionMode),
-		ThreadID:               th.ID,
-		SessionCacheGeneration: e.sessionCacheGeneration + th.CacheGeneration,
-		ContextWindow:          th.ContextWindowID,
-	}
-	if in.Handoff != nil {
-		req.HandoffSnapshot = in.Handoff.Snapshot
-	}
-	if !req.ForkSession && strings.TrimSpace(th.SessionID) != "" &&
-		(provider == agent.ProviderClaude || provider == agent.ProviderCodex && pendingGoal != "") {
-		if th.Goal != nil {
-			goal := agent.Goal(*th.Goal)
-			req.SessionGoal = &goal
+	sessionID := strings.TrimSpace(th.SessionID)
+	requireExisting := th.ImportedDir != nil && sessionID != ""
+	session := harness.SessionIntent{Mode: harness.SessionNew, Ref: harness.SessionRef{Harness: harnessID}}
+	switch {
+	case sessionID != "" && forkSession:
+		session = harness.SessionIntent{
+			Mode:            harness.SessionFork,
+			Ref:             harness.SessionRef{Harness: harnessID, ID: sessionID},
+			RequireExisting: requireExisting,
+		}
+	case sessionID != "":
+		session = harness.SessionIntent{
+			Mode:            harness.SessionResume,
+			Ref:             harness.SessionRef{Harness: harnessID, ID: sessionID},
+			RequireExisting: requireExisting,
 		}
 	}
-	if e.hookServer != nil {
-		req.HookURL = e.hookServer.ThreadURL(th.ID)
+	return harness.TurnRequest{
+		ThreadID:       th.ID,
+		WorkspaceDir:   resolveTurnWorkDir(th),
+		Prompt:         prompt,
+		Attachments:    turnAttachments(attachments),
+		Session:        session,
+		Model:          harness.ModelID(th.ModelID),
+		Effort:         harness.EffortID(th.Effort),
+		PermissionMode: harness.PermissionModeID(th.PermissionMode),
+		ServiceTier:    harness.ServiceTierID(firstNonEmptyStr(th.serviceTier, th.ServiceTier)),
+		ContextWindow:  harness.ContextWindowID(th.ContextWindowID),
+		Handoff:        e.buildHandoffContext(th, userMsg, in),
 	}
-	return req
 }
 
-// cloneRunRequest isolates desktop-side-effect hooks from the outgoing request.
-func cloneRunRequest(req agent.RunRequest) agent.RunRequest {
+// cloneTurnRequest isolates host-side-effect hooks from the outgoing request.
+func cloneTurnRequest(req harness.TurnRequest) harness.TurnRequest {
 	cp := req
-	cp.Images = slices.Clone(req.Images)
-	cp.Files = slices.Clone(req.Files)
+	cp.Attachments = slices.Clone(req.Attachments)
 	cp.AddDirs = slices.Clone(req.AddDirs)
-	cp.Environment = slices.Clone(req.Environment)
-	cp.WorkspaceModes = slices.Clone(req.WorkspaceModes)
-	if req.SessionGoal != nil {
-		goal := *req.SessionGoal
-		cp.SessionGoal = &goal
+	if req.MCPServers != nil {
+		cp.MCPServers = make([]harness.MCPServer, len(req.MCPServers))
+		for i, server := range req.MCPServers {
+			cloned := make(harness.MCPServer, len(server))
+			for k, v := range server {
+				cloned[k] = v
+			}
+			cp.MCPServers[i] = cloned
+		}
+	}
+	if req.Handoff != nil {
+		handoff := *req.Handoff
+		handoff.Turns = slices.Clone(req.Handoff.Turns)
+		for i := range handoff.Turns {
+			handoff.Turns[i].Reasoning = slices.Clone(handoff.Turns[i].Reasoning)
+			handoff.Turns[i].Tools = slices.Clone(handoff.Turns[i].Tools)
+			if handoff.Turns[i].Usage != nil {
+				usage := *handoff.Turns[i].Usage
+				handoff.Turns[i].Usage = &usage
+			}
+		}
+		cp.Handoff = &handoff
 	}
 	return cp
 }

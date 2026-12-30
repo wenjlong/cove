@@ -209,10 +209,6 @@ func (e *Engine) EditMessage(ctx context.Context, threadID, messageID string, in
 		e.mu.Unlock()
 		return Thread{}, errors.New("only the latest user message can be edited")
 	}
-	if e.runner == nil && journalForNewTurns(e.journal) == nil {
-		e.mu.Unlock()
-		return Thread{}, errors.New("agent CLI is unavailable")
-	}
 	userMsg, err := e.buildIncomingUserMessage(ctx, th, text, sendIn, attachments)
 	if err != nil {
 		e.mu.Unlock()
@@ -324,10 +320,6 @@ func (e *Engine) RetryMessage(ctx context.Context, threadID, messageID string, i
 	if idx != lastUser {
 		e.mu.Unlock()
 		return Thread{}, errors.New("only the latest user message can be retried")
-	}
-	if e.runner == nil && journalForNewTurns(e.journal) == nil {
-		e.mu.Unlock()
-		return Thread{}, errors.New("agent CLI is unavailable")
 	}
 	userMsg, err := e.buildIncomingUserMessage(ctx, th, text, SendMessageInput{
 		Text:            sendIn.Text,

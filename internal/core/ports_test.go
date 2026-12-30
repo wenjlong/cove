@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 	"cove/internal/harnessfixture"
 )
 
@@ -276,8 +278,7 @@ func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -422,7 +423,7 @@ func TestEnginePersistsPromotedDomainMetadata(t *testing.T) {
 func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 	var (
 		mu       sync.Mutex
-		observed []agent.EventKind
+		observed []string
 		lastReq  agent.RunRequest
 	)
 	runner := &captureRunner{onStart: func(req agent.RunRequest, onEvent func(agent.Event)) {
@@ -435,13 +436,12 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 		onEvent(agent.Event{Kind: agent.EventLog, Text: "log line"})
 		onEvent(agent.Event{Kind: agent.EventDone})
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		EventObserver: func(_, _ string, ev agent.Event) {
+		EventObserver: func(_, _ string, ev harness.Event) {
 			mu.Lock()
-			observed = append(observed, ev.Kind)
+			observed = append(observed, fmt.Sprintf("%T", ev))
 			mu.Unlock()
 		},
 	})
@@ -476,7 +476,7 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 	}
 	mu.Lock()
 	req := lastReq
-	obs := append([]agent.EventKind(nil), observed...)
+	obs := append([]string(nil), observed...)
 	mu.Unlock()
 	if !req.MonitorTasks || !req.ForkSession || !req.RequireResume || req.ContextWindow != "200k" {
 		t.Fatalf("RunRequest missing desktop fields: %+v", req)

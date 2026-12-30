@@ -59,6 +59,42 @@ func NewRegistry() harness.Registry {
 	return harnesstest.NewRegistry(adapters...)
 }
 
+// NewFakeFor returns a standalone fake adapter configured with the production
+// fixture metadata and catalogs for one canonical Harness ID.
+func NewFakeFor(id string) *harnesstest.Fake {
+	for _, spec := range providerSpecs {
+		if spec.id == id {
+			return newProviderFake(spec)
+		}
+	}
+	return nil
+}
+
+// NewRegistryWithRunner keeps the deterministic fixture identity/catalogs while
+// routing Engine turns through a legacy agent.Runner. Characterization tests
+// exercise the Engine's Harness contract boundary end to end.
+func NewRegistryWithRunner(runner agent.Runner) harness.Registry {
+	return agent.OverlayLegacyRunnerRegistry(NewRegistry(), agent.LegacyOverlayOptions{
+		Runner: func() agent.Runner { return runner },
+	})
+}
+
+// NewRegistryWithFake returns the scripted fake adapter for id together with a
+// deterministic fixture registry so tests can script sealed Harness events and
+// inspect neutral TurnRequests directly.
+func NewRegistryWithFake(id string) (*harnesstest.Fake, harness.Registry) {
+	var target *harnesstest.Fake
+	adapters := make([]harness.Adapter, 0, len(providerSpecs))
+	for _, spec := range providerSpecs {
+		fake := newProviderFake(spec)
+		if spec.id == id {
+			target = fake
+		}
+		adapters = append(adapters, fake)
+	}
+	return target, harnesstest.NewRegistry(adapters...)
+}
+
 func newProviderFake(spec providerSpec) *harnesstest.Fake {
 	provider := agent.Provider(spec.id)
 	fake := harnesstest.NewFake()

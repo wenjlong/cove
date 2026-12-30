@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 const defaultCommandTrigger = "/"
@@ -28,6 +30,48 @@ func commandCacheWorktreeKey(provider, worktreePath string) string {
 		return ""
 	}
 	return p + "\x00" + filepath.Clean(expandHomeDir(wt))
+}
+
+func slashCommandsFromHarness(commands []harness.Command) []agent.SlashCommand {
+	if commands == nil {
+		return nil
+	}
+	out := make([]agent.SlashCommand, 0, len(commands))
+	for _, command := range commands {
+		trigger := strings.TrimSpace(command.Trigger)
+		if trigger == "" {
+			trigger = defaultCommandTrigger
+		}
+		out = append(out, agent.SlashCommand{
+			Name:        command.Name,
+			Description: command.Description,
+			InputHint:   command.InputHint,
+			Trigger:     trigger,
+			Builtin:     command.Builtin,
+		})
+	}
+	return out
+}
+
+func harnessCommandsFromSlash(commands []agent.SlashCommand) []harness.Command {
+	if commands == nil {
+		return nil
+	}
+	out := make([]harness.Command, 0, len(commands))
+	for _, command := range commands {
+		trigger := strings.TrimSpace(command.Trigger)
+		if trigger == "" {
+			trigger = defaultCommandTrigger
+		}
+		out = append(out, harness.Command{
+			Name:        command.Name,
+			Description: command.Description,
+			InputHint:   command.InputHint,
+			Trigger:     trigger,
+			Builtin:     command.Builtin,
+		})
+	}
+	return out
 }
 
 func (e *Engine) recordCachedCommandsLocked(provider, worktreePath string, commands []agent.SlashCommand) {
@@ -64,6 +108,19 @@ func (e *Engine) cachedCommandsLocked(provider, worktreePath string) []agent.Sla
 	return nil
 }
 
+// discoverCommandsForAdapter queries the adapter's command catalog off the
+// caller's lock. Unsupported or failed discovery is ignored so turns still run.
+func (e *Engine) discoverCommandsForAdapter(ctx context.Context, adapter harness.Adapter, workspaceDir string) []agent.SlashCommand {
+	if adapter == nil || !adapter.Capabilities().Commands.Discovery {
+		return nil
+	}
+	commands, err := adapter.DiscoverCommands(ctx, harness.CommandScope{WorkspaceDir: workspaceDir})
+	if err != nil || len(commands) == 0 {
+		return nil
+	}
+	return slashCommandsFromHarness(commands)
+}
+
 func (e *Engine) attachCachedCommandsLocked(t *Thread) {
 	if t == nil || t.AvailableCommands != nil {
 		return
@@ -83,58 +140,8 @@ func (e *Engine) CachedCommands(provider, worktreePath string) []agent.SlashComm
 	return e.cachedCommandsLocked(provider, worktreePath)
 }
 
-// NormalizeCommandTrigger returns the invocation prefix for a provider command.
-func NormalizeCommandTrigger(raw string) string {
-	if t := strings.TrimSpace(raw); t != "" {
-		return t
-	}
-	return defaultCommandTrigger
-}
-
-// EffectiveCommands returns the sendable command catalog for a thread:
-// provider-advertised commands (including skills) plus built-ins the Engine can
-// dispatch. Both mobile clients and the desktop UI consume this list so the
-// catalog stays identical everywhere.
-func EffectiveCommands(provider string, advertised []agent.SlashCommand) []agent.SlashCommand {
-	p := agent.ParseProvider(provider)
-	seen := map[string]bool{}
-	out := make([]agent.SlashCommand, 0, len(advertised)+3)
-	add := func(c agent.SlashCommand) {
-		c.Name = strings.TrimSpace(c.Name)
-		c.Name = strings.TrimPrefix(c.Name, NormalizeCommandTrigger(c.Trigger))
-		if c.Name == "" {
-			return
-		}
-		c.Trigger = NormalizeCommandTrigger(c.Trigger)
-		key := strings.ToLower(c.Trigger) + strings.ToLower(c.Name)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		out = append(out, c)
-	}
-
-	if p == agent.ProviderCodex {
-		add(agent.SlashCommand{Name: "goal", Builtin: "goal"})
-	}
-	for _, c := range advertised {
-		c.Trigger = NormalizeCommandTrigger(c.Trigger)
-		if p != agent.ProviderCodex && c.Builtin == "" && agent.IsGoalCommand(p, "/"+c.Name) {
-			c.Builtin = "goal"
-		}
-		add(c)
-	}
-	switch p {
-	case agent.ProviderClaude, agent.ProviderCodex, agent.ProviderPi:
-		add(agent.SlashCommand{Name: "compact", Builtin: "compact"})
-	}
-	add(agent.SlashCommand{Name: "review", Builtin: "review"})
-	return out
-}
-
-// MarshalJSON projects the effective command catalog to clients while keeping
-// Thread.AvailableCommands as the raw provider-advertised list inside Engine
-// and desktop state (goal detection and /review fallback depend on that).
+// MarshalJSON projects the adapter-provided command catalog to clients while
+// keeping Thread.AvailableCommands as the raw adapter list inside Engine.
 func (t Thread) MarshalJSON() ([]byte, error) {
 	type threadAlias Thread
 	cp := threadAlias(t)
@@ -142,7 +149,7 @@ func (t Thread) MarshalJSON() ([]byte, error) {
 	if advertised == nil {
 		advertised = t.cachedCommands
 	}
-	cp.AvailableCommands = EffectiveCommands(t.Provider, advertised)
+	cp.AvailableCommands = advertised
 	return json.Marshal(cp)
 }
 

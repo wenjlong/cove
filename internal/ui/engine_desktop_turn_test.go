@@ -744,7 +744,7 @@ func TestDesktopHookAgentStartFailureShowsToast(t *testing.T) {
 	th := &Thread{ID: "th-hook-failure", Status: StatusRunning, Messages: []*Message{{ID: "m-hook-failure"}}}
 	setTestThreads(a, th)
 	a.ActiveThreadID = th.ID
-	a.onEngineAgentEvent(th.ID, "m-hook-failure", agent.Event{Kind: agent.EventError, Err: "original hook error"})
+	a.onEngineEvent(core.Event{Kind: "thread.error", Payload: map[string]any{"thread_id": th.ID, "error": "original hook error"}})
 	msg := th.Messages[0]
 	if msg.outcome != agent.TurnFailed || msg.lastError != "original hook error" {
 		t.Fatalf("hook failure sidecar = %+v", msg)

@@ -7,11 +7,11 @@ package core
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
@@ -241,6 +241,8 @@ type Approval struct {
 	Decision             string    `json:"decision,omitempty"` // "", "approved", "always_allowed", "denied"
 	MessageID            string    `json:"-"`                  // Transcript message that owns this approval gate.
 	ToolID               string    `json:"-"`                  // Work-log tool row that requested approval.
+	interactionRef       *harness.InteractionRef
+	interactionAdapter   harness.Adapter
 }
 
 // QuestionHistoryEntry is the canonical presentation record of a resolved,
@@ -313,12 +315,12 @@ type PermissionOption struct {
 
 // AgentInfo describes one CLI coding agent configured on the host.
 type AgentInfo struct {
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Label        string             `json:"label"`
-	Enabled      bool               `json:"enabled"`
-	Installed    bool               `json:"installed"`
-	DefaultModel string             `json:"default_model,omitempty"`
+	ID                string               `json:"id"`
+	Name              string               `json:"name"`
+	Label             string               `json:"label"`
+	Enabled           bool                 `json:"enabled"`
+	Installed         bool                 `json:"installed"`
+	DefaultModel      string               `json:"default_model,omitempty"`
 	Models            []ModelOption        `json:"models,omitempty"`
 	Permissions       []PermissionOption   `json:"permissions,omitempty"`
 	AvailableCommands []agent.SlashCommand `json:"available_commands,omitempty"`
@@ -388,24 +390,13 @@ type UpdateThreadInput struct {
 }
 
 // Handoff carries host-generated hidden context for handoff or edited turns.
-// Engine applies it only to the outgoing RunRequest prompt/snapshot.
+// Engine converts it into neutral HandoffContext turns/note for adapters.
 type Handoff struct {
 	Context  string `json:"context,omitempty"`
 	Snapshot string `json:"snapshot,omitempty"`
 	AutoNote bool   `json:"auto_note,omitempty"`
 	From     string `json:"from,omitempty"`
 	To       string `json:"to,omitempty"`
-}
-
-// Prompt decorates text with the handoff context exactly as previewed.
-func (h *Handoff) Prompt(text string) string {
-	if h == nil {
-		return text
-	}
-	if h.AutoNote {
-		return strings.TrimSpace(h.Context)
-	}
-	return h.Context + text
 }
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.

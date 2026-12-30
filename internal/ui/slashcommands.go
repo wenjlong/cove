@@ -85,7 +85,7 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 		if advertised == nil {
 			advertised = a.cachedCommandsFor(t.Provider, t.WorktreePath)
 		}
-		for _, c := range core.EffectiveCommands(string(t.Provider), advertised) {
+		for _, c := range agent.EffectiveCommands(string(t.Provider), advertised) {
 			if c.Builtin == "goal" && !t.supportsGoal() {
 				continue
 			}
@@ -107,7 +107,7 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 			provider = tab.NewProvider
 			workDir = a.newTabCommandWorkDir(tab)
 		}
-		for _, c := range core.EffectiveCommands(string(provider), a.cachedCommandsFor(provider, workDir)) {
+		for _, c := range agent.EffectiveCommands(string(provider), a.cachedCommandsFor(provider, workDir)) {
 			add(slashCommandOption{
 				Name:        c.Name,
 				Description: a.builtinCommandDescription(c.Builtin, provider, c.Description),
@@ -176,7 +176,7 @@ func filterRemoteSlashCommands(th *core.Thread, input string) []agent.SlashComma
 		return nil
 	}
 	var matched []agent.SlashCommand
-	for _, cmd := range core.EffectiveCommands(th.Provider, th.AvailableCommands) {
+	for _, cmd := range agent.EffectiveCommands(th.Provider, th.AvailableCommands) {
 		trigger := normalizeCommandTrigger(cmd.Trigger)
 		if trigger != q.Trigger {
 			continue

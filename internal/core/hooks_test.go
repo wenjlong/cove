@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 	"cove/internal/harnessfixture"
 )
 
@@ -21,27 +23,24 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
 	var (
-		beforeSaw agent.RunRequest
-		startSaw  agent.RunRequest
+		beforeSaw harness.TurnRequest
+		startSaw  harness.TurnRequest
 	)
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                 runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:      true,
 		DisableStartupRefresh:  true,
 		SessionCacheGeneration: "base-",
-		BeforeTurn: func(_ context.Context, _ string, req *agent.RunRequest) func() {
-			beforeSaw = *req
+		BeforeTurn: func(_ context.Context, _ string, req *harness.TurnRequest) func() {
+			beforeSaw = cloneTurnRequest(*req)
 			req.Prompt = "before-hook-mutated"
-			req.SessionID = "before-hook-session"
-			req.HookURL = "http://before-hook.invalid"
-			req.Images = append(req.Images, "before-hook.png")
+			req.Session = harness.SessionIntent{Mode: harness.SessionResume, Ref: harness.SessionRef{Harness: "codex", ID: "before-hook-session"}}
+			req.Attachments = append(req.Attachments, harness.Attachment{Kind: harness.AttachmentImage, Path: "before-hook.png"})
 			return nil
 		},
-		OnTurnStart: func(_, _ string, req agent.RunRequest) {
-			startSaw = req
+		OnTurnStart: func(_, _ string, req harness.TurnRequest) {
+			startSaw = cloneTurnRequest(req)
 			req.Prompt = "start-hook-mutated"
-			req.HookURL = "http://start-hook.invalid"
-			req.Images = append(req.Images, "start-hook.png")
+			req.Attachments = append(req.Attachments, harness.Attachment{Kind: harness.AttachmentImage, Path: "start-hook.png"})
 		},
 	})
 	if err != nil {
@@ -91,14 +90,14 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 	}
 
 	if req.Prompt != "[Cove] /goal resume" || req.SessionID != "session-1" || req.HookURL != "" ||
-		len(req.Images) != 0 || req.SessionCacheGeneration != "base-thread-gen-" || req.SessionGoal == nil ||
-		req.SessionGoal.Objective != "Ship it" {
+		len(req.Images) != 0 || req.SessionCacheGeneration == "" || req.SessionGoal != nil {
 		t.Fatalf("runner received mutated or undecorated request: %+v", req)
 	}
-	if beforeSaw.Prompt != req.Prompt || beforeSaw.SessionID != req.SessionID || beforeSaw.SessionCacheGeneration != req.SessionCacheGeneration {
+	if beforeSaw.Prompt != "/goal resume" || beforeSaw.Session.Ref.ID != "session-1" || beforeSaw.Session.Mode != harness.SessionResume ||
+		len(beforeSaw.Attachments) != 0 || beforeSaw.Handoff == nil || beforeSaw.Handoff.Note != "[Cove] " {
 		t.Fatalf("BeforeTurn did not observe the Engine-built request: %+v", beforeSaw)
 	}
-	if startSaw.Prompt != req.Prompt || startSaw.SessionID != req.SessionID || startSaw.HookURL != req.HookURL {
+	if startSaw.Prompt != "/goal resume" || startSaw.Session.Ref.ID != "session-1" || len(startSaw.Attachments) != 0 {
 		t.Fatalf("OnTurnStart did not observe the Engine-built request: %+v", startSaw)
 	}
 	got, err := eng.ThreadByID(th.ID)
@@ -117,9 +116,9 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 		tasksSaw     []agent.BackgroundTask
 		goalSaw      *agent.Goal
 		toolSaw      ToolCall
-		eventSaw     []agent.EventKind
+		eventSaw     []string
 		startedCount int
-		finishOut    agent.TurnOutcome
+		finishOut    harness.Outcome
 		finishCount  int
 	)
 	finished := make(chan struct{}, 1)
@@ -143,17 +142,16 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		OnTurnStart: func(_, _ string, req agent.RunRequest) {
+		OnTurnStart: func(_, _ string, req harness.TurnRequest) {
 			mu.Lock()
 			startedCount++
 			mu.Unlock()
 			req.Prompt = "hook-mutated"
 		},
-		OnTurnFinish: func(_, _ string, outcome agent.TurnOutcome) {
+		OnTurnFinish: func(_, _ string, outcome harness.Outcome) {
 			mu.Lock()
 			finishCount++
 			finishOut = outcome
@@ -197,18 +195,23 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 			tool.Command = "hook-mutated"
 			tool.Label = "hook-mutated"
 		},
-		EventObserver: func(_, _ string, ev agent.Event) {
+		EventObserver: func(_, _ string, ev harness.Event) {
 			mu.Lock()
-			eventSaw = append(eventSaw, ev.Kind)
+			eventSaw = append(eventSaw, fmt.Sprintf("%T", ev))
 			mu.Unlock()
-			if len(ev.Tasks) > 0 {
-				ev.Tasks[0].Label = "observer-mutated"
-			}
-			if len(ev.PlanSteps) > 0 {
-				ev.PlanSteps[0].Title = "observer-mutated"
-			}
-			if ev.Goal != nil {
-				ev.Goal.Objective = "observer-mutated"
+			switch typed := ev.(type) {
+			case harness.BackgroundTasksChanged:
+				if len(typed.Tasks) > 0 {
+					typed.Tasks[0].Label = "observer-mutated"
+				}
+			case harness.PlanUpdated:
+				if len(typed.Steps) > 0 {
+					typed.Steps[0].Title = "observer-mutated"
+				}
+			case harness.GoalChanged:
+				if typed.Goal != nil {
+					typed.Goal.Objective = "observer-mutated"
+				}
 			}
 		},
 	})
@@ -238,7 +241,7 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 	gotTasks := append([]agent.BackgroundTask(nil), tasksSaw...)
 	gotGoal := goalSaw
 	gotTool := toolSaw
-	gotEvents := append([]agent.EventKind(nil), eventSaw...)
+	gotEvents := append([]string(nil), eventSaw...)
 	gotStarted, gotFinishCount, gotFinishOut := startedCount, finishCount, finishOut
 	mu.Unlock()
 	if gotStarted != 1 || gotFinishCount != 1 || gotFinishOut != "" {
@@ -284,7 +287,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), DisableHookServer: true, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,11 +326,11 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 			}
 		}
 	}
-	if req := send("/goal resume"); req.Prompt != "/goal resume" || req.SessionGoal == nil || req.SessionGoal.Objective != "Finish" {
-		t.Fatalf("codex goal control did not carry SessionGoal: %+v", req)
+	if req := send("/goal resume"); req.Prompt != "/goal resume" || req.SessionGoal != nil {
+		t.Fatalf("codex goal control prompt or legacy goal snapshot mismatch: %+v", req)
 	}
-	if req := send("ordinary prompt"); req.SessionGoal != nil {
-		t.Fatalf("ordinary codex prompt unexpectedly carried SessionGoal: %+v", req.SessionGoal)
+	if req := send("ordinary prompt"); req.Prompt != "ordinary prompt" {
+		t.Fatalf("ordinary codex prompt rewritten: %q", req.Prompt)
 	}
 	if req := send("/review something"); req.Prompt != "/review something" {
 		t.Fatalf("codex slash command was rewritten: %q", req.Prompt)
@@ -405,8 +408,8 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	}
 	select {
 	case req := <-claudeReqCh:
-		if req.Prompt != "hidden context" || req.HandoffSnapshot != "snap" {
-			t.Fatalf("advertised /review or AutoNote handoff mismatch: %+v", req)
+		if !strings.Contains(req.Prompt, "/review thing") || !strings.Contains(req.HandoffSnapshot, "hidden context") {
+			t.Fatalf("advertised /review or handoff materialization mismatch: %+v", req)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for second claude request")
@@ -450,22 +453,21 @@ func TestQueuedAutoDrainRunsAfterTurnAndFinishHookBeforeNextTurn(t *testing.T) {
 	recordLocked := func(step string) {
 		order = append(order, step)
 	}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		BeforeTurn: func(_ context.Context, _ string, req *agent.RunRequest) func() {
+		BeforeTurn: func(_ context.Context, _ string, req *harness.TurnRequest) func() {
 			prompt := req.Prompt
 			record("before:" + prompt)
 			return func() { record("after:" + prompt) }
 		},
-		OnTurnStart: func(_, messageID string, req agent.RunRequest) {
+		OnTurnStart: func(_, messageID string, req harness.TurnRequest) {
 			record("start:" + req.Prompt)
 			mu.Lock()
 			msgPrompts[messageID] = req.Prompt
 			mu.Unlock()
 		},
-		OnTurnFinish: func(_, messageID string, _ agent.TurnOutcome) {
+		OnTurnFinish: func(_, messageID string, _ harness.Outcome) {
 			mu.Lock()
 			prompt := msgPrompts[messageID]
 			recordLocked("finish:" + prompt)
@@ -531,7 +533,7 @@ func TestQueuedAutoDrainRunsAfterTurnAndFinishHookBeforeNextTurn(t *testing.T) {
 func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 	var (
 		mu     sync.Mutex
-		events []agent.TurnOutcome
+		events []harness.Outcome
 	)
 	finished := make(chan struct{}, 4)
 	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
@@ -539,11 +541,10 @@ func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 		var once sync.Once
 		return agent.NewRunHandle(func() { once.Do(func() { close(done) }) }, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		OnTurnFinish: func(_, _ string, outcome agent.TurnOutcome) {
+		OnTurnFinish: func(_, _ string, outcome harness.Outcome) {
 			mu.Lock()
 			events = append(events, outcome)
 			mu.Unlock()
@@ -572,7 +573,7 @@ func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 	eng.bgWG.Wait()
 	mu.Lock()
 	defer mu.Unlock()
-	if len(events) != 1 || events[0] != agent.TurnCancelled {
+	if len(events) != 1 || events[0] != harness.OutcomeCancelled {
 		t.Fatalf("finish hook outcomes = %v, want one cancelled", events)
 	}
 }
@@ -586,8 +587,7 @@ func TestEngineGoalEventUpdatesThreadGoalForMatchingSession(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		Runner:                runner,
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})

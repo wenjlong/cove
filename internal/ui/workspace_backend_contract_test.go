@@ -235,12 +235,33 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		t.Fatal(err)
 	}
 	runner := newWBContractRunner()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	var engineRef *core.Engine
+	registry := agent.OverlayLegacyRunnerRegistry(harnessfixture.NewRegistry(), agent.LegacyOverlayOptions{
+		Runner: func() agent.Runner { return runner },
+		HookURL: func(threadID string) string {
+			if engineRef != nil {
+				if hs := engineRef.HookServer(); hs != nil {
+					return hs.ThreadURL(threadID)
+				}
+			}
+			return ""
+		},
+		SessionCacheGeneration: func(threadID string) string {
+			if engineRef == nil {
+				return ""
+			}
+			gen := engineRef.SessionCacheGeneration()
+			if th, err := engineRef.ThreadByID(threadID); err == nil && th.CacheGeneration != "" {
+				gen += th.CacheGeneration
+			}
+			return gen
+		},
+	})
+	eng, err := core.NewEngine(core.Options{Harnesses: registry,
 		PrefsPath:              prefsPath,
 		HostName:               "Contract Engine",
 		Version:                "0.0.1-test",
 		HookPort:               "0",
-		Runner:                 runner,
 		DeltaCoalesceWindow:    time.Hour,
 		SessionCacheGeneration: "contract-base-",
 		AgentUpdateCache: func(provider string) (string, bool) {
@@ -253,6 +274,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 	if err != nil {
 		t.Fatalf("core.NewEngine: %v", err)
 	}
+	engineRef = eng
 	return wbContractEnv{
 		name:          "core.Engine",
 		backend:       eng,
@@ -479,7 +501,7 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("plan_only")),
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
-					HandoffSnapshot:        "supplemental snapshot",
+					HandoffSnapshot:        "## Note\n[Cove · Claude] Handoff context",
 					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
 					ContextWindow:          "200k",
 				}
@@ -526,7 +548,6 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				}
 				want2 := agent.RunRequest{
 					MonitorTasks:           true,
-					SessionGoal:            (*agent.Goal)(goal),
 					Provider:               agent.ProviderClaude,
 					WorktreePath:           th.WorktreePath,
 					Prompt:                 "Referenced files: sample.txt\n\nInspect attachments\n\n[Attached image: " + req2.Images[0] + "]\n[Attached file: " + req2.Files[0] + "]",

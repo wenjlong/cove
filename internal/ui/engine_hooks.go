@@ -10,10 +10,11 @@ import (
 	"cove/internal/agent"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 )
 
-func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent.RunRequest) func() {
+func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *harness.TurnRequest) func() {
 	if a == nil || req == nil {
 		return nil
 	}
@@ -65,7 +66,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 		baseBranch = th.BaseBranch
 		hasGitDiffs = a.threadHasGitDiffs(th)
 		isMultiRepo, multiSubRepos = a.threadMultiSubRepos(th)
-		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), logPrompt))
+		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(agent.Provider(th.Provider)), logPrompt))
 		th.syncEphemeralSidecar()
 		// Only TUI close rotates the warm-worker generation; expose that side
 		// effect to the Engine before it rebuilds the outgoing request.
@@ -126,7 +127,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *agent
 	}
 }
 
-func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
+func (a *App) onEngineTurnStart(threadID, _ string, req harness.TurnRequest) {
 	if a == nil {
 		return
 	}
@@ -153,7 +154,7 @@ func (a *App) onEngineTurnStart(threadID, _ string, req agent.RunRequest) {
 	})
 }
 
-func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnOutcome) {
+func (a *App) onEngineTurnFinish(threadID, messageID string, outcome harness.Outcome) {
 	if a == nil {
 		return
 	}
@@ -172,7 +173,7 @@ func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnO
 		}
 		if msg != nil {
 			if outcome != "" {
-				msg.outcome = outcome
+				msg.outcome = agent.TurnOutcome(outcome)
 			}
 			msg.finishStream()
 			if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
@@ -183,7 +184,7 @@ func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnO
 					msg.WorkDuration = fmt.Sprintf("%ds", sec)
 				}
 			}
-			if msg.outcome != agent.TurnFailed {
+			if msg.outcome != agent.TurnOutcome(harness.OutcomeFailed) {
 				msg.handoff = nil
 			}
 			if len(msg.PlanSteps) > 0 {
@@ -201,11 +202,11 @@ func (a *App) onEngineTurnFinish(threadID, messageID string, outcome agent.TurnO
 		}
 		locale := a.currentLocaleTag()
 		switch outcome {
-		case agent.TurnCancelled:
+		case harness.OutcomeCancelled:
 			th.appendTerminalLog("■ " + i18n.T(locale, "reply.turnCancelled"))
-		case agent.TurnFailed:
+		case harness.OutcomeFailed:
 			th.appendTerminalLog("✕ " + i18n.T(locale, "reply.turnFailed"))
-		case agent.TurnInterrupted:
+		case harness.OutcomeInterrupted:
 			th.appendTerminalLog("■ " + i18n.T(locale, "reply.turnInterrupted"))
 		default:
 			th.appendTerminalLog("✓ " + i18n.Tf(locale, "toast.agentFinished", map[string]any{
@@ -252,7 +253,7 @@ func (a *App) onEnginePlan(threadID, messageID string, steps []core.PlanStep) {
 	})
 }
 
-func (a *App) onEngineBackgroundTasks(threadID string, tasks []agent.BackgroundTask) {
+func (a *App) onEngineBackgroundTasks(threadID string, tasks []harness.BackgroundTask) {
 	if a == nil {
 		return
 	}
@@ -263,17 +264,20 @@ func (a *App) onEngineBackgroundTasks(threadID string, tasks []agent.BackgroundT
 			return
 		}
 		th.tasks = slices.Clone(next)
+		if len(next) > 0 && th.runningMessage != nil {
+			th.runningMessage.completeActivity()
+		}
 		a.engineContinueQueuedTasks(th)
 		a.markChat()
 		a.markSidebar()
 	})
 }
 
-func (a *App) onEngineGoal(threadID, _ string, goal *agent.Goal, errText string) {
+func (a *App) onEngineGoal(threadID, _ string, goal *harness.Goal, errText string) {
 	if a == nil {
 		return
 	}
-	var next *agent.Goal
+	var next *harness.Goal
 	if goal != nil {
 		g := *goal
 		next = &g

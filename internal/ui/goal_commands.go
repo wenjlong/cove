@@ -7,7 +7,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
-	"cove/internal/core"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -170,7 +169,7 @@ func (t *Thread) goalControls() []agent.GoalControl {
 // Only exact control arguments are actions. An objective like "pause the
 // mock job" must remain a regular draft, even when the old goal is cleared.
 func (t *Thread) goalControlKey(text string) string {
-	return core.GoalControlKey(agent.Provider(t.Provider), t.goal != nil, text)
+	return agent.GoalControlKey(agent.Provider(t.Provider), t.goal != nil, text)
 }
 
 func (t *Thread) goalActionPending(key string) bool {

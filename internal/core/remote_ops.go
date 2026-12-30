@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
 	"cove/internal/harness"
@@ -119,36 +118,28 @@ func (e *Engine) SteerThread(threadID, prompt string) bool {
 	}
 	e.mu.RLock()
 	run := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if run != nil {
-		handle = run.handle
-	}
 	e.mu.RUnlock()
-	if handle == nil || !handle.CanSteer() {
+	if run == nil || !run.canSteer() {
 		return false
 	}
-	return handle.Steer(prompt, nil)
+	return run.steer(prompt, nil)
 }
 
 // StopTask asks the active run on threadID to stop one background task.
 func (e *Engine) StopTask(threadID, taskID string) bool {
 	e.mu.RLock()
 	run := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if run != nil {
-		handle = run.handle
-	}
 	e.mu.RUnlock()
-	if handle == nil {
+	if run == nil {
 		return false
 	}
-	return handle.StopTask(taskID)
+	return run.stopTask(taskID)
 }
 
 // RemoveRepo unregisters a repository from the workspace without deleting files
 // on disk. Threads that belong to the removed repository are removed from the
 // canonical index as well so desktop and remote views never show orphans.
-func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
+func (e *Engine) RemoveRepo(ctx context.Context, repoID string) error {
 	e.mu.Lock()
 	idx := -1
 	for i, r := range e.repos {
@@ -171,12 +162,14 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	removedRepo := e.repos[idx]
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
 	var removedThreadIDs []string
+	releaseProviders := map[string]string{}
 	var stoppedRuns []*activeRun
-	removeThread := func(id string) {
+	removeThread := func(id, provider string) {
 		if id == "" {
 			return
 		}
 		removedThreadIDs = append(removedThreadIDs, id)
+		releaseProviders[id] = provider
 		if run := e.activeRuns[id]; run != nil {
 			stoppedRuns = append(stoppedRuns, run)
 		}
@@ -187,7 +180,7 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		matches := t.RepoID == removedRepo.ID || t.RepoID == repoID ||
 			(removedRepo.Name != "" && (t.RepoName == removedRepo.Name || t.RepoID == removedRepo.Name))
 		if matches {
-			removeThread(t.ID)
+			removeThread(t.ID, t.Provider)
 		}
 		return matches
 	})
@@ -214,6 +207,7 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 			closer.CloseThread(id)
 		}
 	}
+	e.releaseThreads(ctx, removedThreadIDs, releaseProviders)
 	e.publishEvent("repo.removed", map[string]string{"repo_id": removedRepo.ID})
 	if len(removedThreadIDs) > 0 {
 		slices.Sort(removedThreadIDs)

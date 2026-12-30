@@ -274,7 +274,6 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 		<-runCtx.Done()
 	}
 	app.Runner = apRunner
-	app.Engine.SetRunner(apRunner)
 	apSendReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/threads/th-live-1/messages",
 		strings.NewReader(`{"text":"trigger approval"}`))
 	apSendReq.Header.Set("Authorization", "Bearer "+token)

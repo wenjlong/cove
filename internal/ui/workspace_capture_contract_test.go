@@ -586,7 +586,7 @@ func TestWorkspaceAdapterContractLocalSessionImport(t *testing.T) {
 }
 
 func TestCompositeWorkspaceRoutesCaptureAndImportOpsToDemoAdapter(t *testing.T) {
-	eng, _, _ := newWorkspaceContractEngine(t, func(core.Event) {})
+	eng, _, _, _ := newWorkspaceContractEngine(t, func(core.Event) {})
 	defer eng.Close()
 	demo := newDemoWorkspaceAdapter()
 	composite := newCompositeWorkspace(demo)

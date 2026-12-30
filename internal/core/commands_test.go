@@ -12,55 +12,7 @@ import (
 	"cove/internal/harnessfixture"
 )
 
-func TestEffectiveCommandsBuiltinsSkillsTriggersAndDedupe(t *testing.T) {
-	codex := EffectiveCommands("codex", []agent.SlashCommand{
-		{Name: "skill:release", Description: "Release notes", Trigger: "@"},
-		{Name: "deploy", Description: "Deploy preview"},
-		{Name: "review", Description: "Native review"},
-	})
-	names := make([]string, 0, len(codex))
-	for _, c := range codex {
-		names = append(names, NormalizeCommandTrigger(c.Trigger)+c.Name)
-	}
-	if !slices.Contains(names, "/goal") || !slices.Contains(names, "@skill:release") || !slices.Contains(names, "/deploy") || !slices.Contains(names, "/compact") {
-		t.Fatalf("codex catalog missing expected entries: %v", names)
-	}
-	// A provider-advertised review command must not be shadowed by the built-in.
-	for _, c := range codex {
-		if c.Name == "review" && c.Builtin != "" {
-			t.Fatalf("advertised review should stay native, got %+v", c)
-		}
-	}
-	var countReview int
-	for _, c := range codex {
-		if c.Name == "review" {
-			countReview++
-		}
-	}
-	if countReview != 1 {
-		t.Fatalf("expected exactly one review entry, got %d", countReview)
-	}
-
-	claude := EffectiveCommands("claude", []agent.SlashCommand{{Name: "goal", Description: "Provider goal"}})
-	if len(claude) != 3 {
-		t.Fatalf("unexpected claude catalog: %+v", claude)
-	}
-	if claude[0].Builtin != "goal" || claude[1].Builtin != "compact" || claude[2].Builtin != "review" {
-		t.Fatalf("builtin markers not set: %+v", claude)
-	}
-	for _, c := range claude {
-		if c.Builtin != "goal" && c.Description != "" {
-			t.Fatalf("synthesized builtin descriptions should be localized by clients, got %+v", c)
-		}
-	}
-
-	openCode := EffectiveCommands("opencode", []agent.SlashCommand{{Name: "skill:docs", Description: "Docs", Trigger: "@"}})
-	if openCode[0].Trigger != "@" || openCode[0].Name != "skill:docs" {
-		t.Fatalf("mention trigger not preserved: %+v", openCode)
-	}
-}
-
-func TestThreadJSONProjectsEffectiveCommandsWithoutMutatingRawList(t *testing.T) {
+func TestThreadJSONProjectsAdapterCommandsWithoutMutatingRawList(t *testing.T) {
 	th := Thread{
 		ID:                "th-json",
 		Provider:          "claude",
@@ -81,10 +33,10 @@ func TestThreadJSONProjectsEffectiveCommandsWithoutMutatingRawList(t *testing.T)
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if len(decoded.AvailableCommands) != 3 {
-		t.Fatalf("expected deploy + compact + review, got %+v", decoded.AvailableCommands)
+	if len(decoded.AvailableCommands) != 1 {
+		t.Fatalf("expected adapter-provided deploy only, got %+v", decoded.AvailableCommands)
 	}
-	if decoded.AvailableCommands[0].Name != "deploy" || decoded.AvailableCommands[0].Trigger != "/" {
+	if decoded.AvailableCommands[0].Name != "deploy" || decoded.AvailableCommands[0].Description != "Deploy" {
 		t.Fatalf("unexpected first command: %+v", decoded.AvailableCommands[0])
 	}
 	if len(th.AvailableCommands) != 1 || th.AvailableCommands[0].Name != "deploy" {
@@ -106,9 +58,8 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 		}})
 		emit(agent.Event{Kind: agent.EventDone})
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
-		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -130,9 +81,8 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -164,8 +114,8 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		t.Fatal(err)
 	}
-	if len(wire.Commands) != 5 {
-		t.Fatalf("expected effective wire catalog after reload, got %+v", wire.Commands)
+	if len(wire.Commands) != 2 {
+		t.Fatalf("expected adapter-provided wire catalog after reload, got %+v", wire.Commands)
 	}
 
 	// Simulate a legacy thread written before thread-level context fields existed:
@@ -181,9 +131,8 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	if err := config.SaveIndex(prefsPath, loaded); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -203,9 +152,8 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -239,9 +187,8 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -273,9 +220,8 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 		}
 		emit(agent.Event{Kind: agent.EventDone})
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
-		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
@@ -321,9 +267,13 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	}
 	var names []string
 	for _, c := range wire.Commands {
-		names = append(names, NormalizeCommandTrigger(c.Trigger)+c.Name)
+		trigger := c.Trigger
+		if trigger == "" {
+			trigger = "/"
+		}
+		names = append(names, trigger+c.Name)
 	}
-	for _, want := range []string{"/goal", "@skill:release", "/deploy", "/compact", "/review"} {
+	for _, want := range []string{"@skill:release", "/deploy"} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("fresh thread JSON missing %s: %v", want, names)
 		}
@@ -360,9 +310,8 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	}
 
 	// Reload seeds the cache from persisted threads.
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
-		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})

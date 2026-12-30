@@ -827,7 +827,7 @@ func slashCommandPrompt(t *Thread, prompt string) string {
 	if t == nil {
 		return prompt
 	}
-	return core.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
+	return agent.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
 }
 
 // applyStreamFixtureEventForTest is a UI-only stream fixture helper that feeds

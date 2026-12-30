@@ -294,9 +294,10 @@ type App struct {
 	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
 	history               historyImport
 	historyChecked        map[string]bool
-	listSessions          func(context.Context, agent.Provider) ([]agent.LocalSession, error)
+	listSessions          func(context.Context, harness.ID) ([]harness.NativeSessionSummary, error)
 	pickHistoryDir        func(string) string
-	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	loadSessionTranscript func(ctx context.Context, req tuiSessionRequest) (harness.SessionTranscript, error)
+	exportSession         func(ctx context.Context, ref harness.SessionRef) (harness.SessionTranscript, error)
 	onDiffRefreshDone     func()
 }
 
@@ -412,7 +413,7 @@ func NewApp() *App {
 	}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
-	a.loadSessionTranscript = agent.LoadSessionTranscript
+	a.loadSessionTranscript = nil
 	return a
 }
 
@@ -1388,6 +1389,17 @@ func (a *App) Close() {
 }
 
 func (a *App) closeLocked() {
+	// Desktop host lifecycle: Engine.Close only releases subscriptions/runs;
+	// the App owns Registry.Close after Engine, TUI capture, persistence, and
+	// any attached-resident lease have finished shutting down.
+	defer func() {
+		a.engineMu.Lock()
+		registry := a.Harnesses
+		a.engineMu.Unlock()
+		if registry != nil {
+			_ = registry.Close(context.Background())
+		}
+	}()
 	var tuiThreads []*Thread
 	var tuiReleases []<-chan struct{}
 	for _, t := range a.threads() {

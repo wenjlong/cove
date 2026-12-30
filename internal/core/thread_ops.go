@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 )
 
 // ThreadModelInput is the typed semantic model/effort/tier selection applied
 // to a thread. Provider is optional; when present it is normalized before
-// changing the thread's agent. ServiceTier is the complete selected tier for
+// changing the thread's provider. ServiceTier is the complete selected tier for
 // the model (an empty value clears an explicit tier override).
 type ThreadModelInput struct {
 	Provider    string
@@ -187,7 +187,7 @@ func (e *Engine) SetThreadModel(ctx context.Context, threadID string, in ThreadM
 			th.ContextOptions = nil
 			th.ContextWindow = 0
 			th.ContextUsed = 0
-			th.PermissionMode = agent.PermissionMode(normalized.PermissionMode)
+			th.PermissionMode = harness.PermissionModeID(normalized.PermissionMode)
 			changed = true
 		} else if th.Provider != targetID {
 			th.Provider = targetID
@@ -291,10 +291,10 @@ func (e *Engine) SetThreadPermission(ctx context.Context, threadID, mode string)
 		return Thread{}, err
 	}
 	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
-		if th.PermissionMode == agent.PermissionMode(next) {
+		if th.PermissionMode == harness.PermissionModeID(next) {
 			return false, nil
 		}
-		th.PermissionMode = agent.PermissionMode(next)
+		th.PermissionMode = harness.PermissionModeID(next)
 		return true, nil
 	})
 }
@@ -406,7 +406,7 @@ func (e *Engine) SetThreadPinned(ctx context.Context, threadID string, pinned bo
 	})
 }
 
-func cloneContextWindowConfig(in *agent.ContextWindowConfig) *agent.ContextWindowConfig {
+func cloneContextWindowConfig(in *compat.ContextWindowConfig) *compat.ContextWindowConfig {
 	if in == nil {
 		return nil
 	}
@@ -415,7 +415,7 @@ func cloneContextWindowConfig(in *agent.ContextWindowConfig) *agent.ContextWindo
 	return &cp
 }
 
-func contextWindowConfigEqual(a, b *agent.ContextWindowConfig) bool {
+func contextWindowConfigEqual(a, b *compat.ContextWindowConfig) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
@@ -442,20 +442,20 @@ func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionCon
 			if strings.TrimSpace(label) == "" {
 				label = string(option.ID)
 			}
-			perms = append(perms, PermissionOption{ID: agent.PermissionMode(option.ID), Label: label})
+			perms = append(perms, PermissionOption{ID: harness.PermissionModeID(option.ID), Label: label})
 		}
 		if !slices.Equal(th.Permissions, perms) {
 			th.Permissions = perms
 			changed = true
 		}
 	}
-	tiers := make([]agent.ServiceTier, 0, len(in.ServiceTiers))
+	tiers := make([]compat.ServiceTier, 0, len(in.ServiceTiers))
 	for _, tier := range in.ServiceTiers {
 		label := strings.TrimSpace(tier.Label)
 		if label == "" {
 			label = string(tier.ID)
 		}
-		tiers = append(tiers, agent.ServiceTier{ID: string(tier.ID), Name: label})
+		tiers = append(tiers, compat.ServiceTier{ID: string(tier.ID), Name: label})
 	}
 	current := strings.TrimSpace(string(in.CurrentServiceTier))
 	if len(tiers) > 0 || current != "" {
@@ -474,7 +474,7 @@ func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionCon
 		window := strings.TrimSpace(string(in.ContextWindow.ID))
 		if window != "" {
 			if th.ContextOptions == nil || th.ContextOptions.Current != window {
-				th.ContextOptions = &agent.ContextWindowConfig{Current: window}
+				th.ContextOptions = &compat.ContextWindowConfig{Current: window}
 				changed = true
 			}
 			if size, err := strconv.Atoi(window); err == nil && size > 0 && th.ContextWindow != size {
@@ -486,7 +486,7 @@ func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionCon
 	return changed
 }
 
-func serviceTierListed(tiers []agent.ServiceTier, id string) bool {
+func serviceTierListed(tiers []compat.ServiceTier, id string) bool {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return false
@@ -502,7 +502,7 @@ func serviceTierListed(tiers []agent.ServiceTier, id string) bool {
 // ApplyThreadSessionConfig applies legacy session-reported capability metadata
 // through the neutral session config shape. Retained as a UI compatibility
 // method until #68 migrates callers to Harness session events.
-func (e *Engine) ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (Thread, error) {
+func (e *Engine) ApplyThreadSessionConfig(ctx context.Context, threadID string, in compat.SessionConfig) (Thread, error) {
 	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
 		modes := make([]harness.PermissionModeOption, 0, len(in.Modes))
 		for _, mode := range in.Modes {

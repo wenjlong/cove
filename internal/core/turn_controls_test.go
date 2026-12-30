@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness/compat"
 	"cove/internal/harnessfixture"
 )
 
@@ -20,9 +20,9 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 	release := make(chan struct{})
 	var (
 		emitMu sync.Mutex
-		emit   func(agent.Event)
+		emit   func(compat.Event)
 	)
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, onEvent func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		emitMu.Lock()
 		emit = onEvent
 		emitMu.Unlock()
@@ -30,10 +30,10 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 		done := make(chan struct{})
 		go func() {
 			<-release
-			onEvent(agent.Event{Kind: agent.EventDone})
+			onEvent(compat.Event{Kind: compat.EventDone})
 			close(done)
 		}()
-		return agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
+		return harnessfixture.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
 			steered <- prompt
 			return true
 		}), nil
@@ -74,7 +74,7 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 	emitMu.Lock()
 	emitFn := emit
 	emitMu.Unlock()
-	emitFn(agent.Event{Kind: agent.EventText, Text: "after steer"})
+	emitFn(compat.Event{Kind: compat.EventText, Text: "after steer"})
 	snapshot, err := eng.ThreadByID(th.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -98,14 +98,14 @@ func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	steered := make(chan string, 2)
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, _ func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		close(started)
 		done := make(chan struct{})
 		go func() {
 			<-release
 			close(done)
 		}()
-		return agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
+		return harnessfixture.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
 			if prompt == "reject" {
 				return false
 			}
@@ -148,14 +148,14 @@ func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
 func TestEngineMoveQueuedMessageReorders(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, _ func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		started <- struct{}{}
 		done := make(chan struct{})
 		go func() {
 			<-release
 			close(done)
 		}()
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), DisableStartupRefresh: true})
 	if err != nil {
@@ -186,12 +186,12 @@ func TestEngineMoveQueuedMessageReorders(t *testing.T) {
 }
 
 func TestEngineLocalAttachmentsPreserveHostPaths(t *testing.T) {
-	reqCh := make(chan agent.RunRequest, 1)
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	reqCh := make(chan harnessfixture.Request, 1)
+	runner := &fakeRunner{OnStart: func(_ context.Context, req harnessfixture.Request, _ func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		reqCh <- req
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), DisableStartupRefresh: true})
 	if err != nil {
@@ -225,7 +225,7 @@ func TestEngineLocalAttachmentsPreserveHostPaths(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var req agent.RunRequest
+	var req harnessfixture.Request
 	select {
 	case req = <-reqCh:
 	case <-time.After(3 * time.Second):

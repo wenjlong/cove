@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // RegisterDesktopThread adopts a desktop-created or imported thread record with
@@ -80,7 +80,7 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 		PRURL:             in.PRURL,
 		Messages:          cloneMessages(in.Messages),
 		Diffs:             slices.Clone(in.Diffs),
-		PermissionMode:    agent.PermissionMode(permissionMode),
+		PermissionMode:    harness.PermissionModeID(permissionMode),
 		Permissions:       slices.Clone(in.Permissions),
 		AvailableCommands: slices.Clone(in.AvailableCommands),
 		ReviewNotes:       slices.Clone(in.ReviewNotes),

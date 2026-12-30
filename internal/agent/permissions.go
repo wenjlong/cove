@@ -2,10 +2,6 @@ package agent
 
 import "strings"
 
-// PermissionMode identifies a provider-native permission / sandbox mode passed
-// directly to the underlying local CLI (claude, codex, or agy).
-type PermissionMode string
-
 // Semantic cross-provider aliases (normalized per provider via NormalizePermissionMode).
 const (
 	ModeAuto PermissionMode = "auto"
@@ -96,18 +92,6 @@ const (
 	ModeDroidSpec       PermissionMode = "spec"
 	ModeDroidAutoHigh   PermissionMode = "auto-high"
 )
-
-// PermissionOption describes one selectable native permission mode for a CLI provider.
-type PermissionOption struct {
-	Label       string
-	Description string
-	Current     bool
-	ID          PermissionMode
-	FlagHint    string
-	LabelKey    string
-	DescKey     string
-	Danger      bool
-}
 
 // PermissionChoices returns the native permission / sandbox modes supported by p.
 func PermissionChoices(p Provider) []PermissionOption {

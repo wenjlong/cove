@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/harness"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -155,7 +156,7 @@ func TestAgentsPageHistoryImport(t *testing.T) {
 				p := agent.Provider(m.Provider)
 				a.CLIStatus[p] = agent.CLIStatus{Installed: p == agent.ProviderCodex || p == agent.ProviderZCode || p == agent.ProviderHermes || p == agent.ProviderGrok}
 			}
-			a.listSessions = agent.ListLocalSessions
+			useProductionSessionRegistry(t, a)
 			a.PrefsPath = filepath.Join(root, "prefs.json")
 			a.Sync()
 			click := func(label string) {
@@ -210,8 +211,8 @@ func TestSupportedAgentProfilesOfferHistory(t *testing.T) {
 	for _, p := range providers {
 		a.CLIStatus[agent.Provider(p)] = agent.CLIStatus{Installed: true}
 	}
-	a.listSessions = func(_ context.Context, p agent.Provider) ([]agent.LocalSession, error) {
-		return []agent.LocalSession{{ID: "example", Title: string(p)}}, nil
+	a.listSessions = func(_ context.Context, id harness.ID) ([]harness.NativeSessionSummary, error) {
+		return []harness.NativeSessionSummary{{Ref: harness.SessionRef{Harness: id, ID: "example"}, Title: string(id)}}, nil
 	}
 	a.Sync()
 	if err := tt.Click(a.t("agents.title")); err != nil {

@@ -231,8 +231,8 @@ func (h *localBotHost) agentCatalog() ([]core.AgentInfo, bool) {
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: m.Label,
-			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
-			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
+			Models:       convertAgentModels(a.modelsForProvider(m.Provider)),
+			Permissions:  convertPermissionChoices(agent.Provider(m.Provider), a.t),
 		})
 	}
 	return agents, true

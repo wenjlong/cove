@@ -912,7 +912,7 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	}
 	first.finish()
 	second := waitTurn()
-	wantMode := agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only"))
+	wantMode := agent.NormalizePermissionMode(agent.ProviderCodex, agent.ParsePermissionMode("plan_only"))
 	waitUntil(t, "queued follow-up drained into Engine turn", func() bool {
 		snap, err := eng.ThreadByID(created.ID)
 		return err == nil && len(snap.QueuedMessages) == 0 && snap.PermissionMode == wantMode && len(snap.Messages) >= 4

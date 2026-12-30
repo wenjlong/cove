@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 )
 
 var (
@@ -19,12 +19,12 @@ var (
 )
 
 type Questionnaire struct {
-	Async      bool                 `json:"async,omitempty"`
-	ID         string               `json:"id"`
-	Items      []agent.QuestionItem `json:"items"`
-	CanCancel  bool                 `json:"can_cancel"`
-	BeforeText *string              `json:"before_text,omitempty"`
-	AfterText  string               `json:"after_text,omitempty"`
+	Async      bool                   `json:"async,omitempty"`
+	ID         string                 `json:"id"`
+	Items      []harness.QuestionItem `json:"items"`
+	CanCancel  bool                   `json:"can_cancel"`
+	BeforeText *string                `json:"before_text,omitempty"`
+	AfterText  string                 `json:"after_text,omitempty"`
 	// Echo and SourceEnd preserve the provider's masked question echo for host UI.
 	Echo      string `json:"-"`
 	SourceEnd int    `json:"-"`
@@ -35,7 +35,7 @@ type Questionnaire struct {
 
 	// Optional responder lets host-owned live questions unblock through Engine.AnswerQuestion.
 	runnerID  string
-	response  agent.QuestionResponder
+	response  compat.QuestionResponder
 	sourceEnd int
 
 	interactionRef     *harness.InteractionRef
@@ -45,7 +45,7 @@ type Questionnaire struct {
 
 // NewQuestionnaire builds a pending Questionnaire backed by an existing
 // interactive QuestionResponder (for example, a desktop-owned turn).
-func NewQuestionnaire(id string, items []agent.QuestionItem, responder agent.QuestionResponder) Questionnaire {
+func NewQuestionnaire(id string, items []harness.QuestionItem, responder compat.QuestionResponder) Questionnaire {
 	q := Questionnaire{
 		ID:        id,
 		Items:     items,
@@ -60,7 +60,7 @@ func NewQuestionnaire(id string, items []agent.QuestionItem, responder agent.Que
 
 // PresentTextQuestion adds presentation metadata without hiding the original
 // Markdown questionnaire from older remote clients.
-func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
+func (m *Message) PresentTextQuestion(prompt compat.QuestionPrompt) {
 	m.Questions = []Questionnaire{{
 		ID: m.ID + "-text", Items: prompt.Questions, BeforeText: &prompt.BeforeText,
 		AfterText: prompt.AfterText, sourceEnd: prompt.EndOffset, SourceEnd: prompt.EndOffset,
@@ -75,7 +75,7 @@ func textQuestionMessage(thread *Thread) (Message, bool) {
 	if message.Role != "assistant" || message.IsStreaming {
 		return Message{}, false
 	}
-	prompt, ok := agent.ExtractQuestionPrompt(message.Text)
+	prompt, ok := compat.ExtractQuestionPrompt(message.Text)
 	if !ok {
 		return Message{}, false
 	}
@@ -84,11 +84,11 @@ func textQuestionMessage(thread *Thread) (Message, bool) {
 }
 
 type AnswerQuestionInput struct {
-	Answers []agent.QuestionAnswer `json:"answers"`
-	Cancel  bool                   `json:"cancel"`
+	Answers []harness.QuestionAnswer `json:"answers"`
+	Cancel  bool                     `json:"cancel"`
 }
 
-func (in AnswerQuestionInput) Validate(items []agent.QuestionItem, canCancel bool) bool {
+func (in AnswerQuestionInput) Validate(items []harness.QuestionItem, canCancel bool) bool {
 	if in.Cancel {
 		return canCancel && len(in.Answers) == 0
 	}
@@ -270,17 +270,17 @@ func (e *Engine) questionMessageID(threadID, questionID string) string {
 	return ""
 }
 
-func questionHistoryEntry(q Questionnaire, answers []agent.QuestionAnswer, cancel bool) QuestionHistoryEntry {
+func questionHistoryEntry(q Questionnaire, answers []harness.QuestionAnswer, cancel bool) QuestionHistoryEntry {
 	entry := QuestionHistoryEntry{
 		ID:        q.ID,
-		Items:     agent.PublicQuestions(q.Items),
+		Items:     compat.PublicQuestions(q.Items),
 		Echo:      q.Echo,
 		Async:     q.Async,
 		Submitted: !cancel,
 		Skipped:   cancel,
 	}
 	if !cancel {
-		entry.Answers = agent.PublicAnswers(q.Items, answers)
+		entry.Answers = compat.PublicAnswers(q.Items, answers)
 	}
 	return entry
 }
@@ -389,7 +389,7 @@ func resolveQuestionInteraction(q *Questionnaire, in AnswerQuestionInput) {
 	})
 }
 
-func (e *Engine) applyQuestionRequestLocked(thread *Thread, message *Message, req *harness.QuestionRequest, ref *harness.InteractionRef, adapter harness.Adapter, responder agent.QuestionResponder, echo string, end int) (Questionnaire, bool) {
+func (e *Engine) applyQuestionRequestLocked(thread *Thread, message *Message, req *harness.QuestionRequest, ref *harness.InteractionRef, adapter harness.Adapter, responder compat.QuestionResponder, echo string, end int) (Questionnaire, bool) {
 	if req == nil || len(req.Items) == 0 || message == nil {
 		return Questionnaire{}, false
 	}
@@ -447,7 +447,7 @@ func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, Qu
 		if !in.Validate(q.Items, true) {
 			return "", Questionnaire{}, ErrQuestionAnswer
 		}
-		text := agent.FormatAsyncReply(q.Items, in.Answers)
+		text := compat.FormatAsyncReply(q.Items, in.Answers)
 		if !in.Cancel && strings.TrimSpace(text) == "" {
 			return "", Questionnaire{}, ErrQuestionAnswer
 		}
@@ -459,7 +459,7 @@ func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, Qu
 
 // AddAsyncQuestion leaves the original text intact for older clients. The
 // optional split only hides an exact provider echo at the recorded offset.
-func (m *Message) AddAsyncQuestion(id string, items []agent.QuestionItem, echo string, end int) {
+func (m *Message) AddAsyncQuestion(id string, items []harness.QuestionItem, echo string, end int) {
 	q := Questionnaire{ID: id, Items: items, Async: true, CanCancel: true}
 	if echo != "" && end >= len(echo) && end <= len(m.Text) && strings.HasSuffix(m.Text[:end], echo) {
 		before := strings.TrimRight(m.Text[:end-len(echo)], "\r\n")

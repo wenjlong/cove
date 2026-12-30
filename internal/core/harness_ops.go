@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/harness"
 	"cove/internal/i18n"
@@ -255,7 +254,7 @@ func catalogPermissionOptions(options []harness.PermissionModeOption, translate 
 			label = string(option.ID)
 		}
 		out = append(out, PermissionOption{
-			ID:    agent.PermissionMode(option.ID),
+			ID:    harness.PermissionModeID(option.ID),
 			Label: label,
 		})
 	}

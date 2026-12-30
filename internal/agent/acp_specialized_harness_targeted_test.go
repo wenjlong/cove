@@ -1157,8 +1157,8 @@ func TestSpecializedAdapterExportSession(t *testing.T) {
 						Turns: []SessionTurn{
 							{IsUser: true, Text: "Hello export"},
 							{
-								Text:     "Done export",
-								Thinking: []string{"Synthetic thought"},
+								Text:      "Done export",
+								Reasoning: []string{"Synthetic thought"},
 								Tools: []SessionToolCall{{
 									ID: "tool-1", Kind: "command", Action: ToolActionCommand,
 									Target: "echo export", Summary: "Run export", Label: "Command", Detail: "output",

@@ -21,6 +21,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 )
 
 var (
@@ -275,12 +276,45 @@ func (c *DesktopClient) ensure(ctx context.Context) error {
 // runJournal uses the same private protocol as a desktop reader.
 type runJournal struct{ *DesktopClient }
 
-func (j runJournal) Submit(ctx context.Context, id string, req agent.RunRequest) error {
-	err := j.Start(ctx, id, DesktopRunRequest{RunRequest: req})
+func (j runJournal) Submit(ctx context.Context, id string, req core.JournalRunRequest) error {
+	err := j.Start(ctx, id, DesktopRunRequest{RunRequest: legacyRunRequestFromJournal(req)})
 	if errors.Is(err, ErrDesktopStartUnknown) {
 		return nil
 	}
 	return err
+}
+
+// legacyRunRequestFromJournal converts the neutral Engine journal request into
+// the historical agent.RunRequest wire DTO sent to detached desktop clients.
+func legacyRunRequestFromJournal(req core.JournalRunRequest) agent.RunRequest {
+	out := agent.RunRequest{
+		GoalResearch:           req.GoalResearch,
+		SessionGoal:            req.SessionGoal,
+		MonitorTasks:           req.MonitorTasks,
+		Provider:               agent.Provider(req.Provider),
+		WorktreePath:           req.WorktreePath,
+		Prompt:                 req.Prompt,
+		Images:                 req.Images,
+		Files:                  req.Files,
+		SessionID:              req.SessionID,
+		ForkSession:            req.ForkSession,
+		Model:                  req.Model,
+		ServiceTier:            req.ServiceTier,
+		Effort:                 req.Effort,
+		Mode:                   agent.PermissionMode(req.Mode),
+		AddDirs:                req.AddDirs,
+		WebSearch:              req.WebSearch,
+		HookURL:                req.HookURL,
+		ThreadID:               req.ThreadID,
+		MCPServers:             req.MCPServers,
+		AuthMode:               req.AuthMode,
+		Environment:            req.Environment,
+		HandoffSnapshot:        req.HandoffSnapshot,
+		RequireResume:          req.RequireResume,
+		SessionCacheGeneration: req.SessionCacheGeneration,
+		ContextWindow:          req.ContextWindow,
+	}
+	return out
 }
 
 func (j runJournal) ReadRun(ctx context.Context, threadID string, pending *config.SavedAgentRun, emit func(DesktopEvent)) error {
@@ -294,7 +328,7 @@ func (j runJournal) ReadRun(ctx context.Context, threadID string, pending *confi
 	if json.Unmarshal(pending.Request, &req) != nil || req.ThreadID != threadID {
 		return err
 	}
-	if err := j.Submit(ctx, pending.ID, req); err != nil {
+	if err := j.Start(ctx, pending.ID, DesktopRunRequest{RunRequest: req}); err != nil && !errors.Is(err, ErrDesktopStartUnknown) {
 		return err
 	}
 	return j.Watch(ctx, pending.ID, emit)

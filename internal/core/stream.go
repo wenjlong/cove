@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 )
 
 func (r *activeRun) appendActivity(m *Message, tool ToolCall) {
@@ -27,11 +27,11 @@ func (r *activeRun) applyText(m *Message, ev harness.TextDelta) {
 }
 
 func (r *activeRun) applyReasoning(m *Message, ev harness.ReasoningDelta) bool {
-	changed := r.stream.ApplyReasoningDelta(len(m.Text), ev.BlockID, ev.Text, ev.Replace, agent.ReasoningOps{
+	changed := r.stream.ApplyReasoningDelta(len(m.Text), ev.BlockID, ev.Text, ev.Replace, compat.ReasoningOps{
 		Count: func() int { return len(m.Tools) },
-		Item: func(i int) agent.ReasoningItem {
+		Item: func(i int) compat.ReasoningItem {
 			tool := m.Tools[i]
-			return agent.ReasoningItem{
+			return compat.ReasoningItem{
 				IsReasoning: tool.Kind == "reasoning",
 				BlockID:     tool.blockID,
 				Text:        tool.Output,
@@ -111,7 +111,7 @@ func (r *activeRun) applyTool(m *Message, ev harness.ToolEvent) (ToolCall, bool)
 		tool.Command = ev.Command
 	}
 	if ev.Action != "" {
-		tool.Action = agent.ToolAction(ev.Action)
+		tool.Action = harness.ToolAction(ev.Action)
 	}
 	if ev.Target != "" {
 		tool.Target = ev.Target

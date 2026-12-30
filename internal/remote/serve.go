@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/harness"
 	"cove/internal/hostmaint"
 )
 
@@ -192,61 +194,76 @@ func RunServeCLI(args []string, version string) error {
 	settings := SyncSettings{Enabled: !auto || prefs.MobileSyncOn(), RelayURL: cleanRelayURL, RelaySecret: cleanRelaySecret, RelayHostID: cleanRelayHostID}
 	runner := agent.NewExecRunner()
 	runner.SetPreventSleep(prefs.PreventSleep)
-	registry := agent.NewHarnessRegistry(agent.RegistryOptions{Runner: runner})
-	defer func() { _ = registry.Close(context.Background()) }()
-	host, err := startResident(core.Options{
-		PrefsPath:       prefsPath,
-		HostName:        *hostName,
-		TailscaleHost:   advHost,
-		Version:         version,
-		Notifier:        notifier,
-		Harnesses:       registry,
-		HostMaintenance: hostmaint.New(),
-	}, auth, runner, lock, startup{botsDesktopOnly: !prefs.BotsResidentOn(), threads: prefs.Threads, addr: *addr, manual: !auto, hookPort: *hookPort, repos: repos, settings: settings})
-	if err != nil {
-		return fmt.Errorf("init cove core engine: %w", err)
-	}
-	defer host.close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	wait := func() {
-		select {
-		case <-ctx.Done():
-		case <-host.stopRequested:
+	return withServeRegistry(func() harness.Registry {
+		return agent.NewHarnessRegistry(agent.RegistryOptions{Runner: runner})
+	}, func(registry harness.Registry) error {
+		host, err := startResident(core.Options{
+			PrefsPath:       prefsPath,
+			HostName:        *hostName,
+			TailscaleHost:   advHost,
+			Version:         version,
+			Notifier:        notifier,
+			Harnesses:       registry,
+			HostMaintenance: hostmaint.New(),
+		}, auth, runner, lock, startup{botsDesktopOnly: !prefs.BotsResidentOn(), threads: prefs.Threads, addr: *addr, manual: !auto, hookPort: *hookPort, repos: repos, settings: settings})
+		if err != nil {
+			return fmt.Errorf("init cove core engine: %w", err)
 		}
-	}
-	if auto {
+		defer host.close()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		wait := func() {
+			select {
+			case <-ctx.Done():
+			case <-host.stopRequested:
+			}
+		}
+		if auto {
+			wait()
+			return nil
+		}
+
+		pairCode := auth.CreatePairingCodeWithScopes(10*time.Minute, strings.Split(*pairScopes, ","))
+		baseURL := AdvertisedBaseURL(advHost)
+		pairURI := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(baseURL), url.QueryEscape(pairCode))
+
+		fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, host.info(false, nil).Addr)
+		if host.runs.hooks != nil {
+			fmt.Printf("Loopback HookServer: %s\n", host.runs.hooks.BaseURL())
+		}
+		if notifier != nil {
+			fmt.Printf("APNs Direct Push: enabled (bundle=%s, sandbox=%v)\n", *apnsBundleID, *apnsSandbox)
+		} else {
+			fmt.Printf("APNs Direct Push: disabled (set --apns-key, --apns-key-id, --apns-team-id to enable)\n")
+		}
+		fmt.Printf("\nLAN address (same Wi-Fi):\n  %s\n", AdvertisedBaseURL(lanHost))
+		if tsURL := tsStatus.BaseURL(listenPort); tsURL != "" {
+			fmt.Printf("Tailscale address (any network):\n  %s\n", tsURL)
+		}
+		if cleanRelayURL != "" {
+			fmt.Printf("Relay address (any network, no VPN):\n  %s\n", RelayPublicHostURL(cleanRelayURL, cleanRelayHostID))
+		} else if viaTailscale {
+			fmt.Printf("Pairing QR advertises Tailscale (use --no-tailscale for LAN only).\n")
+		}
+		fmt.Printf("\nOne-time mobile pairing code (valid 10m): %s\n", pairCode)
+		fmt.Printf("Pairing URI: %s\n\n", pairURI)
+
 		wait()
 		return nil
-	}
+	})
+}
 
-	pairCode := auth.CreatePairingCodeWithScopes(10*time.Minute, strings.Split(*pairScopes, ","))
-	baseURL := AdvertisedBaseURL(advHost)
-	pairURI := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(baseURL), url.QueryEscape(pairCode))
-
-	fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, host.info(false, nil).Addr)
-	if host.runs.hooks != nil {
-		fmt.Printf("Loopback HookServer: %s\n", host.runs.hooks.BaseURL())
+func withServeRegistry(open func() harness.Registry, run func(harness.Registry) error) (err error) {
+	registry := open()
+	if registry == nil {
+		return errors.New("harness registry unavailable")
 	}
-	if notifier != nil {
-		fmt.Printf("APNs Direct Push: enabled (bundle=%s, sandbox=%v)\n", *apnsBundleID, *apnsSandbox)
-	} else {
-		fmt.Printf("APNs Direct Push: disabled (set --apns-key, --apns-key-id, --apns-team-id to enable)\n")
-	}
-	fmt.Printf("\nLAN address (same Wi-Fi):\n  %s\n", AdvertisedBaseURL(lanHost))
-	if tsURL := tsStatus.BaseURL(listenPort); tsURL != "" {
-		fmt.Printf("Tailscale address (any network):\n  %s\n", tsURL)
-	}
-	if cleanRelayURL != "" {
-		fmt.Printf("Relay address (any network, no VPN):\n  %s\n", RelayPublicHostURL(cleanRelayURL, cleanRelayHostID))
-	} else if viaTailscale {
-		fmt.Printf("Pairing QR advertises Tailscale (use --no-tailscale for LAN only).\n")
-	}
-	fmt.Printf("\nOne-time mobile pairing code (valid 10m): %s\n", pairCode)
-	fmt.Printf("Pairing URI: %s\n\n", pairURI)
-
-	wait()
-	return nil
+	defer func() {
+		if closeErr := registry.Close(context.Background()); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
+	return run(registry)
 }
 
 // RenderLaunchdPlist outputs a macOS LaunchAgent plist so `cove serve` runs

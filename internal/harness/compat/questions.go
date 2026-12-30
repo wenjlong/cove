@@ -1,4 +1,4 @@
-package agent
+package compat
 
 import (
 	"context"
@@ -650,4 +650,39 @@ func FormatAsyncReply(items []QuestionItem, answers []QuestionAnswer) string {
 		}
 	}
 	return strings.Join(blocks, "\n\n")
+}
+
+func updateFenceState(line string, fenceChar *byte, fenceLen *int) {
+	spaces := 0
+	for spaces < len(line) && spaces < 4 && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces >= 4 || spaces >= len(line) {
+		return
+	}
+	rest := line[spaces:]
+	ch := rest[0]
+	if ch != '`' && ch != '~' {
+		return
+	}
+	n := 0
+	for n < len(rest) && rest[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return
+	}
+	tail := rest[n:]
+	if *fenceLen == 0 {
+		if ch == '`' && strings.ContainsRune(tail, '`') {
+			return
+		}
+		*fenceChar = ch
+		*fenceLen = n
+		return
+	}
+	if ch == *fenceChar && n >= *fenceLen && strings.Trim(tail, " \t") == "" {
+		*fenceChar = 0
+		*fenceLen = 0
+	}
 }

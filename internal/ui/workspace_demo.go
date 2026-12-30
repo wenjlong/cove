@@ -785,7 +785,7 @@ func (w *demoWorkspaceAdapter) SetThreadPermission(_ context.Context, threadID, 
 	if !ok {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
-	next := agent.NormalizePermissionMode(agent.ParseProvider(th.Provider), core.ParsePermissionMode(mode))
+	next := agent.NormalizePermissionMode(agent.ParseProvider(th.Provider), agent.ParsePermissionMode(mode))
 	if th.PermissionMode != next {
 		th.PermissionMode = next
 		w.threads[threadID] = th
@@ -966,7 +966,7 @@ func applyDemoThreadSessionConfig(th *core.Thread, in agent.SessionConfig) bool 
 	changed := false
 	provider := agent.ParseProvider(th.Provider)
 	if choices := agent.WorkspacePermissions(provider, in.Modes); len(choices) > 0 {
-		perms := core.ConvertPermissions(choices, func(key string) string { return key })
+		perms := convertPermissions(choices, func(key string) string { return key })
 		if len(th.Permissions) != len(perms) {
 			th.Permissions = perms
 			changed = true
@@ -1409,7 +1409,7 @@ func (w *demoWorkspaceAdapter) SendMessage(_ context.Context, threadID string, i
 		ID:             w.nextDemoMessageID(threadID),
 		Role:           "user",
 		Text:           text,
-		PermissionMode: core.ParsePermissionMode(in.PermissionMode),
+		PermissionMode: agent.ParsePermissionMode(in.PermissionMode),
 	}
 	if th.Status == "running" || len(th.QueuedMessages) > 0 {
 		th.QueuedMessages = append(th.QueuedMessages, msg)
@@ -1616,7 +1616,7 @@ func demoQueuedMessage(id, text string, in core.SendMessageInput, prevAttachment
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: summary,
-		PermissionMode:  core.ParsePermissionMode(in.PermissionMode),
+		PermissionMode:  agent.ParsePermissionMode(in.PermissionMode),
 		QuotedFiles:     append([]string(nil), in.QuotedFiles...),
 	}
 	if in.Handoff != nil {
@@ -1906,7 +1906,7 @@ func demoIncomingUserMessage(th *core.Thread, text string, in core.SendMessageIn
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: summary,
-		PermissionMode:  core.ParsePermissionMode(in.PermissionMode),
+		PermissionMode:  agent.ParsePermissionMode(in.PermissionMode),
 	}
 	if in.Handoff != nil {
 		msg.HandoffFrom = in.Handoff.From
@@ -2433,7 +2433,7 @@ func demoExternalThreadFromInput(in core.ExternalThreadInput, id string) core.Th
 	}
 	permissionMode := agent.DefaultPermissionMode(provider)
 	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		permissionMode = agent.NormalizePermissionMode(provider, core.ParsePermissionMode(raw))
+		permissionMode = agent.NormalizePermissionMode(provider, agent.ParsePermissionMode(raw))
 	}
 	updatedAt := in.UpdatedAt
 	if updatedAt.IsZero() {
@@ -2635,7 +2635,7 @@ func (w *demoWorkspaceAdapter) ImportLocalSession(ctx context.Context, in core.L
 	}
 	permissionMode := agent.DefaultPermissionMode(provider)
 	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		permissionMode = agent.NormalizePermissionMode(provider, core.ParsePermissionMode(raw))
+		permissionMode = agent.NormalizePermissionMode(provider, agent.ParsePermissionMode(raw))
 	}
 	updatedAt := in.UpdatedAt
 	if updatedAt.IsZero() {

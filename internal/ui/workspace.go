@@ -179,7 +179,7 @@ func (in threadCreationInput) record() core.Thread {
 		ModelID:           in.ModelID,
 		Effort:            in.Effort,
 		ServiceTier:       in.ServiceTier,
-		PermissionMode:    core.ParsePermissionMode(in.PermissionMode),
+		PermissionMode:    agent.ParsePermissionMode(in.PermissionMode),
 		SessionID:         in.SessionID,
 		ForkPending:       in.ForkPending,
 		Pinned:            in.Pinned,

@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 
-	"cove/internal/agent"
 	"cove/internal/harness"
 )
 
@@ -115,7 +114,7 @@ func cloneInteractionRequest(req harness.InteractionRequest) harness.Interaction
 	return cp
 }
 
-func cloneQuestionItem(q agent.QuestionItem) agent.QuestionItem {
+func cloneQuestionItem(q harness.QuestionItem) harness.QuestionItem {
 	cp := q
 	cp.Options = slices.Clone(q.Options)
 	if q.Number != nil {

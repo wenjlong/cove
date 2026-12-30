@@ -65,8 +65,8 @@ func TestLoadSessionTranscriptClaude(t *testing.T) {
 	if tr.Turns[1].IsUser || tr.Turns[1].Text != "I fixed the parser bug." {
 		t.Fatalf("turn 1 = %+v", tr.Turns[1])
 	}
-	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Inspecting parser logic." {
-		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Thinking)
+	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Inspecting parser logic." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
 	}
 	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead || tr.Turns[1].Tools[0].Detail != "package parser" {
 		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
@@ -140,8 +140,8 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 		if tr.Turns[1].IsUser || tr.Turns[1].Text != "Build is green." {
 			t.Fatalf("turn 1 = %+v", tr.Turns[1])
 		}
-		if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Running go test." {
-			t.Fatalf("thinking = %+v", tr.Turns[1].Thinking)
+		if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Running go test." {
+			t.Fatalf("thinking = %+v", tr.Turns[1].Reasoning)
 		}
 		if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionCommand || tr.Turns[1].Tools[0].Detail != "ok" {
 			t.Fatalf("tools = %+v", tr.Turns[1].Tools)
@@ -244,8 +244,8 @@ func TestLoadSessionTranscriptAntigravity(t *testing.T) {
 	if u := tr.Turns[1].Usage; u == nil || u.InputTokens != 13 || u.OutputTokens != 5 || u.CachedTokens != 4 || u.TotalTokens != 18 {
 		t.Fatalf("turn usage = %+v", u)
 	}
-	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Full reasoning trace from transcript_full." {
-		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Thinking)
+	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Full reasoning trace from transcript_full." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
 	}
 	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead {
 		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
@@ -389,8 +389,8 @@ func TestLoadSessionTranscriptPi(t *testing.T) {
 	if len(tr.Turns) != 2 || tr.Turns[0].Text != "List files" || tr.Turns[1].Text != "Found main.go." {
 		t.Fatalf("pi turns = %+v", tr.Turns)
 	}
-	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Checking directory" {
-		t.Fatalf("pi thinking = %+v", tr.Turns[1].Thinking)
+	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Checking directory" {
+		t.Fatalf("pi thinking = %+v", tr.Turns[1].Reasoning)
 	}
 	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "main.go" {
 		t.Fatalf("pi tools = %+v", tr.Turns[1].Tools)
@@ -424,8 +424,8 @@ func TestLoadSessionTranscriptACPReplay(t *testing.T) {
 	if tr.Turns[1].IsUser || tr.Turns[1].Text != "It uses pure Go." {
 		t.Fatalf("turn 1 = %+v", tr.Turns[1])
 	}
-	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Reading layout." {
-		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Thinking)
+	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Reading layout." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
 	}
 	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "go.mod contents" {
 		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
@@ -583,7 +583,7 @@ func TestZCodeLocalSessions(t *testing.T) {
 		t.Fatalf("transcript %+v err=%v", tr, err)
 	}
 	a := tr.Turns[1]
-	if a.Text != "Answer" || len(a.Thinking) != 1 || len(a.Tools) != 1 || a.Tools[0].ID != "mock-tool" || a.Usage == nil || a.Usage.TotalTokens != 10 || a.Usage.CachedTokens != 2 {
+	if a.Text != "Answer" || len(a.Reasoning) != 1 || len(a.Tools) != 1 || a.Tools[0].ID != "mock-tool" || a.Usage == nil || a.Usage.TotalTokens != 10 || a.Usage.CachedTokens != 2 {
 		t.Fatalf("reply %+v", a)
 	}
 	loaded := LoadLocalSessions(t.Context(), list)

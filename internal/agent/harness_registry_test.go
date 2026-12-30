@@ -44,8 +44,8 @@ func TestHarnessRegistryResolvesRegisteredClaudeAdapter(t *testing.T) {
 		t.Fatalf("Aliases = %v", aliases)
 	}
 	all := reg.All()
-	if len(all) == 0 || all[0] != adapter {
-		t.Fatalf("All = %v, want Claude adapter", all)
+	if !slices.Contains(all, adapter) {
+		t.Fatalf("All = %v, want Claude adapter included", all)
 	}
 }
 

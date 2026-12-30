@@ -130,6 +130,15 @@ func exportProviderNativeSession(
 // legacyTranscriptToHarness turns an internal SessionTranscript value into the
 // neutral exported transcript shape.
 func legacyTranscriptToHarness(legacy SessionTranscript, ref harness.SessionRef) harness.SessionTranscript {
+	title := legacy.Title
+	if strings.TrimSpace(title) == "" {
+		for _, turn := range legacy.Turns {
+			if turn.IsUser && strings.TrimSpace(turn.Text) != "" {
+				title = sessionPreviewTitle(turn.Text)
+				break
+			}
+		}
+	}
 	turns := make([]harness.SessionTurn, 0, len(legacy.Turns))
 	for _, turn := range legacy.Turns {
 		converted := harness.SessionTurn{
@@ -144,7 +153,7 @@ func legacyTranscriptToHarness(legacy SessionTranscript, ref harness.SessionRef)
 		}
 		turns = append(turns, converted)
 	}
-	return harness.SessionTranscript{Ref: ref, Title: legacy.Title, Turns: turns}
+	return harness.SessionTranscript{Ref: ref, Title: title, Turns: turns}
 }
 
 // expandProviderReviewPrompt applies Cove's built-in /review fallback unless

@@ -93,24 +93,6 @@ const (
 	TurnInterrupted TurnOutcome = "interrupted"
 )
 
-// PlanStep is one step in an agent's live task / plan checklist.
-type PlanStep struct {
-	Title  string
-	Status string // "pending", "in_progress", "done", "failed", "skipped"
-}
-
-// UsageStats reports token accounting and optional USD cost for a turn.
-type UsageStats struct {
-	InputTokens    int
-	OutputTokens   int
-	CachedTokens   int
-	ThinkingTokens int
-	TotalTokens    int
-	ContextUsed    int
-	ContextWindow  int
-	CostUSD        float64
-}
-
 type ContextWindowChoice struct {
 	Value string
 	Label string

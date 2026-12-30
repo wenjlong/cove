@@ -1376,7 +1376,7 @@ func startCodexAppServerWithArgs(
 				if err != nil {
 					return err
 				}
-				if sid != req.SessionID || reply.Error != nil || !expected.matchesCodexSnapshot(reply.Result) {
+				if sid != req.SessionID || reply.Error != nil || !matchesCodexSnapshot(expected, reply.Result) {
 					emit(Event{Kind: EventStatus, StatusKey: "goal.failed"})
 					emit(Event{Kind: EventTurnCompleted})
 					return nil

@@ -858,7 +858,7 @@ func (r *legacyBridgeRun) onLegacyEvent(ev Event) {
 			copied := *ev.Goal
 			goal = &copied
 		}
-		r.sink.Emit(harness.GoalChanged{Session: session, Goal: goal})
+		r.sink.Emit(harness.GoalChanged{Session: session, Goal: goal, Err: ev.Err})
 
 	case EventGoalFallback:
 		r.sink.Emit(harness.GoalUnsupported{Command: ev.Text})

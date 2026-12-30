@@ -42,7 +42,7 @@ func seedQueueContractThread(t *testing.T, ws workspaceContract, threadID string
 		t.Fatalf("UpsertRepo: %v", err)
 	}
 	if _, err := ws.RegisterThread(ctx, core.Thread{
-		ID: threadID, RepoID: "repo-queue", RepoName: "Queue Repo",
+		ID: threadID, RepoID: "repo-queue", RepoName: "Queue Repo", Provider: "claude",
 		Title: "Queue Thread", Branch: "feat/queue", Status: "ready",
 		Messages: []core.Message{{ID: "msg-origin", Role: "user", Text: "origin"}},
 	}); err != nil {
@@ -248,7 +248,7 @@ func TestWorkspaceAdapterContractQueueErrors(t *testing.T) {
 		}
 		pendingID := "thread-pending-question"
 		if _, err := ws.RegisterThread(ctx, core.Thread{
-			ID: pendingID, RepoID: "repo-queue", Title: "Pending", Status: "running",
+			ID: pendingID, RepoID: "repo-queue", Provider: "claude", Title: "Pending", Status: "running",
 			Messages: []core.Message{{
 				ID: "msg-question", Role: "assistant", IsStreaming: true,
 				Questions: []core.Questionnaire{{ID: "q-card", Items: []agent.QuestionItem{{Prompt: "Continue?"}}}},

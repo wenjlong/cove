@@ -17,14 +17,48 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/harnessfixture"
 	"cove/internal/i18n"
 )
 
+// fakeRunner is retained as a legacy runner script handler for existing
+// characterization tests; harnessfixture.NewRegistryWithRunner routes Engine
+// turns through the Harness contract adapter boundary.
 type fakeRunner struct {
 	mu      sync.Mutex
 	lastReq agent.RunRequest
 	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
+}
+
+// applyAgentEvent is a test-only bridge that feeds legacy scripted events
+// through the sealed Harness event handler.
+func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
+	adapterID := harness.ID("claude")
+	e.mu.RLock()
+	if th := e.findThreadLocked(threadID); th != nil && th.Provider != "" {
+		adapterID = harness.ID(th.Provider)
+	}
+	e.mu.RUnlock()
+	if resolved, err := e.resolveHarness(string(adapterID)); err == nil {
+		adapterID = resolved.ID()
+	}
+	switch ev.Kind {
+	case agent.EventError:
+		e.applyJournalLegacyError(threadID, assistantID, ev.Err, ev.Outcome)
+	case agent.EventDone:
+		e.mu.RLock()
+		run := e.activeRuns[threadID]
+		e.mu.RUnlock()
+		if run != nil {
+			e.applyJournalLegacyDone(threadID, assistantID, run, ev)
+		}
+	case agent.EventTurnCompleted:
+	default:
+		if converted := legacyEventToHarness(adapterID, ev); converted != nil {
+			e.applyEngineEvent(threadID, assistantID, converted)
+		}
+	}
 }
 
 func TestHeadlessSessionTitle(t *testing.T) {
@@ -97,11 +131,11 @@ func TestHeadlessSessionTitleFromLegacyTab(t *testing.T) {
 func TestHeadlessTimelineKeepsMessageDeltasTogether(t *testing.T) {
 	m := Message{Role: "assistant"}
 	var run activeRun
-	run.applyText(&m, agent.Event{TextID: "a", Text: "Preview.\n\n1. **Sample"})
-	run.applyTool(&m, agent.Event{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolKind: "command"})
-	run.applyText(&m, agent.Event{TextID: "a", Text: "** output\n2. Another sample"})
+	run.applyText(&m, harness.TextDelta{TextID: "a", Text: "Preview.\n\n1. **Sample"})
+	run.applyTool(&m, harness.ToolEvent{Phase: harness.ToolFinished, ID: "mock-check", Kind: "command"})
+	run.applyText(&m, harness.TextDelta{TextID: "a", Text: "** output\n2. Another sample"})
 	run.appendActivity(&m, ToolCall{ID: "mock-status", Kind: "status"})
-	run.applyText(&m, agent.Event{TextID: "b", Text: "Next message."})
+	run.applyText(&m, harness.TextDelta{TextID: "b", Text: "Next message."})
 	presentMessage(&m)
 	m.buildTimeline()
 	if len(m.Timeline) != 5 || m.Timeline[0].Text != "Preview." || m.Timeline[1].ID != "activity-mock-check" ||
@@ -190,10 +224,9 @@ func TestHeadlessPreservesSpeed(t *testing.T) {
 func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
 	strPtr := func(v string) *string { return &v }
 	runner := &fakeRunner{}
-	e, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	e, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
 		HookPort:  "0",
-		Runner:    runner,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -329,12 +362,12 @@ func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
 func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
 	run := &activeRun{}
 	message := &Message{ID: "mock-answer", Role: "assistant", Text: "Inspecting the sample."}
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolStart, ToolID: "mock-read", ToolKind: "file", ToolAction: agent.ToolActionRead,
-		ToolLabel: "Read sample.txt", ToolDetail: "Draft output.",
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolStarted, ID: "mock-read", Kind: "file", Action: agent.ToolActionRead,
+		Label: "Read sample.txt", Output: "Draft output.",
 	})
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolEnd, ToolID: "mock-read", ToolLabel: "read", ToolImages: []string{},
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolFinished, ID: "mock-read", Label: "read", Images: []string{},
 	})
 	presentMessage(message)
 	if len(message.Tools) != 1 {
@@ -349,11 +382,11 @@ func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
 func TestHeadlessTimelineKeepsHookNameAfterCompletion(t *testing.T) {
 	run := &activeRun{}
 	message := &Message{ID: "mock-answer", Role: "assistant"}
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolStart, ToolID: "mock-hook", ToolKind: "status", ToolHookName: "MockEvent",
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolStarted, ID: "mock-hook", Kind: "status", HookName: "MockEvent",
 	})
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolEnd, ToolID: "mock-hook", ToolDetail: "Mock output", ToolError: true,
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolFinished, ID: "mock-hook", Output: "Mock output", Failed: true,
 	})
 	presentMessage(message)
 	if len(message.Tools) != 1 || message.Tools[0].HookName != "MockEvent" ||
@@ -463,13 +496,12 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 	}
 
 	prefsPath := filepath.Join(tmp, "cove", "preferences.json")
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:     prefsPath,
 		HostName:      "Test Mini",
 		TailscaleHost: "test-mini.tail.ts.net",
 		Version:       "v0.4.0",
 		HookPort:      "0",
-		Runner:        runner,
 		CreatePRFunc: func(ctx context.Context, wt, base, title, body string) (PRResult, error) {
 			return PRResult{Number: "#77", URL: "https://github.com/example/demo/pull/77"}, nil
 		},
@@ -547,7 +579,7 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 
 func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
 	runner := &fakeRunner{}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0", Runner: runner})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,12 +619,11 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	}
 	initTempGitRepo(t, repoDir)
 
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&fakeRunner{}),
 		PrefsPath: filepath.Join(tmp, "cove", "preferences.json"),
 		HostName:  "Test Host",
 		Version:   "v0.5.0",
 		HookPort:  "0",
-		Runner:    &fakeRunner{},
 	})
 	if err != nil {
 		t.Fatalf("NewEngine failed: %v", err)
@@ -781,7 +812,7 @@ func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
 			return true
 		}), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +851,7 @@ func TestRemoteQuestionDisappearsOnStop(t *testing.T) {
 		emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-question", Questions: []agent.QuestionItem{{Prompt: "Which color?"}}})
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -860,7 +891,7 @@ func TestStoppedTurnCannotTakeOverNewTurnWhileStarting(t *testing.T) {
 		emit(agent.Event{Kind: agent.EventSession, SessionID: "current-session"})
 		return agent.NewRunHandle(closeNew, newFinished), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -914,7 +945,7 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,7 +986,7 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,7 +1006,7 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Runner: runner})
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1007,7 +1038,7 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 		started <- turn{req, ctx, finish}
 		return agent.NewRunHandle(finish, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1082,7 +1113,7 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 
 func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 	runner := &fakeRunner{}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1107,7 +1138,7 @@ func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	ctx := context.Background()
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: prefsPath, Runner: &fakeRunner{}})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&fakeRunner{}), PrefsPath: prefsPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1201,7 +1232,7 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		started <- runControl{emit: emit, finish: finish}
 		return agent.NewRunHandle(finish, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1303,7 +1334,7 @@ func TestAsyncQuestionQueuesWithoutBlocking(t *testing.T) {
 		emit(agent.Event{Kind: agent.EventQuestions, AsyncQuestionID: "mock-async", Questions: []agent.QuestionItem{{Prompt: "Mock color?", Options: []agent.QuestionOption{{Label: "Blue"}}}}})
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1340,7 +1371,7 @@ func TestAsyncQuestionExpiresOnNextTurn(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1489,7 +1520,7 @@ func TestHeadlessWorkspaceModes(t *testing.T) {
 		e.applyAgentEvent(th.ID, "reply", agent.Event{Kind: agent.EventSessionConfig, SessionID: sid, SessionConfig: &agent.SessionConfig{Modes: []agent.PermissionOption{{ID: "yolo", Label: sid}}}})
 	}
 	snapshot := cloneThread(th, false)
-	if len(snapshot.Permissions) != 1 || snapshot.Permissions[0].ID != "mimocode:yolo" || snapshot.Permissions[0].Label != "session" {
+	if len(snapshot.Permissions) != 1 || snapshot.Permissions[0].ID != "yolo" || snapshot.Permissions[0].Label != "session" {
 		t.Fatalf("modes = %v", snapshot.Permissions)
 	}
 	snapshot.Permissions[0].Label = "changed"
@@ -1675,7 +1706,7 @@ func TestEngineEventErrorCancelsPendingAndLateQuestionResponders(t *testing.T) {
 		}()
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1714,7 +1745,7 @@ func TestEngineEmptyQuestionRequestDeclined(t *testing.T) {
 		}()
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1749,7 +1780,7 @@ func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
 		}()
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1804,8 +1835,7 @@ func TestDeleteThreadRemovesSiblingViaSymlinkedWorktreePath(t *testing.T) {
 	run("commit", "--allow-empty", "-m", "initial")
 
 	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		PrefsPath:            filepath.Join(t.TempDir(), "prefs.json"),
-		DisableDefaultRunner: true,
+		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
 	})
 	if err != nil {
 		t.Fatal(err)

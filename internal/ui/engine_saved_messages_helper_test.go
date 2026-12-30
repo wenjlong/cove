@@ -26,7 +26,6 @@ func savedMessagesForTest(t *testing.T, a *App, th *Thread) []config.SavedMessag
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		DisableDefaultRunner:  true,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

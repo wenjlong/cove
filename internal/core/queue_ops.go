@@ -348,10 +348,6 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	}
 	item := th.queue[idx]
 	active := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if active != nil {
-		handle = active.handle
-	}
 	allowSteer := true
 	if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
 		want, normErr := e.normalizedMessagePermission(ctx, th, raw)
@@ -359,7 +355,7 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 			allowSteer = false
 		}
 	}
-	if !allowSteer || active == nil || handle == nil || !handle.CanSteer() {
+	if !allowSteer || active == nil || !active.canSteer() {
 		e.mu.Unlock()
 		return false, nil
 	}
@@ -367,9 +363,9 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	if len(item.input.QuotedFiles) > 0 {
 		prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
 	}
-	prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
+	attachments := turnAttachments(item.attachments)
 	e.mu.Unlock()
-	if !handle.Steer(prompt, images) {
+	if !active.steer(prompt, attachments) {
 		return false, nil
 	}
 	e.mu.Lock()
@@ -496,10 +492,6 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 	queueSnap := cloneThreadForRollback(th)
 	th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
 	active := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if active != nil {
-		handle = active.handle
-	}
 	// A queued prompt with a different permission mode must start a fresh turn.
 	allowSteer := true
 	if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
@@ -513,14 +505,14 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 		return false, err
 	}
 	// Try native live steering before cancelling the active turn.
-	if allowSteer && handle != nil {
+	if allowSteer && active != nil && active.canSteer() {
 		prompt := item.message.Text
 		if len(item.input.QuotedFiles) > 0 {
 			prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
 		}
-		prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
+		attachments := turnAttachments(item.attachments)
 		e.mu.Unlock()
-		if handle.Steer(prompt, images) {
+		if active.steer(prompt, attachments) {
 			e.mu.Lock()
 			if th = e.findThreadLocked(threadID); th != nil {
 				threadSnap := cloneThreadForRollback(th)

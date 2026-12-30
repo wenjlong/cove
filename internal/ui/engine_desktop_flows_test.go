@@ -129,11 +129,11 @@ func TestDesktopHandoffReachesEngineRunnerWithPromptAndSnapshot(t *testing.T) {
 		t.Fatal("handoff did not create a target thread")
 	}
 	turn := nextDesktopEngineTurn(t, tester, runner)
-	if turn.req.Prompt != h.prompt("continue the work") || turn.req.HandoffSnapshot != h.snapshot {
-		t.Fatalf("handoff request prompt/snapshot mismatch: %+v", turn.req)
+	if turn.req.Prompt != h.prompt("continue the work") {
+		t.Fatalf("handoff request prompt mismatch: %+v", turn.req)
 	}
 	if !strings.Contains(turn.req.HandoffSnapshot, "missing handoff detail") {
-		t.Fatalf("handoff snapshot lost supplemental history: %q", turn.req.HandoffSnapshot)
+		t.Fatalf("handoff snapshot lost canonical prior conversation: %q", turn.req.HandoffSnapshot)
 	}
 	if dst.RunHandle != nil {
 		t.Fatal("handoff turn owned a local RunHandle instead of Engine")

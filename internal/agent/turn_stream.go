@@ -38,6 +38,25 @@ func (s *TurnStream) UsedBlocks() bool {
 // TextBlocks and every Activity with a non-empty anchor is re-anchored via
 // TextBlocks.EndAt. Otherwise, TextStream.Append preserves paragraph breaks and
 // keeps interrupted prose contiguous.
+// ApplyTextDelta applies a neutral harness text delta.
+func (s *TurnStream) ApplyTextDelta(
+	current, textID, blockID, text string,
+	replace bool,
+	count int,
+	activity func(i int) (kind string, anchor string, offset *int),
+) string {
+	return s.ApplyText(current, Event{
+		Kind: EventText, TextID: textID, BlockID: blockID, Text: text, ReplaceBlock: replace,
+	}, count, activity)
+}
+
+// ApplyReasoningDelta applies a neutral harness reasoning delta.
+func (s *TurnStream) ApplyReasoningDelta(textLen int, blockID, text string, replace bool, ops ReasoningOps) bool {
+	return s.ApplyReasoning(textLen, Event{
+		Kind: EventThinking, BlockID: blockID, Text: text, ReplaceBlock: replace,
+	}, ops)
+}
+
 func (s *TurnStream) ApplyText(
 	current string,
 	ev Event,

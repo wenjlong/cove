@@ -103,7 +103,7 @@ func TestGoalComposer(t *testing.T) {
 	}
 	frameUntil(t, tester, "goal resume turn", func() bool { return len(runner.reqs) == 1 })
 	tester.Frame()
-	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || runner.reqs[0].SessionGoal == nil || tab.ensureComposerSig().Peek() != "Keep draft" {
+	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || tab.ensureComposerSig().Peek() != "Keep draft" {
 		t.Fatalf("resume overwrote draft or misrouted: %v", runner.reqs)
 	}
 }

@@ -487,17 +487,18 @@ type legacyBridgeRun struct {
 	stopEnabled     bool
 	augmentCommands func([]harness.Command) []harness.Command
 
-	mu                sync.Mutex
-	handle            *RunHandle
-	cancelRequested   bool
-	cancelSent        bool
-	deferredApprovals []deferredApproval
-	currentSession    *harness.SessionRef
-	errorText         string
-	errorOutcome      harness.Outcome
-	doneOutcome       harness.Outcome
-	interactionSeq    int
-	cleanup           func()
+	mu                 sync.Mutex
+	handle             *RunHandle
+	cancelRequested    bool
+	cancelSent         bool
+	deferredApprovals  []deferredApproval
+	currentSession     *harness.SessionRef
+	errorText          string
+	errorOutcome       harness.Outcome
+	doneOutcome        harness.Outcome
+	interactionSeq     int
+	questionResponders []QuestionResponder
+	cleanup            func()
 }
 
 type deferredApproval struct {
@@ -712,6 +713,7 @@ func (r *legacyBridgeRun) finish() {
 	doneOutcome := r.doneOutcome
 	cancelled := r.cancelRequested || errorOutcome == harness.OutcomeCancelled || doneOutcome == harness.OutcomeCancelled
 	cleanup := r.cleanup
+	r.questionResponders = nil
 	r.mu.Unlock()
 
 	if cleanup != nil {
@@ -818,6 +820,7 @@ func (r *legacyBridgeRun) onLegacyEvent(ev Event) {
 
 	case EventError:
 		r.recordError(ev)
+		r.declineQuestionResponders()
 
 	case EventDone:
 		r.mu.Lock()
@@ -902,6 +905,24 @@ func (r *legacyBridgeRun) recordError(ev Event) {
 	}
 }
 
+func (r *legacyBridgeRun) errorActive() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.errorText != "" || r.errorOutcome != ""
+}
+
+func (r *legacyBridgeRun) declineQuestionResponders() {
+	r.mu.Lock()
+	responders := append([]QuestionResponder(nil), r.questionResponders...)
+	r.questionResponders = nil
+	r.mu.Unlock()
+	for _, responder := range responders {
+		if responder != nil && responder.Pending() {
+			responder.Reply(nil)
+		}
+	}
+}
+
 func (r *legacyBridgeRun) handleLegacyApproval(ev Event) {
 	options := make([]harness.ApprovalDecision, 0, len(ev.ApprovalOptions))
 	if len(ev.ApprovalOptions) > 0 {
@@ -919,9 +940,24 @@ func (r *legacyBridgeRun) handleLegacyApproval(ev Event) {
 	if len(options) == 0 {
 		options = nil
 	}
-	params := make([]harness.ApprovalParam, len(ev.ApprovalParams))
-	for i, param := range ev.ApprovalParams {
-		params[i] = harness.ApprovalParam{Key: param.Key, Value: param.Value}
+	params := make([]harness.ApprovalParam, 0, len(ev.ApprovalParams)+2)
+	hasTool, hasCommand := false, false
+	for _, param := range ev.ApprovalParams {
+		switch strings.ToLower(strings.TrimSpace(param.Key)) {
+		case "tool":
+			hasTool = true
+		case "command", "cmd":
+			hasCommand = true
+		}
+		params = append(params, harness.ApprovalParam{Key: param.Key, Value: param.Value})
+	}
+	if !hasTool {
+		if tool := firstNonEmptyString(ev.ToolLabel, ev.ToolKind); tool != "" {
+			params = append(params, harness.ApprovalParam{Key: "tool", Value: tool})
+		}
+	}
+	if !hasCommand && strings.TrimSpace(ev.ToolCommand) != "" {
+		params = append(params, harness.ApprovalParam{Key: "command", Value: ev.ToolCommand})
 	}
 	ref := harness.InteractionRef{Harness: r.adapterID, ID: r.scopedInteractionID(ev.ApprovalID)}
 	request := harness.InteractionRequest{
@@ -970,16 +1006,19 @@ func harnessToLegacyApproval(decision harness.ApprovalDecision) (ApprovalDecisio
 }
 
 func (r *legacyBridgeRun) handleLegacyQuestions(ev Event) {
-	if ev.QuestionRequest == nil && len(ev.Questions) == 0 && ev.QuestionID == "" && ev.AsyncQuestionID == "" {
-		for _, ref := range r.hub.detachRunKind(r.runToken, harness.InteractionQuestion) {
-			r.sink.Emit(harness.InteractionClosed{Ref: ref})
+	if len(ev.Questions) == 0 {
+		if ev.QuestionRequest != nil {
+			ev.QuestionRequest.Reply(nil)
+		}
+		if ev.QuestionRequest == nil && ev.QuestionID == "" && ev.AsyncQuestionID == "" {
+			for _, ref := range r.hub.detachRunKind(r.runToken, harness.InteractionQuestion) {
+				r.sink.Emit(harness.InteractionClosed{Ref: ref})
+			}
 		}
 		return
 	}
-	if len(ev.Questions) == 0 {
-		return
-	}
 	originalID := firstNonEmptyString(ev.QuestionID, ev.AsyncQuestionID)
+	responder := ev.QuestionRequest
 	ref := harness.InteractionRef{Harness: r.adapterID, ID: r.scopedInteractionID(originalID)}
 	request := harness.InteractionRequest{
 		Ref:          ref,
@@ -989,16 +1028,32 @@ func (r *legacyBridgeRun) handleLegacyQuestions(ev Event) {
 		WorkspaceDir: r.workspaceDir,
 		Question: &harness.QuestionRequest{
 			Async:     ev.AsyncQuestionID != "",
-			CanCancel: true,
+			CanCancel: ev.AsyncQuestionID != "" || responder != nil,
 			Items:     slices.Clone(ev.Questions),
 		},
 	}
-	responder := ev.QuestionRequest
+	if responder != nil {
+		if r.errorActive() {
+			responder.Reply(nil)
+		} else {
+			r.mu.Lock()
+			r.questionResponders = append(r.questionResponders, responder)
+			r.mu.Unlock()
+		}
+	}
 	deliver := func(resp harness.InteractionResponse) bool {
 		if resp.Question == nil {
 			return false
 		}
 		if responder == nil {
+			if r.handle != nil && originalID != "" {
+				if resp.Question.Cancel {
+					_ = r.handle.ResolveUserInput(originalID, "")
+				} else {
+					text := FormatQuestionReply(ev.Questions, resp.Question.Answers, "Other")
+					_ = r.handle.ResolveUserInput(originalID, text)
+				}
+			}
 			return true
 		}
 		if resp.Question.Cancel {

@@ -71,7 +71,6 @@ func TestSnapshotWireProjectionPreservesSavedQuestions(t *testing.T) {
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		DisableDefaultRunner:  true,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

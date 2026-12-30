@@ -85,13 +85,12 @@ func TestDeleteThreadIgnoredPathsConfirmation(t *testing.T) {
 
 func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{}),
 		PrefsPath:     filepath.Join(tmp, "prefs.json"),
 		HostName:      "Lab Mini",
 		TailscaleHost: "lab-mini.tail.ts.net",
 		Version:       "v0.4.0",
 		HookPort:      "0",
-		Runner:        stubRunner{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +207,7 @@ func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 }
 
 func TestSSEReplayAndLiveEventDelivery(t *testing.T) {
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(), HostName: "SSE Mini", HookPort: "0", Runner: stubRunner{}})
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{}), HostName: "SSE Mini", HookPort: "0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,9 +504,8 @@ func TestThreadMessageImages(t *testing.T) {
 func TestPhoneAttachmentMessage(t *testing.T) {
 	root := t.TempDir()
 	requests := make(chan agent.RunRequest, 1)
-	engine, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	engine, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{requests: requests}),
 		PrefsPath: filepath.Join(root, "prefs.json"),
-		Runner:    stubRunner{requests: requests},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"cove/internal/agent"
+	"cove/internal/harness"
 )
 
 // Observation hooks configured on Options (Observer, EventObserver, OnTurnStart,
@@ -14,44 +15,102 @@ import (
 // BeforeTurn remains the pre-turn side-effect seam; its request pointer is a
 // detached copy and Engine rebuilds the outgoing request after it returns.
 
-// cloneAgentEvent gives observation hooks a detached copy of a stream event.
-// Mutating handles such as QuestionRequest are removed so hooks cannot resolve
-// approvals/questions or otherwise alter a live turn.
-func cloneAgentEvent(ev agent.Event) agent.Event {
-	cp := ev
-	cp.QuestionRequest = nil
-	if ev.Goal != nil {
-		goal := *ev.Goal
-		cp.Goal = &goal
-	}
-	cp.Tasks = slices.Clone(ev.Tasks)
-	cp.PlanSteps = slices.Clone(ev.PlanSteps)
-	if ev.Questions != nil {
-		cp.Questions = make([]agent.QuestionItem, len(ev.Questions))
-		for i, q := range ev.Questions {
-			cp.Questions[i] = cloneQuestionItem(q)
+// cloneHarnessEvent gives observation hooks a detached copy of a stream event.
+func cloneHarnessEvent(ev harness.Event) harness.Event {
+	switch e := ev.(type) {
+	case harness.SessionBound:
+		return e
+	case harness.SessionInfo:
+		cp := e
+		if e.Session != nil {
+			session := *e.Session
+			cp.Session = &session
 		}
-	}
-	if ev.Usage != nil {
-		usage := *ev.Usage
-		cp.Usage = &usage
-	}
-	cp.ApprovalParams = slices.Clone(ev.ApprovalParams)
-	cp.ApprovalOptions = slices.Clone(ev.ApprovalOptions)
-	cp.Commands = slices.Clone(ev.Commands)
-	cp.Suggestions = slices.Clone(ev.Suggestions)
-	cp.ToolImages = slices.Clone(ev.ToolImages)
-	cp.StatusArgs = maps.Clone(ev.StatusArgs)
-	if ev.SessionConfig != nil {
-		cfg := *ev.SessionConfig
-		cfg.Modes = slices.Clone(ev.SessionConfig.Modes)
-		cfg.ServiceTiers = slices.Clone(ev.SessionConfig.ServiceTiers)
-		if ev.SessionConfig.ContextWindow != nil {
-			window := *ev.SessionConfig.ContextWindow
-			window.Choices = slices.Clone(ev.SessionConfig.ContextWindow.Choices)
-			cfg.ContextWindow = &window
+		return cp
+	case harness.TextDelta:
+		return e
+	case harness.ReasoningDelta:
+		return e
+	case harness.ToolEvent:
+		e.Images = slices.Clone(e.Images)
+		if e.ExitCode != nil {
+			code := *e.ExitCode
+			e.ExitCode = &code
 		}
-		cp.SessionConfig = &cfg
+		return e
+	case harness.ToolDiscarded:
+		return e
+	case harness.PlanUpdated:
+		e.Steps = slices.Clone(e.Steps)
+		return e
+	case harness.UsageUpdated:
+		return e
+	case harness.StatusNote:
+		e.Args = maps.Clone(e.Args)
+		return e
+	case harness.CommandsChanged:
+		e.Commands = slices.Clone(e.Commands)
+		return e
+	case harness.SessionConfigChanged:
+		e.PermissionModes = slices.Clone(e.PermissionModes)
+		e.ServiceTiers = slices.Clone(e.ServiceTiers)
+		if e.ContextWindow != nil {
+			window := *e.ContextWindow
+			e.ContextWindow = &window
+		}
+		return e
+	case harness.InteractionRequested:
+		return harness.InteractionRequested{Request: cloneInteractionRequest(e.Request)}
+	case harness.InteractionClosed:
+		return e
+	case harness.BackgroundTasksChanged:
+		e.Tasks = slices.Clone(e.Tasks)
+		if e.Session != nil {
+			session := *e.Session
+			e.Session = &session
+		}
+		return e
+	case harness.GoalChanged:
+		if e.Goal != nil {
+			goal := *e.Goal
+			e.Goal = &goal
+		}
+		if e.Session != nil {
+			session := *e.Session
+			e.Session = &session
+		}
+		return e
+	case harness.GoalUnsupported:
+		return e
+	case harness.SuggestionsUpdated:
+		e.Suggestions = slices.Clone(e.Suggestions)
+		return e
+	case harness.LogEntry:
+		return e
+	default:
+		return ev
+	}
+}
+
+func cloneInteractionRequest(req harness.InteractionRequest) harness.InteractionRequest {
+	cp := req
+	if req.Session != nil {
+		session := *req.Session
+		cp.Session = &session
+	}
+	if req.Approval != nil {
+		approval := *req.Approval
+		approval.Params = slices.Clone(req.Approval.Params)
+		approval.Options = slices.Clone(req.Approval.Options)
+		cp.Approval = &approval
+	}
+	if req.Question != nil {
+		question := *req.Question
+		question.Items = make([]harness.QuestionItem, len(req.Question.Items))
+		for i, item := range req.Question.Items {
+			question.Items[i] = cloneQuestionItem(item)
+		}
+		cp.Question = &question
 	}
 	return cp
 }

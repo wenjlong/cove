@@ -55,14 +55,14 @@ func TestWorkspaceAdapterContractMessageEditRetryDelete(t *testing.T) {
 			},
 		})
 		seedContractThread(t, ws, core.Thread{
-			ID: "th-edit-busy", RepoID: "repo-msg", RepoName: "Messages", Title: "Busy",
+			ID: "th-edit-busy", RepoID: "repo-msg", RepoName: "Messages", Provider: "claude", Title: "Busy",
 			Status: "running",
 			Messages: []core.Message{
 				{ID: "busy-u1", Role: "user", Text: "running prompt"},
 			},
 		})
 		seedContractThread(t, ws, core.Thread{
-			ID: "th-retry", RepoID: "repo-msg", RepoName: "Messages", Title: "Retry",
+			ID: "th-retry", RepoID: "repo-msg", RepoName: "Messages", Provider: "claude", Title: "Retry",
 			Status: "ready",
 			Messages: []core.Message{
 				{ID: "retry-u1", Role: "user", Text: "retry prompt", AttachmentFiles: []string{filepath.Join(t.TempDir(), "fixture.txt")}},
@@ -70,7 +70,7 @@ func TestWorkspaceAdapterContractMessageEditRetryDelete(t *testing.T) {
 			},
 		})
 		seedContractThread(t, ws, core.Thread{
-			ID: "th-delete", RepoID: "repo-msg", RepoName: "Messages", Title: "Delete",
+			ID: "th-delete", RepoID: "repo-msg", RepoName: "Messages", Provider: "claude", Title: "Delete",
 			Status: "ready",
 			Messages: []core.Message{
 				{ID: "del-1", Role: "user", Text: "keep me"},
@@ -296,7 +296,7 @@ func TestWorkspaceAdapterContractQuestionAndApprovalMutations(t *testing.T) {
 		}}
 		responder := &contractQuestionResponder{pending: true}
 		seedContractThread(t, ws, core.Thread{
-			ID: "th-question", Title: "Question", Status: "waiting",
+			ID: "th-question", Provider: "claude", Title: "Question", Status: "waiting",
 			Messages: []core.Message{{
 				ID: "msg-q", Role: "assistant", Text: "Pick one", IsStreaming: true,
 				Questions: []core.Questionnaire{core.NewQuestionnaire("q-contract", items, responder)},
@@ -362,7 +362,7 @@ func TestWorkspaceAdapterContractQuestionAndApprovalMutations(t *testing.T) {
 		approvalID := "ap-contract"
 		if f.engine != nil {
 			seedContractThread(t, ws, core.Thread{
-				ID: approvalThreadID, Title: "Approval", Status: "ready",
+				ID: approvalThreadID, Provider: "claude", Title: "Approval", Status: "ready",
 				Messages: []core.Message{{ID: "approval-u1", Role: "user", Text: "run check"}},
 			})
 			f.runner.mu.Lock()
@@ -376,7 +376,7 @@ func TestWorkspaceAdapterContractQuestionAndApprovalMutations(t *testing.T) {
 			}
 		} else {
 			seedContractThread(t, ws, core.Thread{
-				ID: approvalThreadID, Title: "Approval", Status: "waiting",
+				ID: approvalThreadID, Provider: "claude", Title: "Approval", Status: "waiting",
 				Messages: []core.Message{{
 					ID: approvalMessageID, Role: "assistant", Text: "Run tool",
 					Tools: []core.ToolCall{{ID: "tool-contract", Kind: "command", Command: "echo contract"}},
@@ -448,7 +448,7 @@ func TestWorkspaceAdapterContractQuestionAndApprovalMutations(t *testing.T) {
 }
 
 func TestCompositeWorkspaceRoutesSemanticMutationsToDemoAdapter(t *testing.T) {
-	eng, _, _ := newWorkspaceContractEngine(t, func(core.Event) {})
+	eng, _, _, _ := newWorkspaceContractEngine(t, func(core.Event) {})
 	defer eng.Close()
 	demo := newDemoWorkspaceAdapter()
 	composite := newCompositeWorkspace(demo)

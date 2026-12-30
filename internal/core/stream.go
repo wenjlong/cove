@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/harness"
 )
 
 func (r *activeRun) appendActivity(m *Message, tool ToolCall) {
@@ -19,14 +20,14 @@ func (r *activeRun) appendActivity(m *Message, tool ToolCall) {
 	m.Tools = slices.Insert(m.Tools, insertAt, tool)
 }
 
-func (r *activeRun) applyText(m *Message, ev agent.Event) {
-	m.Text = r.stream.ApplyText(m.Text, ev, len(m.Tools), func(i int) (string, string, *int) {
+func (r *activeRun) applyText(m *Message, ev harness.TextDelta) {
+	m.Text = r.stream.ApplyTextDelta(m.Text, ev.TextID, ev.BlockID, ev.Text, ev.Replace, len(m.Tools), func(i int) (string, string, *int) {
 		return m.Tools[i].Kind, m.Tools[i].afterBlock, &m.Tools[i].TextOffset
 	})
 }
 
-func (r *activeRun) applyReasoning(m *Message, ev agent.Event) bool {
-	changed := r.stream.ApplyReasoning(len(m.Text), ev, agent.ReasoningOps{
+func (r *activeRun) applyReasoning(m *Message, ev harness.ReasoningDelta) bool {
+	changed := r.stream.ApplyReasoningDelta(len(m.Text), ev.BlockID, ev.Text, ev.Replace, agent.ReasoningOps{
 		Count: func() int { return len(m.Tools) },
 		Item: func(i int) agent.ReasoningItem {
 			tool := m.Tools[i]
@@ -75,11 +76,11 @@ func (r *activeRun) applyReasoning(m *Message, ev agent.Event) bool {
 	return true
 }
 
-func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {
+func (r *activeRun) applyTool(m *Message, ev harness.ToolEvent) (ToolCall, bool) {
 	index := -1
-	if ev.ToolID != "" {
-		index = slices.IndexFunc(m.Tools, func(tool ToolCall) bool { return tool.Kind != "reasoning" && tool.ID == ev.ToolID })
-	} else if ev.Kind != agent.EventToolStart {
+	if ev.ID != "" {
+		index = slices.IndexFunc(m.Tools, func(tool ToolCall) bool { return tool.Kind != "reasoning" && tool.ID == ev.ID })
+	} else if ev.Phase != harness.ToolStarted {
 		for i := len(m.Tools) - 1; i >= 0; i-- {
 			if m.Tools[i].IsRunning {
 				index = i
@@ -87,7 +88,7 @@ func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {
 			}
 		}
 	}
-	if index < 0 && ev.Kind == agent.EventToolUpdate {
+	if index < 0 && ev.Phase == harness.ToolUpdated {
 		return ToolCall{}, false
 	}
 
@@ -95,38 +96,51 @@ func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {
 	if index >= 0 {
 		tool = m.Tools[index]
 	} else {
-		tool = ToolCall{ID: ev.ToolID, Kind: "file", IsRunning: true, DurationText: "运行中", blockID: ev.BlockID}
+		tool = ToolCall{ID: ev.ID, Kind: "file", IsRunning: true, DurationText: "运行中", blockID: ev.BlockID}
 		if tool.ID == "" {
 			tool.ID = "tool-" + randomHex(6)
 		}
 	}
-	if ev.ToolParentID != "" {
-		tool.ParentID = ev.ToolParentID
+	if ev.ParentID != "" {
+		tool.ParentID = ev.ParentID
 	}
-	if ev.ToolHookName != "" {
-		tool.HookName = ev.ToolHookName
+	if ev.HookName != "" {
+		tool.HookName = ev.HookName
 	}
-	if ev.ToolCommand != "" {
-		tool.Command = ev.ToolCommand
+	if ev.Command != "" {
+		tool.Command = ev.Command
 	}
-	if ev.ToolAction != "" {
-		tool.Action = ev.ToolAction
+	if ev.Action != "" {
+		tool.Action = agent.ToolAction(ev.Action)
 	}
-	if index < 0 || ev.Kind == agent.EventToolStart || tool.Label == "" {
-		tool.Kind = firstNonEmptyStr(ev.ToolKind, tool.Kind)
+	if ev.Target != "" {
+		tool.Target = ev.Target
+	}
+	if ev.Summary != "" {
+		tool.Summary = ev.Summary
+	}
+	if index < 0 || ev.Phase == harness.ToolStarted || tool.Label == "" {
+		tool.Kind = firstNonEmptyStr(ev.Kind, tool.Kind)
 		// Completion can supply only the raw tool name; retain its start label.
-		tool.Label = firstNonEmptyStr(ev.ToolLabel, ev.ToolTarget, ev.ToolSummary, tool.Label, tool.Kind)
+		tool.Label = firstNonEmptyStr(ev.Label, ev.Target, ev.Summary, tool.Label, tool.Kind)
 	}
-	if ev.ToolDetail != "" || ev.ToolImages != nil {
-		tool.Output = ev.ToolDetail
+	if ev.Output != "" || ev.Images != nil {
+		tool.Output = ev.Output
 	}
-	if ev.ToolMeta != "" {
-		tool.DurationText = ev.ToolMeta
+	if ev.Images != nil {
+		tool.Images = slices.Clone(ev.Images)
 	}
-	if ev.Kind == agent.EventToolEnd {
+	if ev.ExitCode != nil {
+		code := *ev.ExitCode
+		tool.ExitCode = &code
+	}
+	if ev.Meta != "" {
+		tool.DurationText = ev.Meta
+	}
+	if ev.Phase == harness.ToolFinished {
 		tool.IsRunning = false
-		tool.Failed = ev.ToolError || ev.ToolExitCode != nil && *ev.ToolExitCode != 0
-		if ev.ToolMeta == "" {
+		tool.Failed = ev.Failed || ev.ExitCode != nil && *ev.ExitCode != 0
+		if ev.Meta == "" {
 			tool.DurationText = "0.2s"
 		}
 	}

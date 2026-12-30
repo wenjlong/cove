@@ -3,6 +3,7 @@ package coveui
 import (
 	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/harness"
 	"cove/internal/hostmaint"
 )
 
@@ -30,9 +31,6 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	a.engineMu.Lock()
 	if a.Engine != nil {
 		eng := a.Engine
-		if a.Runner != nil {
-			eng.SetRunner(a.Runner)
-		}
 		a.engineMu.Unlock()
 		if enableHookServer && eng.HookServer() == nil {
 			_ = eng.EnsureHookServer(a.HookPort)
@@ -56,21 +54,57 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 			a.HostMaintenance = hostMaintenance
 		}
 	}
+	var engineRef **core.Engine
+	engineRef = &a.Engine
+	engineHarnesses := agent.OverlayLegacyRunnerRegistry(harnesses, agent.LegacyOverlayOptions{
+		Runner: func() agent.Runner { return a.Runner },
+		HookURL: func(threadID string) string {
+			if eng := *engineRef; eng != nil {
+				if hs := eng.HookServer(); hs != nil {
+					return hs.ThreadURL(threadID)
+				}
+			}
+			return a.hookThreadURL(threadID)
+		},
+		SessionCacheGeneration: func(threadID string) string {
+			eng := *engineRef
+			if eng == nil {
+				return ""
+			}
+			gen := eng.SessionCacheGeneration()
+			if th, err := eng.ThreadByID(threadID); err == nil && th.CacheGeneration != "" {
+				gen += th.CacheGeneration
+			}
+			return gen
+		},
+		ThreadCommands: func(threadID string) []agent.SlashCommand {
+			eng := *engineRef
+			if eng == nil {
+				return nil
+			}
+			if th, err := eng.ThreadByID(threadID); err == nil {
+				return th.AvailableCommands
+			}
+			return nil
+		},
+	})
+	if engineHarnesses == nil {
+		engineHarnesses = harnesses
+	}
+	var _ harness.Registry = engineHarnesses
 	eng, err := core.NewEngine(core.Options{
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
 		InitialPrefs:           initialPrefs,
 		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
-		DisableDefaultRunner:   a.Runner == nil,
-		Harnesses:              harnesses,
+		Harnesses:              engineHarnesses,
 		HostMaintenance:        hostMaintenance,
 		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,
 		HookPort:               a.HookPort,
 		HostName:               a.WorkspaceName,
 		Version:                a.currentAppVersion(),
-		Runner:                 a.Runner,
 		Notifier:               desktopNotifier{app: a},
 		HostInfoFunc:           a.buildRemoteHostInfo,
 		BotApprovalResolver:    a.resolveBotApprovalForRemote,

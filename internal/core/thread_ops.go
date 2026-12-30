@@ -308,17 +308,15 @@ func applyThreadSessionLocked(th *Thread, sessionID string, forkPending bool) bo
 	if th.SessionID != sessionID {
 		prev := th.SessionID
 		th.SessionID = sessionID
-		if prev != "" && th.Provider != string(agent.ProviderPi) && th.Provider != string(agent.ProviderZCode) {
+		if prev != "" {
 			th.AvailableCommands = nil
 		}
 		th.Goal = nil
 		th.ServiceTiers = nil
 		th.CurrentTier = ""
 		th.ContextOptions = nil
-		if th.Provider == string(agent.ProviderCodeBuddy) {
-			th.ContextWindow = 0
-			th.ContextUsed = 0
-		}
+		th.ContextWindow = 0
+		th.ContextUsed = 0
 		th.Permissions = nil
 		if prev != "" {
 			th.CacheGeneration = randomHex(8)
@@ -364,7 +362,7 @@ func applyThreadGoalLocked(th *Thread, goal *config.SavedGoal) bool {
 		cp.Objective = strings.TrimSpace(cp.Objective)
 		cp.Status = strings.TrimSpace(cp.Status)
 		if prev := th.Goal; prev != nil && prev.ID == cp.ID && prev.Objective == cp.Objective &&
-			cp.TimeUsedSeconds == 0 && (th.Provider == string(agent.ProviderClaude) || th.Provider == string(agent.ProviderOpenCode)) {
+			cp.TimeUsedSeconds == 0 {
 			cp.TimeUsedSeconds = prev.TimeUsedSeconds
 		}
 		next = &cp
@@ -424,62 +422,138 @@ func contextWindowConfigEqual(a, b *agent.ContextWindowConfig) bool {
 	return a.Current == b.Current && slices.Equal(a.Choices, b.Choices)
 }
 
-func applyThreadSessionConfigLocked(e *Engine, th *Thread, in agent.SessionConfig) bool {
+func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionConfigChanged) bool {
 	changed := false
-	provider := agent.Provider(th.Provider)
-	if choices := agent.WorkspacePermissions(provider, in.Modes); len(choices) > 0 {
+	if len(in.PermissionModes) > 0 {
 		translate := func(key string) string {
 			if e != nil {
 				return e.localizeLocked(key)
 			}
 			return key
 		}
-		if perms := ConvertPermissions(choices, translate); !slices.Equal(th.Permissions, perms) {
+		perms := make([]PermissionOption, 0, len(in.PermissionModes))
+		for _, option := range in.PermissionModes {
+			label := option.Label
+			if option.LabelKey != "" && translate != nil {
+				if translated := translate(option.LabelKey); translated != "" && translated != option.LabelKey {
+					label = translated
+				}
+			}
+			if strings.TrimSpace(label) == "" {
+				label = string(option.ID)
+			}
+			perms = append(perms, PermissionOption{ID: agent.PermissionMode(option.ID), Label: label})
+		}
+		if !slices.Equal(th.Permissions, perms) {
 			th.Permissions = perms
 			changed = true
 		}
 	}
-	tiers := slices.Clone(in.ServiceTiers)
-	current := strings.TrimSpace(in.CurrentTier)
-	if provider == agent.ProviderHermes {
-		if !slices.Equal(th.ServiceTiers, tiers) || th.CurrentTier != current {
-			th.ServiceTiers = tiers
-			th.CurrentTier = current
-			changed = true
+	tiers := make([]agent.ServiceTier, 0, len(in.ServiceTiers))
+	for _, tier := range in.ServiceTiers {
+		label := strings.TrimSpace(tier.Label)
+		if label == "" {
+			label = string(tier.ID)
 		}
-		if !agent.HasServiceTier(th.ServiceTiers, th.serviceTier) {
-			if th.serviceTier != "" || th.ServiceTier != "" {
-				changed = true
-			}
-			th.serviceTier = ""
-			th.ServiceTier = ""
-		}
-	} else if len(tiers) > 0 || current != "" {
+		tiers = append(tiers, agent.ServiceTier{ID: string(tier.ID), Name: label})
+	}
+	current := strings.TrimSpace(string(in.CurrentServiceTier))
+	if len(tiers) > 0 || current != "" {
 		if !slices.Equal(th.ServiceTiers, tiers) || th.CurrentTier != current {
 			th.ServiceTiers = tiers
 			th.CurrentTier = current
 			changed = true
 		}
 	}
-	if provider == agent.ProviderCodeBuddy && in.ContextWindow != nil {
-		window := cloneContextWindowConfig(in.ContextWindow)
-		if !contextWindowConfigEqual(th.ContextOptions, window) {
-			th.ContextOptions = window
-			changed = true
-		}
-		if size, err := strconv.Atoi(strings.TrimSpace(window.Current)); err == nil && size > 0 && th.ContextWindow != size {
-			th.ContextWindow = size
-			changed = true
+	if len(tiers) > 0 && th.serviceTier != "" && !serviceTierListed(tiers, th.serviceTier) {
+		th.serviceTier = ""
+		th.ServiceTier = ""
+		changed = true
+	}
+	if in.ContextWindow != nil {
+		window := strings.TrimSpace(string(in.ContextWindow.ID))
+		if window != "" {
+			if th.ContextOptions == nil || th.ContextOptions.Current != window {
+				th.ContextOptions = &agent.ContextWindowConfig{Current: window}
+				changed = true
+			}
+			if size, err := strconv.Atoi(window); err == nil && size > 0 && th.ContextWindow != size {
+				th.ContextWindow = size
+				changed = true
+			}
 		}
 	}
 	return changed
 }
 
-// ApplyThreadSessionConfig applies session-reported capability metadata
-// (workspace permission modes, service tiers, context window choices/size)
-// with the same normalization the Engine uses while applying turn events.
+func serviceTierListed(tiers []agent.ServiceTier, id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	for _, tier := range tiers {
+		if tier.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyThreadSessionConfig applies legacy session-reported capability metadata
+// through the neutral session config shape. Retained as a UI compatibility
+// method until #68 migrates callers to Harness session events.
 func (e *Engine) ApplyThreadSessionConfig(ctx context.Context, threadID string, in agent.SessionConfig) (Thread, error) {
 	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
-		return applyThreadSessionConfigLocked(e, th, in), nil
+		modes := make([]harness.PermissionModeOption, 0, len(in.Modes))
+		for _, mode := range in.Modes {
+			modes = append(modes, harness.PermissionModeOption{
+				ID:             harness.PermissionModeID(mode.ID),
+				LabelKey:       mode.LabelKey,
+				Label:          mode.Label,
+				DescriptionKey: mode.DescKey,
+				Description:    mode.Description,
+				Danger:         mode.Danger,
+			})
+		}
+		tiers := make([]harness.ServiceTierOption, 0, len(in.ServiceTiers))
+		for _, tier := range in.ServiceTiers {
+			tiers = append(tiers, harness.ServiceTierOption{
+				ID:    harness.ServiceTierID(tier.ID),
+				Label: firstNonEmptyStr(tier.Name, tier.ID),
+			})
+		}
+		event := harness.SessionConfigChanged{
+			Session:               harness.SessionRef{Harness: harness.ID(th.Provider), ID: th.SessionID},
+			PermissionModes:       modes,
+			CurrentServiceTier:    harness.ServiceTierID(in.CurrentTier),
+			ServiceTiers:          tiers,
+			CurrentPermissionMode: harness.PermissionModeID(in.Mode),
+		}
+		if in.ContextWindow != nil && strings.TrimSpace(in.ContextWindow.Current) != "" {
+			label := in.ContextWindow.Current
+			for _, choice := range in.ContextWindow.Choices {
+				if choice.Value == in.ContextWindow.Current && choice.Label != "" {
+					label = choice.Label
+					break
+				}
+			}
+			event.ContextWindow = &harness.ContextWindowOption{
+				ID:    harness.ContextWindowID(in.ContextWindow.Current),
+				Label: label,
+			}
+		}
+		changed := applyThreadSessionConfigLocked(e, th, event)
+		if in.ContextWindow != nil {
+			window := cloneContextWindowConfig(in.ContextWindow)
+			if !contextWindowConfigEqual(th.ContextOptions, window) {
+				th.ContextOptions = window
+				changed = true
+			}
+			if size, err := strconv.Atoi(strings.TrimSpace(window.Current)); err == nil && size > 0 && th.ContextWindow != size {
+				th.ContextWindow = size
+				changed = true
+			}
+		}
+		return changed, nil
 	})
 }

@@ -745,7 +745,6 @@ func (a *App) configureEnginePersistence(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
-	eng.SetRunner(a.Runner)
 	eng.SetJournal(a.backgroundRunJournalForEngine())
 	eng.SetAttachmentCacheDir(a.attachmentDir)
 	eng.SetPrefsPath(a.PrefsPath)

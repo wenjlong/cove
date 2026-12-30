@@ -3,12 +3,14 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // RunJournal keeps ownership of the provider process independent of the current
@@ -157,7 +159,7 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 		}
 		return journal.Action(ctx, id, a) == nil
 	}
-	run.handle = agent.NewInteractiveRunHandle(func() {
+	run.journalHandle = agent.NewInteractiveRunHandle(func() {
 		if journal != nil {
 			_ = journal.Action(context.Background(), id, JournalAction{Cancel: true})
 		}
@@ -187,7 +189,7 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 			e.mu.RLock()
 			messageID := run.messageID
 			e.mu.RUnlock()
-			e.applyAgentEvent(threadID, messageID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
+			e.applyTurnBeginError(threadID, messageID, errors.New("run journal unavailable"))
 			e.finishTurn(threadID, run)
 			return
 		}
@@ -196,14 +198,38 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 				ev := *frame.Agent
 				if frame.StructuredQuestion {
 					questionID := ev.QuestionID
-					ev.QuestionRequest = journalQuestion(func(answers []agent.QuestionAnswer) bool {
+					responder := journalQuestion(func(answers []agent.QuestionAnswer) bool {
 						return action(JournalAction{QuestionID: questionID, Answers: answers})
 					})
+					e.mu.Lock()
+					if run.journalQuestions == nil {
+						run.journalQuestions = map[string]agent.QuestionResponder{}
+					}
+					run.journalQuestions[questionID] = responder
+					e.mu.Unlock()
 				}
 				e.mu.RLock()
 				messageID := run.messageID
+				threadProvider := ""
+				if cur := e.findThreadLocked(threadID); cur != nil {
+					threadProvider = cur.Provider
+				}
 				e.mu.RUnlock()
-				e.applyAgentEvent(threadID, messageID, ev)
+				adapterID := harness.ID(threadProvider)
+				if resolved, resolveErr := e.resolveHarness(threadProvider); resolveErr == nil {
+					adapterID = resolved.ID()
+				}
+				switch ev.Kind {
+				case agent.EventError:
+					e.applyJournalLegacyError(threadID, messageID, ev.Err, ev.Outcome)
+				case agent.EventDone:
+					e.applyJournalLegacyDone(threadID, messageID, run, ev)
+				case agent.EventTurnCompleted:
+				default:
+					if converted := legacyEventToHarness(adapterID, ev); converted != nil {
+						e.applyEngineEvent(threadID, messageID, converted)
+					}
+				}
 			} else if frame.ApprovalID != "" || frame.QuestionID != "" || frame.Steered != nil {
 				e.applyJournalUpdate(threadID, run, frame)
 			}
@@ -215,10 +241,79 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 			e.mu.RLock()
 			messageID := run.messageID
 			e.mu.RUnlock()
-			e.applyAgentEvent(threadID, messageID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+			e.applyJournalLegacyError(threadID, messageID, err.Error(), agent.TurnFailed)
 		}
 		e.finishTurn(threadID, run)
 	}()
+}
+
+func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, outcome agent.TurnOutcome) {
+	e.mu.Lock()
+	if e.activeRuns[threadID] == nil || e.activeRuns[threadID].messageID != messageID {
+		e.mu.Unlock()
+		return
+	}
+	run := e.activeRuns[threadID]
+	th := e.findThreadLocked(threadID)
+	if th == nil || len(th.Messages) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	msg := &th.Messages[len(th.Messages)-1]
+	mapped := legacyTurnOutcomeCompat(outcome)
+	if mapped != "" {
+		run.outcome = mapped
+	} else if run.outcome == "" {
+		run.outcome = harness.OutcomeFailed
+	}
+	errText = strings.TrimSpace(errText)
+	if errText != "" {
+		run.errText = errText
+		msg.Outcome = string(run.outcome)
+		msg.IsStreaming = false
+		removedQuestions := slices.Clone(msg.Questions)
+		cancelPendingQuestions(removedQuestions)
+		msg.Questions = nil
+		if len(removedQuestions) > 0 {
+			e.recordSkippedQuestionsLocked(threadID, msg, removedQuestions)
+		}
+		if msg.Text != "" {
+			msg.Text += "\n\n"
+		}
+		msg.Text += "Error: " + errText
+		th.Status = "ready"
+		th.Snippet = "执行失败: " + truncate(errText, 48)
+		th.UpdatedAt = time.Now().UTC()
+		e.bumpMessageRevision(threadID, messageID)
+		e.mu.Unlock()
+		e.deltas.flushThread(threadID)
+		e.publishEvent("thread.error", map[string]any{"thread_id": threadID, "error": errText})
+		return
+	}
+	msg.Outcome = string(run.outcome)
+	e.mu.Unlock()
+}
+
+func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeRun, ev agent.Event) {
+	e.mu.Lock()
+	if e.activeRuns[threadID] != run || run.messageID != messageID {
+		e.mu.Unlock()
+		return
+	}
+	th := e.findThreadLocked(threadID)
+	if th == nil || len(th.Messages) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	mapped := legacyTurnOutcomeCompat(ev.Outcome)
+	if mapped != "" || run.outcome == "" {
+		run.outcome = mapped
+	}
+	if strings.TrimSpace(ev.Text) != "" {
+		run.reason = strings.TrimSpace(ev.Text)
+	}
+	th.Messages[len(th.Messages)-1].Outcome = string(run.outcome)
+	e.mu.Unlock()
 }
 
 type journalQuestion func([]agent.QuestionAnswer) bool

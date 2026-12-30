@@ -19,9 +19,9 @@ func ParseProvider(raw string) Provider {
 		return ProviderOpenCode
 	case "hermes":
 		return ProviderHermes
-	case "zcode":
+	case "zcode", "z-code", "z code":
 		return ProviderZCode
-	case "pi":
+	case "pi", "pi-coding-agent", "pi coding agent":
 		return ProviderPi
 	case "grok", "grok build":
 		return ProviderGrok

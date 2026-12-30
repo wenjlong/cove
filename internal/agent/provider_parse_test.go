@@ -41,10 +41,14 @@ func TestParseProvider(t *testing.T) {
 		// ZCode
 		{"zcode", ProviderZCode},
 		{"ZCode", ProviderZCode},
+		{"z-code", ProviderZCode},
+		{"z code", ProviderZCode},
 
 		// Pi
 		{"pi", ProviderPi},
 		{"PI", ProviderPi},
+		{"pi-coding-agent", ProviderPi},
+		{"pi coding agent", ProviderPi},
 
 		// Grok
 		{"grok", ProviderGrok},

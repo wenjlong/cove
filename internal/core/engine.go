@@ -18,10 +18,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 	"cove/internal/i18n"
 )
 
@@ -105,8 +105,8 @@ type queuedMessage struct {
 type activeRun struct {
 	journal          *config.SavedAgentRun
 	journalRunner    RunJournal
-	journalHandle    *agent.RunHandle // Temporary legacy journal control seam (#67/#68).
-	journalQuestions map[string]agent.QuestionResponder
+	journalHandle    *journalRunHandle
+	journalQuestions map[string]compat.QuestionResponder
 	messageID        string
 	cancel           context.CancelFunc
 	adapter          harness.Adapter
@@ -115,7 +115,7 @@ type activeRun struct {
 	errText          string
 	reason           string
 	startedAt        time.Time
-	stream           agent.TurnStream
+	stream           compat.TurnStream
 	afterTurn        func()
 	input            SendMessageInput
 	userMsg          Message
@@ -189,8 +189,8 @@ type Engine struct {
 	approvals              []*Approval
 	activeRuns             map[string]*activeRun
 	removingWorktrees      map[string]bool
-	commandsByWorktree     map[string][]agent.SlashCommand
-	commandsByProvider     map[string][]agent.SlashCommand
+	commandsByWorktree     map[string][]compat.SlashCommand
+	commandsByProvider     map[string][]compat.SlashCommand
 	harnesses              harness.Registry
 	hostMaintenance        HostMaintenance
 	attachmentCacheDir     string
@@ -911,25 +911,6 @@ func isGitDir(path string) bool {
 	return err == nil
 }
 
-// ConvertPermissionChoices uses the same choices as the desktop composer.
-// Deprecated: retained as a UI compatibility seam until consumers migrate to
-// Harness adapter catalogs.
-func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
-	return ConvertPermissions(agent.PermissionChoices(provider), translate)
-}
-
-func ConvertPermissions(choices []agent.PermissionOption, translate func(string) string) []PermissionOption {
-	out := make([]PermissionOption, 0, len(choices))
-	for _, choice := range choices {
-		label := choice.Label
-		if choice.LabelKey != "" {
-			label = translate(choice.LabelKey)
-		}
-		out = append(out, PermissionOption{ID: choice.ID, Label: label})
-	}
-	return out
-}
-
 // ThreadByID returns a full copy of thread id including full message transcript and diff metadata.
 func (e *Engine) ThreadByID(id string) (Thread, error) {
 	e.mu.RLock()
@@ -1101,14 +1082,14 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		Effort:         string(selection.Effort),
 		ServiceTier:    string(selection.ServiceTier),
 		serviceTier:    string(selection.ServiceTier),
-		PermissionMode: agent.PermissionMode(selection.PermissionMode),
+		PermissionMode: harness.PermissionModeID(selection.PermissionMode),
 		Status:         "ready",
 		UpdatedAt:      time.Now().UTC(),
 	}
 
 	e.mu.Lock()
 	if len(discoveredCommands) > 0 {
-		th.AvailableCommands = append([]agent.SlashCommand{}, discoveredCommands...)
+		th.AvailableCommands = append([]compat.SlashCommand{}, discoveredCommands...)
 		e.recordCachedCommandsLocked(string(provider), worktreePath, discoveredCommands)
 	}
 	persistSnap := e.snapshotPersistLocked()
@@ -1256,7 +1237,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.mu.Unlock()
 			return Message{}, ErrQuestionAnswer
 		}
-		text = agent.FormatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
+		text = compat.FormatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
 		realLast := &th.Messages[len(th.Messages)-1]
 		realLast.QuestionHistory = append(realLast.QuestionHistory,
 			questionHistoryEntry(question, answer.Answers, false))
@@ -1278,7 +1259,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		}
 		attachedSummary = strings.Join(names, ", ")
 	}
-	var normalizedPermission agent.PermissionMode
+	var normalizedPermission harness.PermissionModeID
 	if strings.TrimSpace(in.PermissionMode) != "" {
 		adapter, resolveErr := resolveHarnessFromRegistry(e.harnesses, th.Provider)
 		if resolveErr != nil {
@@ -1290,7 +1271,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.mu.Unlock()
 			return Message{}, normErr
 		}
-		normalizedPermission = agent.PermissionMode(mode)
+		normalizedPermission = mode
 	}
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
@@ -1746,7 +1727,7 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 		th.CustomTitle = th.customTitle
 	}
 	if normalizedPermission != nil {
-		th.PermissionMode = agent.PermissionMode(*normalizedPermission)
+		th.PermissionMode = harness.PermissionModeID(*normalizedPermission)
 	}
 	if modelBlock {
 		if th.ModelID != normalizedModelID {
@@ -1942,41 +1923,21 @@ func (e *Engine) ReleaseThread(threadID string) {
 	e.releaseThreads(context.Background(), []string{threadID}, map[string]string{threadID: provider})
 }
 
-// ConvertAgentModels maps internal/agent.ModelChoice entries to mobile-friendly ModelOption DTOs.
-func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
-	out := make([]ModelOption, 0, len(choices))
-	for _, ch := range choices {
-		var efforts []string
-		for _, ef := range ch.Efforts {
-			if ef.Level != "" {
-				efforts = append(efforts, ef.Level)
-			}
-		}
-		out = append(out, ModelOption{
-			ID:            ch.ID,
-			Label:         ch.Label,
-			DefaultEffort: ch.DefaultEffort,
-			Efforts:       efforts,
-		})
-	}
-	return out
-}
-
 // ResolveApproval answers an open interactive or out-of-band approval gate.
 // Adapter-backed approvals resolve through the opaque InteractionRef with
 // idempotent accepted/already-resolved/not-found status mapping; journal-backed
 // approvals deliver through their legacy control handle.
 func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
 	norm := normalizeDecision(decision)
-	agentDec := agent.ApprovalAllowOnce
+	journalDec := compat.ApprovalAllowOnce
 	harnessDec := harness.ApprovalAllowOnce
 	approvedBool := true
 	switch norm {
 	case "always_allowed":
-		agentDec = agent.ApprovalAllowAlways
+		journalDec = compat.ApprovalAllowAlways
 		harnessDec = harness.ApprovalAllowAlways
 	case "denied":
-		agentDec = agent.ApprovalDeny
+		journalDec = compat.ApprovalDeny
 		harnessDec = harness.ApprovalDeny
 		approvedBool = false
 	}
@@ -2003,7 +1964,7 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	var (
 		interactionAdapter harness.Adapter
 		interactionRef     *harness.InteractionRef
-		journalHandle      *agent.RunHandle
+		journalHandle      *journalRunHandle
 	)
 	if target.interactionAdapter != nil && target.interactionRef != nil {
 		interactionAdapter = target.interactionAdapter
@@ -2142,7 +2103,7 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 
 	if interactionAdapter == nil || interactionRef == nil {
 		if journalHandle != nil {
-			_ = journalHandle.ResolveApproval(deliveryApprovalID, agentDec)
+			_ = journalHandle.ResolveApproval(deliveryApprovalID, journalDec)
 		}
 	}
 
@@ -2582,7 +2543,7 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 		}
 	case harness.CommandsChanged:
 		commands := slashCommandsFromHarness(typed.Commands)
-		th.AvailableCommands = append([]agent.SlashCommand{}, commands...)
+		th.AvailableCommands = append([]compat.SlashCommand{}, commands...)
 		e.recordCachedCommandsLocked(th.Provider, th.WorktreePath, commands)
 		persistIndex = true
 		pubKind = "thread.updated"
@@ -2672,7 +2633,7 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 					adapter = resolved
 				}
 			}
-			var journalResponder agent.QuestionResponder
+			var journalResponder compat.QuestionResponder
 			if adapter == nil && ref != nil && run.journalQuestions != nil {
 				journalResponder = run.journalQuestions[ref.ID]
 				if journalResponder == nil {
@@ -3154,7 +3115,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 			if notifier != nil {
 				var n ThreadNotification
 				if run.outcome == "" {
-					if parsed, ok := agent.ExtractQuestionPrompt(message.Text); ok &&
+					if parsed, ok := compat.ExtractQuestionPrompt(message.Text); ok &&
 						message.Role == "assistant" {
 						q := Questionnaire{ID: message.ID + "-text", Items: parsed.Questions}
 						n = ThreadNotification{
@@ -3334,7 +3295,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 					Images:       slices.Clone(tl.Images),
 					ExitCode:     tl.ExitCode,
 					TextOffset:   tl.TextOffset,
-					Action:       agent.ToolAction(tl.Action),
+					Action:       harness.ToolAction(tl.Action),
 				})
 			}
 			var changedFiles []DiffFile
@@ -3461,7 +3422,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			ExternalID:        st.ExternalID,
 			ExternalUpdatedAt: st.ExternalUpdatedAt,
 			ExternalMsgCount:  st.ExternalMsgCount,
-			PermissionMode:    agent.PermissionMode(strings.TrimSpace(st.ModeKey)),
+			PermissionMode:    harness.PermissionModeID(strings.TrimSpace(st.ModeKey)),
 			SessionID:         st.SessionID,
 			TUIStartedAt:      st.TUIStartedAt,
 			Unread:            st.Unread,
@@ -3775,7 +3736,7 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 			qm.QuotedFiles = slices.Clone(queued.input.QuotedFiles)
 		}
 		if qm.PermissionMode == "" && strings.TrimSpace(queued.input.PermissionMode) != "" {
-			qm.PermissionMode = ParsePermissionMode(queued.input.PermissionMode)
+			qm.PermissionMode = parseLegacyPermissionMode(queued.input.PermissionMode)
 		}
 		cp.QueuedMessages = append(cp.QueuedMessages, qm)
 	}
@@ -3821,18 +3782,16 @@ func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body st
 	return PRResult{Number: num, URL: urlStr}, nil
 }
 
-// ParsePermissionMode is retained as a UI compatibility seam for legacy
-// permission aliases until consumers migrate to Harness adapter catalogs.
-func ParsePermissionMode(raw string) agent.PermissionMode {
+func parseLegacyPermissionMode(raw string) harness.PermissionModeID {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "auto_edit", "autoedit", "auto":
-		return agent.ModeAuto
+		return "auto"
 	case "plan_only", "plan":
-		return agent.ModePlan
+		return "plan"
 	case "ask":
-		return agent.ModeAsk
+		return "ask"
 	default:
-		return agent.PermissionMode(strings.TrimSpace(raw))
+		return harness.PermissionModeID(strings.TrimSpace(raw))
 	}
 }
 

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 )
 
 // ErrSessionAlreadyImported reports that a local CLI session is already linked
@@ -21,8 +21,12 @@ var ErrSessionAlreadyImported = errors.New("session is already imported")
 // one thread. The Engine owns session binding, transcript alignment, placeholder
 // title upgrade, and TUI recovery metadata.
 type TUISyncInput struct {
+	// Ref and Transcript are the neutral Registry-produced session shape. The
+	// legacy SessionID/Turns fields remain accepted for direct host callers.
+	Ref             harness.SessionRef
+	Transcript      harness.SessionTranscript
 	SessionID       string
-	Turns           []agent.SessionTurn
+	Turns           []harness.SessionTurn
 	TUIStartedAt    string
 	CacheGeneration string
 }
@@ -110,6 +114,11 @@ type ExternalThreadSyncResult struct {
 // LocalSessionImportInput describes a local CLI session imported as a new
 // quick-chat thread.
 type LocalSessionImportInput struct {
+	// Ref and Transcript are the neutral Registry-produced session shape. The
+	// legacy Provider/SessionID/Title/Turns fields remain accepted for direct
+	// host callers.
+	Ref            harness.SessionRef
+	Transcript     harness.SessionTranscript
 	ID             string
 	Title          string
 	Provider       string
@@ -120,7 +129,7 @@ type LocalSessionImportInput struct {
 	Effort         string
 	PermissionMode string
 	UpdatedAt      time.Time
-	Turns          []agent.SessionTurn
+	Turns          []harness.SessionTurn
 }
 
 func shortBranchName(branch string) string {
@@ -136,7 +145,7 @@ func sessionPromptTitle(text string) string {
 	return truncate(strings.Join(strings.Fields(text), " "), 44)
 }
 
-func savedUsageFromAgent(u *agent.UsageStats) *config.SavedUsage {
+func savedUsageFromAgent(u *harness.Usage) *config.SavedUsage {
 	if u == nil {
 		return nil
 	}
@@ -188,7 +197,7 @@ func isSyntheticHookMessage(m Message) bool {
 	return len(m.Approvals) > 0 && len(m.Tools) == 0 && len(m.ReasoningSteps) == 0 && strings.HasPrefix(m.ID, "msg-hook")
 }
 
-func findMatchingTurn(turns []agent.SessionTurn, start int, isUser bool, text string) int {
+func findMatchingTurn(turns []harness.SessionTurn, start int, isUser bool, text string) int {
 	for k := start; k < len(turns); k++ {
 		if turns[k].IsUser != isUser {
 			continue
@@ -224,7 +233,7 @@ func normalizeSyncText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func syncedToolsEqual(existing []ToolCall, incoming []agent.SessionToolCall) bool {
+func syncedToolsEqual(existing []ToolCall, incoming []harness.SessionToolCall) bool {
 	if len(existing) != len(incoming) {
 		return false
 	}
@@ -256,15 +265,15 @@ func syncedThinkingEqual(existing []string, incoming []string) bool {
 	return true
 }
 
-func populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) {
-	if len(turn.Thinking) == 0 && len(turn.Tools) == 0 {
+func populateSyncedAssistantWork(msg *Message, turn harness.SessionTurn) {
+	if len(turn.Reasoning) == 0 && len(turn.Tools) == 0 {
 		msg.ReasoningSteps = nil
 		msg.Tools = nil
 		return
 	}
 	var tools []ToolCall
 	var steps []string
-	for _, step := range turn.Thinking {
+	for _, step := range turn.Reasoning {
 		step = strings.TrimSpace(step)
 		if step == "" {
 			continue
@@ -288,7 +297,7 @@ func populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) {
 		}
 		kind := tc.Kind
 		if kind == "" {
-			kind = agent.KindForAction(tc.Action, "file")
+			kind = compat.KindForAction(tc.Action, "file")
 		}
 		tools = append(tools, ToolCall{
 			ID:      id,
@@ -308,7 +317,7 @@ func populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) {
 	}
 }
 
-func updateSyncedAssistantMessage(msg *Message, turn agent.SessionTurn) bool {
+func updateSyncedAssistantMessage(msg *Message, turn harness.SessionTurn) bool {
 	newText := strings.TrimSpace(turn.Text)
 	var oldTools []ToolCall
 	for _, it := range msg.Tools {
@@ -318,11 +327,11 @@ func updateSyncedAssistantMessage(msg *Message, turn agent.SessionTurn) bool {
 	}
 	oldThinking := msg.ReasoningSteps
 	toolsChanged := !syncedToolsEqual(oldTools, turn.Tools)
-	thinkingChanged := !syncedThinkingEqual(oldThinking, turn.Thinking)
+	thinkingChanged := !syncedThinkingEqual(oldThinking, turn.Reasoning)
 	if newText == msg.Text && !toolsChanged && !thinkingChanged {
 		return false
 	}
-	if len(newText) < len(msg.Text) && len(turn.Tools) <= len(oldTools) && len(turn.Thinking) <= len(oldThinking) && !toolsChanged && !thinkingChanged {
+	if len(newText) < len(msg.Text) && len(turn.Tools) <= len(oldTools) && len(turn.Reasoning) <= len(oldThinking) && !toolsChanged && !thinkingChanged {
 		return false
 	}
 	msg.Text = newText
@@ -330,7 +339,7 @@ func updateSyncedAssistantMessage(msg *Message, turn agent.SessionTurn) bool {
 	return true
 }
 
-func alignSessionTranscript(existing []Message, incoming []agent.SessionTurn) (int, bool) {
+func alignSessionTranscript(existing []Message, incoming []harness.SessionTurn) (int, bool) {
 	if len(existing) == 0 {
 		return 0, false
 	}
@@ -388,7 +397,7 @@ func alignSessionTranscript(existing []Message, incoming []agent.SessionTurn) (i
 	return j, updatedTail
 }
 
-func messageFromSessionTurn(turn agent.SessionTurn) *Message {
+func messageFromSessionTurn(turn harness.SessionTurn) *Message {
 	if turn.IsUser {
 		text := strings.TrimSpace(turn.Text)
 		if text == "" {
@@ -402,7 +411,7 @@ func messageFromSessionTurn(turn agent.SessionTurn) *Message {
 		}
 	}
 	text := strings.TrimSpace(turn.Text)
-	if text == "" && len(turn.Thinking) == 0 && len(turn.Tools) == 0 {
+	if text == "" && len(turn.Reasoning) == 0 && len(turn.Tools) == 0 {
 		return nil
 	}
 	msg := &Message{
@@ -419,7 +428,7 @@ func messageFromSessionTurn(turn agent.SessionTurn) *Message {
 // MergeSessionTurns aligns a canonical transcript with a CLI session snapshot,
 // preserving Cove-native metadata on existing turns, updating a trailing
 // TUI-synced assistant turn if it grew, and appending newly completed turns.
-func MergeSessionTurns(existing []Message, turns []agent.SessionTurn) ([]Message, bool) {
+func MergeSessionTurns(existing []Message, turns []harness.SessionTurn) ([]Message, bool) {
 	if len(turns) == 0 {
 		return existing, false
 	}
@@ -445,7 +454,7 @@ func MergeSessionTurns(existing []Message, turns []agent.SessionTurn) ([]Message
 
 // MessagesFromSessionTurns converts a complete CLI session transcript into
 // canonical transcript messages.
-func MessagesFromSessionTurns(turns []agent.SessionTurn) []Message {
+func MessagesFromSessionTurns(turns []harness.SessionTurn) []Message {
 	if len(turns) == 0 {
 		return nil
 	}
@@ -540,15 +549,20 @@ func (e *Engine) SyncTUISession(ctx context.Context, threadID string, in TUISync
 	sessionBound := false
 	titleChanged := false
 	var bumpedMessageIDs []string
-	if sid := strings.TrimSpace(in.SessionID); sid != "" && strings.TrimSpace(th.SessionID) == "" {
+	sessionID := firstNonEmptyStr(in.Transcript.Ref.ID, in.Ref.ID, in.SessionID)
+	turns := in.Turns
+	if len(in.Transcript.Turns) > 0 {
+		turns = in.Transcript.Turns
+	}
+	if sid := strings.TrimSpace(sessionID); sid != "" && strings.TrimSpace(th.SessionID) == "" {
 		if applyThreadSessionLocked(th, sid, false) {
 			changed = true
 			sessionBound = true
 		}
 	}
 	hadMessages := len(th.Messages) > 0
-	if len(in.Turns) > 0 {
-		merged, mergedChanged := MergeSessionTurns(th.Messages, in.Turns)
+	if len(turns) > 0 {
+		merged, mergedChanged := MergeSessionTurns(th.Messages, turns)
 		if mergedChanged {
 			oldByID := make(map[string]Message, len(th.Messages))
 			for _, m := range th.Messages {
@@ -663,7 +677,7 @@ func (e *Engine) ImportExternalThread(ctx context.Context, in ExternalThreadInpu
 		return Thread{}, err
 	}
 	modelLabel := firstNonEmptyStr(in.ModelLabel, string(selection.Model), adapter.Display().Label)
-	permissionMode := agent.PermissionMode(selection.PermissionMode)
+	permissionMode := harness.PermissionModeID(selection.PermissionMode)
 	updatedAt := in.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
@@ -883,16 +897,22 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 	if e == nil {
 		return Thread{}, errWorkspaceClosed
 	}
-	sessionID := strings.TrimSpace(in.SessionID)
+	sessionID := firstNonEmptyStr(in.Transcript.Ref.ID, in.Ref.ID, in.SessionID)
+	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return Thread{}, errors.New("session id is required")
 	}
-	adapter, err := e.resolveHarness(in.Provider)
+	providerRaw := firstNonEmptyStr(string(in.Transcript.Ref.Harness), string(in.Ref.Harness), in.Provider)
+	adapter, err := e.resolveHarness(providerRaw)
 	if err != nil {
 		return Thread{}, err
 	}
 	provider := adapter.ID()
-	msgs := MessagesFromSessionTurns(in.Turns)
+	turns := in.Turns
+	if len(in.Transcript.Turns) > 0 {
+		turns = in.Transcript.Turns
+	}
+	msgs := MessagesFromSessionTurns(turns)
 	if len(msgs) == 0 {
 		return Thread{}, errors.New("session transcript is empty")
 	}
@@ -900,7 +920,7 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 	if id == "" {
 		id = "th-" + randomHex(4)
 	}
-	title := strings.TrimSpace(in.Title)
+	title := firstNonEmptyStr(in.Title, in.Transcript.Title)
 	if title == "" {
 		for _, m := range msgs {
 			if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
@@ -921,7 +941,7 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 		return Thread{}, err
 	}
 	modelLabel := firstNonEmptyStr(in.ModelLabel, string(selection.Model), adapter.Display().Label)
-	permissionMode := agent.PermissionMode(selection.PermissionMode)
+	permissionMode := harness.PermissionModeID(selection.PermissionMode)
 	updatedAt := in.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()

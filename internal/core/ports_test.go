@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 	"cove/internal/harnessfixture"
 )
 
@@ -218,14 +218,14 @@ func TestEngineOutOfBandRoutingQueueSteerAndCanonicalApprovalID(t *testing.T) {
 }
 
 func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(_ context.Context, req harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		if req.Prompt == "ask" {
-			emit(agent.Event{Kind: agent.EventText, Text: "Which color?\n- [1] Red\n- [2] Blue"})
+			emit(compat.Event{Kind: compat.EventText, Text: "Which color?\n- [1] Red\n- [2] Blue"})
 		}
-		emit(agent.Event{Kind: agent.EventDone})
+		emit(compat.Event{Kind: compat.EventDone})
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableStartupRefresh: true,
@@ -271,7 +271,7 @@ func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
 		t.Fatalf("text question missing: %+v", msg)
 	}
 	if err := eng.AnswerQuestion(t.Context(), th.ID, msg.Questions[0].ID, AnswerQuestionInput{
-		Answers: []agent.QuestionAnswer{{Selected: []int{0}}},
+		Answers: []harness.QuestionAnswer{{Selected: []int{0}}},
 	}); err != nil {
 		t.Fatalf("AnswerQuestion: %v", err)
 	}
@@ -371,17 +371,17 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		observed []string
-		lastReq  agent.RunRequest
+		lastReq  harnessfixture.Request
 	)
-	runner := &captureRunner{onStart: func(req agent.RunRequest, onEvent func(agent.Event)) {
+	runner := &captureRunner{OnStart: func(req harnessfixture.Request, onEvent func(compat.Event)) {
 		mu.Lock()
 		lastReq = req
 		mu.Unlock()
-		onEvent(agent.Event{Kind: agent.EventUsage, Usage: &agent.UsageStats{InputTokens: 120, OutputTokens: 30, ContextUsed: 150, ContextWindow: 1000}})
-		onEvent(agent.Event{Kind: agent.EventSuggestions, Suggestions: []string{"next step"}})
-		onEvent(agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", Label: "watch"}}})
-		onEvent(agent.Event{Kind: agent.EventLog, Text: "log line"})
-		onEvent(agent.Event{Kind: agent.EventDone})
+		onEvent(compat.Event{Kind: compat.EventUsage, Usage: &harness.Usage{InputTokens: 120, OutputTokens: 30, ContextUsed: 150, ContextWindow: 1000}})
+		onEvent(compat.Event{Kind: compat.EventSuggestions, Suggestions: []string{"next step"}})
+		onEvent(compat.Event{Kind: compat.EventBackgroundTasks, Tasks: []harness.BackgroundTask{{ID: "bg-1", Label: "watch"}}})
+		onEvent(compat.Event{Kind: compat.EventLog, Text: "log line"})
+		onEvent(compat.Event{Kind: compat.EventDone})
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableStartupRefresh: true,
@@ -445,18 +445,7 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 	}
 }
 
-type captureRunner struct {
-	onStart func(req agent.RunRequest, onEvent func(agent.Event))
-}
-
-func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.onStart(req, onEvent)
-	}()
-	return agent.NewRunHandle(func() {}, done), nil
-}
+type captureRunner = harnessfixture.CaptureRunner
 
 func TestEngineUpdateQueueSendGuards(t *testing.T) {
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
@@ -496,7 +485,7 @@ func TestEngineUpdateQueueSendGuards(t *testing.T) {
 	eng.mu.Lock()
 	delete(eng.removingWorktrees, wtPath)
 	last := &eng.findThreadLocked("th-q").Messages[0]
-	last.Questions = []Questionnaire{{ID: "q-card", Items: []agent.QuestionItem{{Prompt: "Continue?"}}}}
+	last.Questions = []Questionnaire{{ID: "q-card", Items: []harness.QuestionItem{{Prompt: "Continue?"}}}}
 	eng.mu.Unlock()
 
 	if _, err := eng.UpdateQueue(t.Context(), "th-q", queued.ID, "send"); err != ErrQuestionPending {

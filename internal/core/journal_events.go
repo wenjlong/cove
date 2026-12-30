@@ -4,20 +4,20 @@ import (
 	"slices"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 )
 
 // legacyJournalRunRequest converts the neutral Engine request into the legacy
 // runner wire shape persisted by desktop background runs. This temporary seam
 // keeps journal/background-run JSON and the detached desktop service compatible
 // until #67/#68 migrate the journal contract.
-func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.TurnRequest) agent.RunRequest {
-	provider := agent.Provider(req.Session.Ref.Harness)
+func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.TurnRequest) JournalRunRequest {
+	provider := string(req.Session.Ref.Harness)
 	if adapter != nil {
-		provider = agent.Provider(adapter.ID())
+		provider = string(adapter.ID())
 	}
-	legacy := agent.RunRequest{
+	legacy := JournalRunRequest{
 		MonitorTasks:  true,
 		Provider:      provider,
 		WorktreePath:  req.WorkspaceDir,
@@ -25,7 +25,7 @@ func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.Tu
 		Model:         string(req.Model),
 		Effort:        string(req.Effort),
 		ServiceTier:   string(req.ServiceTier),
-		Mode:          agent.PermissionMode(req.PermissionMode),
+		Mode:          req.PermissionMode,
 		AddDirs:       slices.Clone(req.AddDirs),
 		ThreadID:      req.ThreadID,
 		ContextWindow: string(req.ContextWindow),
@@ -62,30 +62,30 @@ func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.Tu
 	return legacy
 }
 
-func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
+func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 	switch ev.Kind {
-	case agent.EventSession:
+	case compat.EventSession:
 		if ev.SessionID == "" {
 			return nil
 		}
 		return harness.SessionBound{Session: harness.SessionRef{Harness: adapterID, ID: ev.SessionID}}
-	case agent.EventSessionInfo:
+	case compat.EventSessionInfo:
 		var session *harness.SessionRef
 		if ev.SessionID != "" {
 			ref := harness.SessionRef{Harness: adapterID, ID: ev.SessionID}
 			session = &ref
 		}
 		return harness.SessionInfo{Session: session, Title: ev.SessionTitle}
-	case agent.EventThinking:
+	case compat.EventThinking:
 		return harness.ReasoningDelta{BlockID: ev.BlockID, Text: ev.Text, Replace: ev.ReplaceBlock}
-	case agent.EventText:
+	case compat.EventText:
 		return harness.TextDelta{TextID: ev.TextID, BlockID: ev.BlockID, Text: ev.Text, Replace: ev.ReplaceBlock}
-	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
+	case compat.EventToolStart, compat.EventToolUpdate, compat.EventToolEnd:
 		phase := harness.ToolStarted
 		switch ev.Kind {
-		case agent.EventToolUpdate:
+		case compat.EventToolUpdate:
 			phase = harness.ToolUpdated
-		case agent.EventToolEnd:
+		case compat.EventToolEnd:
 			phase = harness.ToolFinished
 		}
 		return harness.ToolEvent{
@@ -106,11 +106,11 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 			Failed:   ev.ToolError,
 			Images:   slices.Clone(ev.ToolImages),
 		}
-	case agent.EventToolDiscard:
+	case compat.EventToolDiscard:
 		return harness.ToolDiscarded{ID: ev.ToolID}
-	case agent.EventPlan:
+	case compat.EventPlan:
 		return harness.PlanUpdated{Steps: slices.Clone(ev.PlanSteps)}
-	case agent.EventQuestions:
+	case compat.EventQuestions:
 		refID := firstNonEmptyStr(ev.QuestionID, ev.AsyncQuestionID)
 		if len(ev.Questions) == 0 {
 			if ev.QuestionRequest != nil {
@@ -131,18 +131,18 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 				Items:     slices.Clone(ev.Questions),
 			},
 		}}
-	case agent.EventUsage:
+	case compat.EventUsage:
 		if ev.Usage == nil {
 			return nil
 		}
 		return harness.UsageUpdated{Usage: harness.Usage(*ev.Usage)}
-	case agent.EventStatus:
+	case compat.EventStatus:
 		args := make(map[string]any, len(ev.StatusArgs))
 		for k, v := range ev.StatusArgs {
 			args[k] = v
 		}
 		return harness.StatusNote{Key: ev.StatusKey, Args: args, Text: ev.Text}
-	case agent.EventApproval:
+	case compat.EventApproval:
 		params := make([]harness.ApprovalParam, 0, len(ev.ApprovalParams)+2)
 		hasTool, hasCommand := false, false
 		for _, param := range ev.ApprovalParams {
@@ -165,11 +165,11 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 		var options []harness.ApprovalDecision
 		for _, decision := range ev.ApprovalOptions {
 			switch decision {
-			case agent.ApprovalAllowOnce:
+			case compat.ApprovalAllowOnce:
 				options = append(options, harness.ApprovalAllowOnce)
-			case agent.ApprovalAllowAlways:
+			case compat.ApprovalAllowAlways:
 				options = append(options, harness.ApprovalAllowAlways)
-			case agent.ApprovalDeny:
+			case compat.ApprovalDeny:
 				options = append(options, harness.ApprovalDeny)
 			}
 		}
@@ -186,9 +186,9 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 				Options:  options,
 			},
 		}}
-	case agent.EventLog:
+	case compat.EventLog:
 		return harness.LogEntry{Name: string(adapterID), Level: "info", Text: ev.Text}
-	case agent.EventCommands:
+	case compat.EventCommands:
 		commands := make([]harness.Command, 0, len(ev.Commands))
 		for _, command := range ev.Commands {
 			trigger := strings.TrimSpace(command.Trigger)
@@ -204,9 +204,9 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 			})
 		}
 		return harness.CommandsChanged{Commands: commands}
-	case agent.EventSuggestions:
+	case compat.EventSuggestions:
 		return harness.SuggestionsUpdated{Suggestions: slices.Clone(ev.Suggestions)}
-	case agent.EventSessionConfig:
+	case compat.EventSessionConfig:
 		out := harness.SessionConfigChanged{Session: harness.SessionRef{Harness: adapterID, ID: ev.SessionID}}
 		if ev.SessionConfig == nil {
 			return out
@@ -247,9 +247,9 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 			}
 		}
 		return out
-	case agent.EventBackgroundTasks:
+	case compat.EventBackgroundTasks:
 		return harness.BackgroundTasksChanged{Tasks: slices.Clone(ev.Tasks)}
-	case agent.EventGoal:
+	case compat.EventGoal:
 		var session *harness.SessionRef
 		if ev.SessionID != "" {
 			ref := harness.SessionRef{Harness: adapterID, ID: ev.SessionID}
@@ -261,7 +261,7 @@ func legacyEventToHarness(adapterID harness.ID, ev agent.Event) harness.Event {
 			goal = &copied
 		}
 		return harness.GoalChanged{Session: session, Goal: goal, Err: ev.Err}
-	case agent.EventGoalFallback:
+	case compat.EventGoalFallback:
 		return harness.GoalUnsupported{Command: ev.Text}
 	}
 	return nil
@@ -290,13 +290,13 @@ func legacySteerInputCompat(prompt string, attachments []harness.Attachment) (st
 	return prompt, images, true
 }
 
-func legacyTurnOutcomeCompat(outcome agent.TurnOutcome) harness.Outcome {
+func legacyTurnOutcomeCompat(outcome compat.TurnOutcome) harness.Outcome {
 	switch outcome {
-	case agent.TurnCancelled:
+	case compat.TurnCancelled:
 		return harness.OutcomeCancelled
-	case agent.TurnInterrupted:
+	case compat.TurnInterrupted:
 		return harness.OutcomeInterrupted
-	case agent.TurnFailed:
+	case compat.TurnFailed:
 		return harness.OutcomeFailed
 	default:
 		return ""

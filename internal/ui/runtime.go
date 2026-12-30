@@ -45,7 +45,8 @@ func (a *App) PrepareLiveWorkspace() {
 // desktop app never shows mock data, discovers real Git worktrees, and starts
 // the host/registry-owned loopback hook transport. Headless UI tests omit this call.
 func (a *App) EnableLiveRuntime() {
-	a.listSessions = agent.ListLocalSessions
+	a.listSessions = a.listRegistryNativeSessions
+	a.loadSessionTranscript = a.loadRegistrySessionTranscript
 	a.clearDemoData()
 	if a.Runner == nil {
 		runner := agent.NewExecRunner()
@@ -323,7 +324,7 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 	if len(modes) == 0 {
 		return
 	}
-	permissions := core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
+	permissions := convertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
 	sentExtra := extraThreadID == ""
 	ws := a.workspaceMutator()
 	for _, th := range a.threads() {

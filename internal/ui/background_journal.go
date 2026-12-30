@@ -95,7 +95,7 @@ func (j *backgroundRunJournal) AcceptsNewTurns() bool {
 	return j.app.usingBackgroundClient() && j.hasClient()
 }
 
-func (j *backgroundRunJournal) Submit(ctx context.Context, id string, req agent.RunRequest) error {
+func (j *backgroundRunJournal) Submit(ctx context.Context, id string, req core.JournalRunRequest) error {
 	client := j.currentClient()
 	if j == nil || client == nil {
 		return errors.New("background run client unavailable")
@@ -107,16 +107,49 @@ func (j *backgroundRunJournal) Submit(ctx context.Context, id string, req agent.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := client.Start(ctx, id, remote.DesktopRunRequest{RunRequest: req, Baseline: &baseline})
+	legacy := legacyRunRequestFromJournal(req)
+	err := client.Start(ctx, id, remote.DesktopRunRequest{RunRequest: legacy, Baseline: &baseline})
 	if errors.Is(err, remote.ErrDesktopStartUnknown) {
 		return nil
 	}
 	return err
 }
 
+// legacyRunRequestFromJournal converts the neutral Engine journal request into
+// the historical desktop-run wire DTO without changing its JSON field names.
+func legacyRunRequestFromJournal(req core.JournalRunRequest) agent.RunRequest {
+	return agent.RunRequest{
+		GoalResearch:           req.GoalResearch,
+		SessionGoal:            req.SessionGoal,
+		MonitorTasks:           req.MonitorTasks,
+		Provider:               agent.Provider(req.Provider),
+		WorktreePath:           req.WorktreePath,
+		Prompt:                 req.Prompt,
+		Images:                 req.Images,
+		Files:                  req.Files,
+		SessionID:              req.SessionID,
+		ForkSession:            req.ForkSession,
+		Model:                  req.Model,
+		ServiceTier:            req.ServiceTier,
+		Effort:                 req.Effort,
+		Mode:                   agent.PermissionMode(req.Mode),
+		AddDirs:                req.AddDirs,
+		WebSearch:              req.WebSearch,
+		HookURL:                req.HookURL,
+		ThreadID:               req.ThreadID,
+		MCPServers:             req.MCPServers,
+		AuthMode:               req.AuthMode,
+		Environment:            req.Environment,
+		HandoffSnapshot:        req.HandoffSnapshot,
+		RequireResume:          req.RequireResume,
+		SessionCacheGeneration: req.SessionCacheGeneration,
+		ContextWindow:          req.ContextWindow,
+	}
+}
+
 // captureBaseline snapshots git state before the detached run starts so the
 // service request carries the same turn diff baseline as foreground turns.
-func (j *backgroundRunJournal) captureBaseline(ctx context.Context, req agent.RunRequest) core.JournalDiffBaseline {
+func (j *backgroundRunJournal) captureBaseline(ctx context.Context, req core.JournalRunRequest) core.JournalDiffBaseline {
 	baseline := core.JournalDiffBaseline{StartedAt: time.Now().UTC()}
 	if j == nil || j.app == nil || req.WorktreePath == "" {
 		return baseline

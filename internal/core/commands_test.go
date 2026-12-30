@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
+	"cove/internal/harness/compat"
 	"cove/internal/harnessfixture"
 )
 
@@ -16,7 +17,7 @@ func TestThreadJSONProjectsAdapterCommandsWithoutMutatingRawList(t *testing.T) {
 	th := Thread{
 		ID:                "th-json",
 		Provider:          "claude",
-		AvailableCommands: []agent.SlashCommand{{Name: "deploy", Description: "Deploy"}},
+		AvailableCommands: []compat.SlashCommand{{Name: "deploy", Description: "Deploy"}},
 	}
 	data, err := json.Marshal(th)
 	if err != nil {
@@ -47,16 +48,16 @@ func TestThreadJSONProjectsAdapterCommandsWithoutMutatingRawList(t *testing.T) {
 func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
-	runner := &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) {
-		emit(agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{
+	runner := &captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) {
+		emit(compat.Event{Kind: compat.EventCommands, Commands: []compat.SlashCommand{
 			{Name: "skill:review-pr", Description: "Review a PR", Trigger: "@"},
 			{Name: "deploy", Description: "Deploy preview"},
 		}})
-		emit(agent.Event{Kind: agent.EventUsage, Usage: &agent.UsageStats{
+		emit(compat.Event{Kind: compat.EventUsage, Usage: &harness.Usage{
 			InputTokens: 80, OutputTokens: 20, TotalTokens: 100,
 			ContextUsed: 1200, ContextWindow: 64000, CostUSD: 0.01,
 		}})
-		emit(agent.Event{Kind: agent.EventDone})
+		emit(compat.Event{Kind: compat.EventDone})
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
@@ -80,7 +81,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -129,7 +130,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	if err := config.SaveIndex(prefsPath, loaded); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
+	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -149,7 +150,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -183,7 +184,7 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -204,16 +205,16 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
 	sendEmpty := false
-	runner := &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) {
+	runner := &captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) {
 		if sendEmpty {
-			emit(agent.Event{Kind: agent.EventCommands})
+			emit(compat.Event{Kind: compat.EventCommands})
 		} else {
-			emit(agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{
+			emit(compat.Event{Kind: compat.EventCommands, Commands: []compat.SlashCommand{
 				{Name: "skill:release", Description: "Release notes", Trigger: "@"},
 				{Name: "deploy", Description: "Deploy preview"},
 			}})
 		}
-		emit(agent.Event{Kind: agent.EventDone})
+		emit(compat.Event{Kind: compat.EventDone})
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,

@@ -12,6 +12,7 @@ import (
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/extsync"
+	"cove/internal/harness"
 )
 
 func TestExternalSyncUIFlowLightAndDark(t *testing.T) {
@@ -134,7 +135,7 @@ func TestSessionImportUIFlowLightAndDark(t *testing.T) {
 			app.clearDemoData()
 			app.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
 			app.EnabledAgents[ProviderCodex] = true
-			app.listSessions = agent.ListLocalSessions
+			useProductionSessionRegistry(t, app)
 			app.OpenSettings()
 			app.SettingsSection = settingsSecAgents
 			app.SettingsSearch = "Codex"
@@ -209,8 +210,8 @@ func TestFailedTUICaptureKeepsCommittedTranscriptAndShowsFeedback(t *testing.T) 
 				return th.Status == StatusRunning && len(th.Messages) == 4
 			})
 			app.pendingToast = ""
-			changed, sessionBound, titleChanged := app.applySyncedTranscript(th, agent.SessionTranscript{
-				SessionID: "mock-session-fail",
+			changed, sessionBound, titleChanged := app.applySyncedTranscript(th, harness.SessionTranscript{
+				Ref: harness.SessionRef{ID: "mock-session-fail"},
 				Turns: []agent.SessionTurn{
 					{IsUser: true, Text: "Stale TUI turn"},
 					{IsUser: false, Text: "Stale TUI reply"},
@@ -340,9 +341,14 @@ func TestFailedSessionImportShowsFeedbackAndAddsNoThread(t *testing.T) {
 				t.Fatalf("close engine: %v", err)
 			}
 			app.pendingToast = ""
-			sessions, err := agent.ListLocalSessions(context.Background(), agent.ProviderCodex)
+			useProductionSessionRegistry(t, app)
+			adapter, resolveErr := app.resolveNativeSessionAdapter(harness.ID(agent.ProviderCodex))
+			if resolveErr != nil {
+				t.Fatalf("resolve codex adapter: %v", resolveErr)
+			}
+			sessions, err := adapter.ListNativeSessions(context.Background(), harness.NativeSessionQuery{})
 			if err != nil || len(sessions) != 1 {
-				t.Fatalf("ListLocalSessions = %+v, %v", sessions, err)
+				t.Fatalf("ListNativeSessions = %+v, %v", sessions, err)
 			}
 			app.history = historyImport{
 				provider: ProviderCodex,

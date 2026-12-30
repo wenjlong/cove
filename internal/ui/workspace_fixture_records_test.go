@@ -67,7 +67,7 @@ func fixtureThreadRecord(a *App, th *Thread) core.Thread {
 	var permissions []core.PermissionOption
 	if a != nil {
 		if catalog := a.modeCatalog(th.Provider, a.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
-			permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), a.t)
+			permissions = convertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), a.t)
 		}
 	}
 	return core.Thread{

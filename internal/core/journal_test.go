@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
+	"cove/internal/harness/compat"
 	"cove/internal/harnessfixture"
 )
 
@@ -38,7 +39,7 @@ func newSyntheticJournal() *syntheticJournal {
 	}
 }
 
-func (j *syntheticJournal) Submit(_ context.Context, id string, _ agent.RunRequest) error {
+func (j *syntheticJournal) Submit(_ context.Context, id string, _ JournalRunRequest) error {
 	j.mu.Lock()
 	j.submits = append(j.submits, id)
 	j.mu.Unlock()
@@ -125,18 +126,18 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 	questionRelease := make(chan struct{})
 	steerRelease := make(chan struct{})
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "working"}})
-		emit(JournalEvent{Agent: &agent.Event{
-			Kind: agent.EventApproval, ApprovalID: "replay-approval", ApprovalHeadline: "Run replay check",
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "working"}})
+		emit(JournalEvent{Agent: &compat.Event{
+			Kind: compat.EventApproval, ApprovalID: "replay-approval", ApprovalHeadline: "Run replay check",
 			ToolID: "tool-1", ToolLabel: "Bash", ToolCommand: "echo replay",
 		}})
 		<-approvalRelease
-		emit(JournalEvent{ApprovalID: "replay-approval", Decision: agent.ApprovalAllowOnce})
+		emit(JournalEvent{ApprovalID: "replay-approval", Decision: compat.ApprovalAllowOnce})
 		emit(JournalEvent{
-			Agent: &agent.Event{
-				Kind: agent.EventQuestions, QuestionID: "replay-question", Questions: []agent.QuestionItem{{
+			Agent: &compat.Event{
+				Kind: compat.EventQuestions, QuestionID: "replay-question", Questions: []harness.QuestionItem{{
 					Prompt: "Which shape?", Required: true,
-					Options: []agent.QuestionOption{{Number: 1, Label: "Circle"}, {Number: 2, Label: "Square"}},
+					Options: []harness.QuestionOption{{Number: 1, Label: "Circle"}, {Number: 2, Label: "Square"}},
 				}},
 			},
 			StructuredQuestion: true,
@@ -144,13 +145,13 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 		<-questionRelease
 		emit(JournalEvent{
 			QuestionID:    "replay-question",
-			Answers:       []agent.QuestionAnswer{{Selected: []int{1}}},
+			Answers:       []harness.QuestionAnswer{{Selected: []int{1}}},
 			QuestionReply: true,
 		})
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " done"}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: " done"}})
 		emit(JournalEvent{Steered: &JournalSteer{ID: "steer-ack", Text: "steer ack"}})
 		<-steerRelease
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventDone}})
 	}
 
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
@@ -241,11 +242,11 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 func TestJournalSteerActionAndLocalTranscriptMatchForegroundSteer(t *testing.T) {
 	journal := newSyntheticJournal()
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "first"}})
 		action := <-journal.steerGate
 		emit(JournalEvent{Steered: &JournalSteer{ID: action.Steer.ID, Text: action.Steer.Text}})
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "after steer"}})
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "after steer"}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventDone}})
 	}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
@@ -290,7 +291,7 @@ func TestJournalCancelSendsCancelActionAndKeepsTranscriptReady(t *testing.T) {
 	journal := newSyntheticJournal()
 	release := make(chan struct{})
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "working"}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "working"}})
 		<-release
 	}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
@@ -349,18 +350,18 @@ func TestJournalNewTurnsRequirePreferenceWhileRecoveryStillUsesJournal(t *testin
 		t.Fatal(err)
 	}
 	journal := &gatedSyntheticJournal{syntheticJournal: newSyntheticJournal()}
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			emit(agent.Event{Kind: agent.EventText, Text: "local reply"})
-			emit(agent.Event{Kind: agent.EventDone})
+			emit(compat.Event{Kind: compat.EventText, Text: "local reply"})
+			emit(compat.Event{Kind: compat.EventDone})
 		}()
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "recovered"}})
-		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "recovered"}})
+		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventDone}})
 	}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,

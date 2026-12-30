@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"cove/internal/agent"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo"
 )
@@ -16,7 +17,7 @@ type historyImport struct {
 	provider       Provider
 	pending        []Provider
 	busy, choosing bool
-	sessions       []agent.LocalSession
+	sessions       []harness.NativeSessionSummary
 	selected       map[string]bool
 }
 
@@ -74,7 +75,7 @@ func (a *App) startHistoryImport(p Provider, manual bool) {
 	a.markSettings()
 	ctx := a.lifecycleContext()
 	go func() {
-		sessions, err := list(ctx, agent.Provider(p))
+		sessions, err := list(ctx, harness.ID(p))
 		if ctx.Err() != nil {
 			return
 		}
@@ -94,7 +95,7 @@ func (a *App) startHistoryImport(p Provider, manual bool) {
 				a.savePreferences()
 			}
 			existing := a.existingSessions(p)
-			sessions = slices.DeleteFunc(sessions, func(s agent.LocalSession) bool { return existing[s.ID] })
+			sessions = slices.DeleteFunc(sessions, func(s harness.NativeSessionSummary) bool { return existing[s.Ref.ID] })
 			if len(sessions) == 0 {
 				if manual {
 					a.toast(a.t("history.empty"))
@@ -115,9 +116,9 @@ func (a *App) importSessions() {
 	if h.busy {
 		return
 	}
-	var chosen []agent.LocalSession
+	var chosen []harness.NativeSessionSummary
 	for _, s := range h.sessions {
-		if !h.choosing || h.selected[s.ID] {
+		if !h.choosing || h.selected[s.Ref.ID] {
 			chosen = append(chosen, s)
 		}
 	}
@@ -130,7 +131,21 @@ func (a *App) importSessions() {
 	a.markSettings()
 	ctx := a.lifecycleContext()
 	go func() {
-		loaded := agent.LoadLocalSessions(ctx, chosen)
+		type loadedSession struct {
+			Summary    harness.NativeSessionSummary
+			Transcript harness.SessionTranscript
+		}
+		loaded := make([]loadedSession, 0, len(chosen))
+		for _, summary := range chosen {
+			if ctx.Err() != nil {
+				return
+			}
+			tr, exportErr := a.exportNativeSession(ctx, summary.Ref)
+			if exportErr != nil || len(tr.Turns) == 0 {
+				continue
+			}
+			loaded = append(loaded, loadedSession{Summary: summary, Transcript: tr})
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -139,24 +154,26 @@ func (a *App) importSessions() {
 			seen := a.existingSessions(p)
 			added := 0
 			for _, item := range loaded {
-				s := item.Session
-				if seen[s.ID] {
+				summary := item.Summary
+				if seen[summary.Ref.ID] {
 					continue
 				}
-				seen[s.ID] = true
+				seen[summary.Ref.ID] = true
 				modelID := a.defaultModelIDFor(p)
 				effort := a.defaultEffortFor(p)
 				out, err := a.workspaceMutator().ImportLocalSession(context.Background(), core.LocalSessionImportInput{
+					Ref:            item.Transcript.Ref,
+					Transcript:     item.Transcript,
 					ID:             a.nextID("th"),
 					Title:          item.Transcript.Title,
 					Provider:       string(p),
-					SessionID:      s.ID,
-					ImportedDir:    s.Dir,
+					SessionID:      summary.Ref.ID,
+					ImportedDir:    summary.WorkspaceDir,
 					ModelID:        modelID,
 					ModelLabel:     a.composerModelLabel(p, modelID, effort, false),
 					Effort:         effort,
 					PermissionMode: string(a.defaultModeFor(p)),
-					UpdatedAt:      s.Updated,
+					UpdatedAt:      summary.UpdatedAt,
 					Turns:          item.Transcript.Turns,
 				})
 				if err != nil {

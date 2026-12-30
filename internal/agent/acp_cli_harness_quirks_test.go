@@ -833,8 +833,8 @@ func TestACPLILegacyInteractionsHandoffAndExport(t *testing.T) {
 			Turns: []SessionTurn{
 				{IsUser: true, Text: "Hello exported synthetic"},
 				{
-					Text:     "Done exported synthetic",
-					Thinking: []string{"export reasoning"},
+					Text:      "Done exported synthetic",
+					Reasoning: []string{"export reasoning"},
 					Tools: []SessionToolCall{{
 						ID: "tool-1", Kind: "command", Action: ToolActionCommand,
 						Target: "echo export", Summary: "Run echo", Label: "Command", Detail: "output",

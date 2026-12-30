@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 )
 
 // RunJournal keeps ownership of the provider process independent of the current
 // workspace reader. Cancelling Watch must never cancel the provider turn.
 type RunJournal interface {
-	Submit(context.Context, string, agent.RunRequest) error
+	Submit(context.Context, string, JournalRunRequest) error
 	ReadRun(context.Context, string, *config.SavedAgentRun, func(JournalEvent)) error
 	Action(context.Context, string, JournalAction) error
 	Acknowledge(string)
@@ -41,15 +41,15 @@ func journalForNewTurns(j RunJournal) RunJournal {
 
 // JournalEvent is one frame of a background run's replayable agent stream.
 type JournalEvent struct {
-	Agent              *agent.Event           `json:"agent,omitempty"`
-	ApprovalID         string                 `json:"approval_id,omitempty"`
-	Decision           agent.ApprovalDecision `json:"decision,omitempty"`
-	QuestionID         string                 `json:"question_id,omitempty"`
-	Answers            []agent.QuestionAnswer `json:"answers,omitempty"`
-	QuestionReply      bool                   `json:"question_reply,omitempty"`
-	StructuredQuestion bool                   `json:"structured_question,omitempty"`
-	Steered            *JournalSteer          `json:"steered,omitempty"`
-	Baseline           *JournalDiffBaseline   `json:"baseline,omitempty"`
+	Agent              *compat.Event            `json:"agent,omitempty"`
+	ApprovalID         string                   `json:"approval_id,omitempty"`
+	Decision           compat.ApprovalDecision  `json:"decision,omitempty"`
+	QuestionID         string                   `json:"question_id,omitempty"`
+	Answers            []harness.QuestionAnswer `json:"answers,omitempty"`
+	QuestionReply      bool                     `json:"question_reply,omitempty"`
+	StructuredQuestion bool                     `json:"structured_question,omitempty"`
+	Steered            *JournalSteer            `json:"steered,omitempty"`
+	Baseline           *JournalDiffBaseline     `json:"baseline,omitempty"`
 }
 
 type JournalDiffBaseline struct {
@@ -67,24 +67,24 @@ type JournalSteer struct {
 
 // JournalAction controls a run owned by the desktop's local serve process.
 type JournalAction struct {
-	StopTask   string                 `json:"stop_task,omitempty"`
-	ApprovalID string                 `json:"approval_id,omitempty"`
-	Decision   agent.ApprovalDecision `json:"decision,omitempty"`
-	QuestionID string                 `json:"question_id,omitempty"`
-	Answers    []agent.QuestionAnswer `json:"answers,omitempty"`
-	Answer     string                 `json:"answer,omitempty"`
-	Cancel     bool                   `json:"cancel,omitempty"`
-	Prompt     string                 `json:"prompt,omitempty"`
-	Images     []string               `json:"images,omitempty"`
-	Steer      *JournalSteer          `json:"steer,omitempty"`
+	StopTask   string                   `json:"stop_task,omitempty"`
+	ApprovalID string                   `json:"approval_id,omitempty"`
+	Decision   compat.ApprovalDecision  `json:"decision,omitempty"`
+	QuestionID string                   `json:"question_id,omitempty"`
+	Answers    []harness.QuestionAnswer `json:"answers,omitempty"`
+	Answer     string                   `json:"answer,omitempty"`
+	Cancel     bool                     `json:"cancel,omitempty"`
+	Prompt     string                   `json:"prompt,omitempty"`
+	Images     []string                 `json:"images,omitempty"`
+	Steer      *JournalSteer            `json:"steer,omitempty"`
 }
 
-func newJournalRun(req agent.RunRequest, started time.Time) *config.SavedAgentRun {
+func newJournalRun(req JournalRunRequest, started time.Time) *config.SavedAgentRun {
 	data, _ := json.Marshal(req)
 	return &config.SavedAgentRun{ID: randomHex(16), StartedAt: started, Request: data}
 }
 
-func setJournalRunRequest(saved *config.SavedAgentRun, req agent.RunRequest) {
+func setJournalRunRequest(saved *config.SavedAgentRun, req JournalRunRequest) {
 	if saved == nil {
 		return
 	}
@@ -159,28 +159,35 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 		}
 		return journal.Action(ctx, id, a) == nil
 	}
-	run.journalHandle = agent.NewInteractiveRunHandle(func() {
-		if journal != nil {
-			_ = journal.Action(context.Background(), id, JournalAction{Cancel: true})
-		}
-	}, done, func(key string, decision agent.ApprovalDecision) bool {
-		return action(JournalAction{ApprovalID: key, Decision: decision})
-	}).WithUserInputResolver(func(key, text string) bool {
-		return action(JournalAction{QuestionID: key, Answer: text})
-	}).WithSteer(func(prompt string, images []string) bool {
-		if strings.TrimSpace(prompt) == "" {
-			return false
-		}
-		return action(JournalAction{
-			Steer:  &JournalSteer{ID: "steer-" + randomHex(8), Text: prompt},
-			Prompt: prompt,
-			Images: slices.Clone(images),
-		})
-	}).WithSteerCheck(func() bool {
-		return journal != nil && ctx.Err() == nil
-	}).WithTaskStop(func(taskID string) bool {
-		return taskID != "" && action(JournalAction{StopTask: taskID})
-	})
+	run.journalHandle = &journalRunHandle{
+		cancel: func() {
+			if journal != nil {
+				_ = journal.Action(context.Background(), id, JournalAction{Cancel: true})
+			}
+		},
+		resolveApproval: func(key string, decision compat.ApprovalDecision) bool {
+			return action(JournalAction{ApprovalID: key, Decision: decision})
+		},
+		resolveUserInput: func(key, text string) bool {
+			return action(JournalAction{QuestionID: key, Answer: text})
+		},
+		steer: func(prompt string, images []string) bool {
+			if strings.TrimSpace(prompt) == "" {
+				return false
+			}
+			return action(JournalAction{
+				Steer:  &JournalSteer{ID: "steer-" + randomHex(8), Text: prompt},
+				Prompt: prompt,
+				Images: slices.Clone(images),
+			})
+		},
+		canSteer: func() bool {
+			return journal != nil && ctx.Err() == nil
+		},
+		stopTask: func(taskID string) bool {
+			return taskID != "" && action(JournalAction{StopTask: taskID})
+		},
+	}
 	go func() {
 		defer e.bgWG.Done()
 		defer run.cancel()
@@ -198,12 +205,12 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 				ev := *frame.Agent
 				if frame.StructuredQuestion {
 					questionID := ev.QuestionID
-					responder := journalQuestion(func(answers []agent.QuestionAnswer) bool {
+					responder := journalQuestion(func(answers []harness.QuestionAnswer) bool {
 						return action(JournalAction{QuestionID: questionID, Answers: answers})
 					})
 					e.mu.Lock()
 					if run.journalQuestions == nil {
-						run.journalQuestions = map[string]agent.QuestionResponder{}
+						run.journalQuestions = map[string]compat.QuestionResponder{}
 					}
 					run.journalQuestions[questionID] = responder
 					e.mu.Unlock()
@@ -220,11 +227,11 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 					adapterID = resolved.ID()
 				}
 				switch ev.Kind {
-				case agent.EventError:
+				case compat.EventError:
 					e.applyJournalLegacyError(threadID, messageID, ev.Err, ev.Outcome)
-				case agent.EventDone:
+				case compat.EventDone:
 					e.applyJournalLegacyDone(threadID, messageID, run, ev)
-				case agent.EventTurnCompleted:
+				case compat.EventTurnCompleted:
 				default:
 					if converted := legacyEventToHarness(adapterID, ev); converted != nil {
 						e.applyEngineEvent(threadID, messageID, converted)
@@ -241,13 +248,13 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 			e.mu.RLock()
 			messageID := run.messageID
 			e.mu.RUnlock()
-			e.applyJournalLegacyError(threadID, messageID, err.Error(), agent.TurnFailed)
+			e.applyJournalLegacyError(threadID, messageID, err.Error(), compat.TurnFailed)
 		}
 		e.finishTurn(threadID, run)
 	}()
 }
 
-func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, outcome agent.TurnOutcome) {
+func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, outcome compat.TurnOutcome) {
 	e.mu.Lock()
 	if e.activeRuns[threadID] == nil || e.activeRuns[threadID].messageID != messageID {
 		e.mu.Unlock()
@@ -294,7 +301,7 @@ func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, ou
 	e.mu.Unlock()
 }
 
-func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeRun, ev agent.Event) {
+func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeRun, ev compat.Event) {
 	e.mu.Lock()
 	if e.activeRuns[threadID] != run || run.messageID != messageID {
 		e.mu.Unlock()
@@ -316,10 +323,45 @@ func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeR
 	e.mu.Unlock()
 }
 
-type journalQuestion func([]agent.QuestionAnswer) bool
+type journalRunHandle struct {
+	cancel           func()
+	resolveApproval  func(string, compat.ApprovalDecision) bool
+	resolveUserInput func(string, string) bool
+	steer            func(string, []string) bool
+	canSteer         func() bool
+	stopTask         func(string) bool
+}
 
-func (q journalQuestion) Pending() bool                       { return true }
-func (q journalQuestion) Reply(a []agent.QuestionAnswer) bool { return q(a) }
+func (h *journalRunHandle) Cancel() {
+	if h != nil && h.cancel != nil {
+		h.cancel()
+	}
+}
+
+func (h *journalRunHandle) ResolveApproval(id string, decision compat.ApprovalDecision) bool {
+	return h != nil && h.resolveApproval != nil && h.resolveApproval(id, decision)
+}
+
+func (h *journalRunHandle) ResolveUserInput(id, answer string) bool {
+	return h != nil && h.resolveUserInput != nil && h.resolveUserInput(id, answer)
+}
+
+func (h *journalRunHandle) Steer(prompt string, images []string) bool {
+	return h != nil && h.steer != nil && h.steer(prompt, images)
+}
+
+func (h *journalRunHandle) CanSteer() bool {
+	return h != nil && h.steer != nil && (h.canSteer == nil || h.canSteer())
+}
+
+func (h *journalRunHandle) StopTask(id string) bool {
+	return id != "" && h != nil && h.stopTask != nil && h.stopTask(id)
+}
+
+type journalQuestion func([]harness.QuestionAnswer) bool
+
+func (q journalQuestion) Pending() bool                         { return true }
+func (q journalQuestion) Reply(a []harness.QuestionAnswer) bool { return q(a) }
 
 func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame JournalEvent) {
 	type publishedEvent struct {
@@ -358,9 +400,9 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 	if frame.ApprovalID != "" {
 		decision := "approved"
 		switch frame.Decision {
-		case agent.ApprovalDeny:
+		case compat.ApprovalDeny:
 			decision = "denied"
-		case agent.ApprovalAllowAlways:
+		case compat.ApprovalAllowAlways:
 			decision = "always_allowed"
 		}
 		for _, a := range e.approvals {

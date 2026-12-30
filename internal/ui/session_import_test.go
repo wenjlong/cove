@@ -11,6 +11,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -37,10 +38,10 @@ func TestSessionImportSettings(t *testing.T) {
 			t.Cleanup(a.Close)
 			a.PrefsPath = filepath.Join(root, "prefs.json")
 			a.clearDemoData()
+			useProductionSessionRegistry(t, a)
 			setTestThreads(a, &Thread{ID: "existing", Provider: ProviderCodex, Workspace: WorkspaceWorktree, SessionID: "mock-3", WorktreePath: root}, &Thread{ID: "other", Provider: ProviderClaude, Workspace: WorkspaceQuick, SessionID: "mock-2"})
 			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}, agent.ProviderClaude: {Installed: true}}
 			a.EnabledAgents[ProviderCodex] = false
-			a.listSessions = agent.ListLocalSessions
 			a.OpenSettings()
 			a.SettingsSection = settingsSecAgents
 			a.SettingsSearch = "Codex"
@@ -177,11 +178,11 @@ func TestSessionImportFirstEnableQueue(t *testing.T) {
 	defer a.Close()
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}, agent.ProviderCodex: {Installed: true}, agent.ProviderPi: {Installed: true}}
 	a.EnabledAgents[ProviderPi] = true
-	a.listSessions = func(_ context.Context, p agent.Provider) ([]agent.LocalSession, error) {
-		if p == agent.ProviderClaude {
+	a.listSessions = func(_ context.Context, id harness.ID) ([]harness.NativeSessionSummary, error) {
+		if id == "claude" {
 			return nil, nil
 		}
-		return []agent.LocalSession{{ID: "mock", Title: "Sample"}}, nil
+		return []harness.NativeSessionSummary{{Ref: harness.SessionRef{Harness: id, ID: "mock"}, Title: "Sample"}}, nil
 	}
 	a.offerHistory(ProviderClaude)
 	a.offerHistory(ProviderCodex)

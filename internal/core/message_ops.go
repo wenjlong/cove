@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/harness"
 )
 
@@ -69,7 +68,7 @@ func (e *Engine) stageMessageAttachments(in SendMessageInput) ([]StagedAttachmen
 	return attachments, cleanup, nil
 }
 
-func (e *Engine) normalizedMessagePermission(ctx context.Context, th *Thread, raw string) (agent.PermissionMode, error) {
+func (e *Engine) normalizedMessagePermission(ctx context.Context, th *Thread, raw string) (harness.PermissionModeID, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
@@ -82,7 +81,7 @@ func (e *Engine) normalizedMessagePermission(ctx context.Context, th *Thread, ra
 	if err != nil {
 		return "", err
 	}
-	return agent.PermissionMode(mode), nil
+	return harness.PermissionModeID(mode), nil
 }
 
 func (e *Engine) buildIncomingUserMessage(ctx context.Context, th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) (Message, error) {

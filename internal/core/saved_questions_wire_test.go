@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"cove/internal/agent"
+	"cove/internal/harness"
 	"cove/internal/harnessfixture"
 )
 
@@ -16,8 +16,8 @@ func TestMessageSavedQuestionsWireProjection(t *testing.T) {
 		Text: "Answer",
 		QuestionHistory: []QuestionHistoryEntry{{
 			ID:        "q-1",
-			Items:     []agent.QuestionItem{{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Red"}}}},
-			Answers:   []agent.QuestionAnswer{{Selected: []int{0}}},
+			Items:     []harness.QuestionItem{{Prompt: "Which color?", Options: []harness.QuestionOption{{Number: 1, Label: "Red"}}}},
+			Answers:   []harness.QuestionAnswer{{Selected: []int{0}}},
 			Submitted: true,
 		}},
 	}
@@ -87,7 +87,7 @@ func TestSnapshotWireProjectionPreservesSavedQuestions(t *testing.T) {
 	th := eng.findThreadLocked("th-wire")
 	th.Messages[0].QuestionHistory = []QuestionHistoryEntry{{
 		ID:        "q-wire",
-		Items:     []agent.QuestionItem{{Prompt: "Proceed?"}},
+		Items:     []harness.QuestionItem{{Prompt: "Proceed?"}},
 		Submitted: true,
 		Skipped:   false,
 	}}

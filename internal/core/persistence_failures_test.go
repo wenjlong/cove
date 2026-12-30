@@ -8,19 +8,20 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
+	"cove/internal/harness/compat"
 	"cove/internal/harnessfixture"
 )
 
 func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (*Engine, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
 	var starts atomic.Int64
-	runner := &fakeRunner{onStart: func(context.Context, agent.RunRequest, func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(context.Context, harnessfixture.Request, func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		starts.Add(1)
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
@@ -55,7 +56,7 @@ func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (
 		ModelID:        "model-1",
 		Effort:         "low",
 		ServiceTier:    "fast",
-		PermissionMode: agent.ModeAsk,
+		PermissionMode: harness.PermissionModeID("ask"),
 		Status:         "ready",
 		ReviewNotes:    []config.SavedReviewNote{{ID: "rn-1", Text: "keep note"}},
 		Diffs:          []DiffFile{{ID: "a.go", Name: "a.go", Path: "a.go", ChangeKind: "M"}},
@@ -350,7 +351,7 @@ func TestEngineSemanticMutationsRollbackOnPersistFailure(t *testing.T) {
 		{"ImportLocalSession", false, func(_ *testing.T, e *Engine) error {
 			_, err := e.ImportLocalSession(context.Background(), LocalSessionImportInput{
 				ID: "th-local", Provider: "claude", SessionID: "local-sess",
-				Turns: []agent.SessionTurn{{IsUser: true, Text: "imported prompt"}},
+				Turns: []harness.SessionTurn{{IsUser: true, Text: "imported prompt"}},
 			})
 			return err
 		}},

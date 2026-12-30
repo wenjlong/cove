@@ -438,7 +438,7 @@ func (a *codexAdapter) ExportSession(ctx context.Context, ref harness.SessionRef
 		converted := harness.SessionTurn{
 			IsUser:    turn.IsUser,
 			Text:      turn.Text,
-			Reasoning: append([]string(nil), turn.Thinking...),
+			Reasoning: append([]string(nil), turn.Reasoning...),
 			Tools:     append([]harness.SessionToolCall(nil), turn.Tools...),
 		}
 		if turn.Usage != nil {

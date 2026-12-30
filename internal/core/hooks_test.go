@@ -8,19 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/harness"
+	"cove/internal/harness/compat"
 	"cove/internal/harnessfixture"
 )
 
 func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
-	reqCh := make(chan agent.RunRequest, 1)
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	reqCh := make(chan harnessfixture.Request, 1)
+	runner := &fakeRunner{OnStart: func(_ context.Context, req harnessfixture.Request, _ func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		reqCh <- req
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	var (
 		beforeSaw harness.TurnRequest
@@ -69,7 +69,7 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	var req agent.RunRequest
+	var req harnessfixture.Request
 	select {
 	case req = <-reqCh:
 	case <-time.After(3 * time.Second):
@@ -112,8 +112,8 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 	var (
 		mu           sync.Mutex
 		planSaw      []PlanStep
-		tasksSaw     []agent.BackgroundTask
-		goalSaw      *agent.Goal
+		tasksSaw     []harness.BackgroundTask
+		goalSaw      *harness.Goal
 		toolSaw      ToolCall
 		eventSaw     []string
 		startedCount int
@@ -121,25 +121,25 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 		finishCount  int
 	)
 	finished := make(chan struct{}, 1)
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		emit(agent.Event{Kind: agent.EventPlan, PlanSteps: []agent.PlanStep{{Title: "step one", Status: "pending"}}})
-		emit(agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", Label: "watch"}}})
-		emit(agent.Event{
-			Kind:      agent.EventGoal,
+	runner := &fakeRunner{OnStart: func(_ context.Context, req harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
+		emit(compat.Event{Kind: compat.EventPlan, PlanSteps: []harness.PlanStep{{Title: "step one", Status: "pending"}}})
+		emit(compat.Event{Kind: compat.EventBackgroundTasks, Tasks: []harness.BackgroundTask{{ID: "bg-1", Label: "watch"}}})
+		emit(compat.Event{
+			Kind:      compat.EventGoal,
 			SessionID: "broken",
-			Goal:      &agent.Goal{ID: "g-bad", Objective: "Wrong session", Status: "active"},
+			Goal:      &harness.Goal{ID: "g-bad", Objective: "Wrong session", Status: "active"},
 		})
-		emit(agent.Event{
-			Kind:      agent.EventGoal,
+		emit(compat.Event{
+			Kind:      compat.EventGoal,
 			SessionID: "sess-1",
-			Goal:      &agent.Goal{ID: "g-1", Objective: "Ship it", Status: "active"},
+			Goal:      &harness.Goal{ID: "g-1", Objective: "Ship it", Status: "active"},
 		})
-		emit(agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolKind: "command", ToolLabel: "Bash", ToolCommand: `gh pr create --title "Mock PR"`})
-		emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "t1", ToolDetail: "https://github.com/acme/app/pull/12\n", ToolMeta: "0.1s"})
-		emit(agent.Event{Kind: agent.EventDone})
+		emit(compat.Event{Kind: compat.EventToolStart, ToolID: "t1", ToolKind: "command", ToolLabel: "Bash", ToolCommand: `gh pr create --title "Mock PR"`})
+		emit(compat.Event{Kind: compat.EventToolEnd, ToolID: "t1", ToolDetail: "https://github.com/acme/app/pull/12\n", ToolMeta: "0.1s"})
+		emit(compat.Event{Kind: compat.EventDone})
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableStartupRefresh: true,
@@ -167,15 +167,15 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 				steps[0].Title = "hook-mutated"
 			}
 		},
-		OnBackgroundTasks: func(_ string, tasks []agent.BackgroundTask) {
+		OnBackgroundTasks: func(_ string, tasks []harness.BackgroundTask) {
 			mu.Lock()
-			tasksSaw = append([]agent.BackgroundTask(nil), tasks...)
+			tasksSaw = append([]harness.BackgroundTask(nil), tasks...)
 			mu.Unlock()
 			if len(tasks) > 0 {
 				tasks[0].Label = "hook-mutated"
 			}
 		},
-		OnGoal: func(_, _ string, goal *agent.Goal, _ string) {
+		OnGoal: func(_, _ string, goal *harness.Goal, _ string) {
 			mu.Lock()
 			if goal != nil {
 				g := *goal
@@ -236,7 +236,7 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 
 	mu.Lock()
 	gotPlan := append([]PlanStep(nil), planSaw...)
-	gotTasks := append([]agent.BackgroundTask(nil), tasksSaw...)
+	gotTasks := append([]harness.BackgroundTask(nil), tasksSaw...)
 	gotGoal := goalSaw
 	gotTool := toolSaw
 	gotEvents := append([]string(nil), eventSaw...)
@@ -278,12 +278,12 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 }
 
 func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
-	reqCh := make(chan agent.RunRequest, 4)
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	reqCh := make(chan harnessfixture.Request, 4)
+	runner := &fakeRunner{OnStart: func(_ context.Context, req harnessfixture.Request, _ func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		reqCh <- req
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), DisableStartupRefresh: true})
 	if err != nil {
@@ -301,13 +301,13 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	if _, err := eng.SetThreadGoal(t.Context(), th.ID, goal); err != nil {
 		t.Fatal(err)
 	}
-	send := func(text string) agent.RunRequest {
+	send := func(text string) harnessfixture.Request {
 		_, _, events, unsub := eng.Bus().Subscribe(eng.Bus().Seq())
 		defer unsub()
 		if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: text}); err != nil {
 			t.Fatal(err)
 		}
-		var req agent.RunRequest
+		var req harnessfixture.Request
 		select {
 		case req = <-reqCh:
 		case <-time.After(3 * time.Second):
@@ -341,21 +341,21 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 	}
 
 	// Claude expands /review only when not advertised, and AutoNote handoff replaces the prompt.
-	claudeReqCh := make(chan agent.RunRequest, 2)
-	claudeCommands := make(chan []agent.SlashCommand, 2)
-	runner.onStart = func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	claudeReqCh := make(chan harnessfixture.Request, 2)
+	claudeCommands := make(chan []compat.SlashCommand, 2)
+	runner.OnStart = func(_ context.Context, req harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		if req.Prompt == "advertise-commands" {
 			if cmds := <-claudeCommands; len(cmds) > 0 {
-				emit(agent.Event{Kind: agent.EventCommands, Commands: cmds})
+				emit(compat.Event{Kind: compat.EventCommands, Commands: cmds})
 			}
-			emit(agent.Event{Kind: agent.EventDone})
+			emit(compat.Event{Kind: compat.EventDone})
 		} else {
 			claudeReqCh <- req
-			emit(agent.Event{Kind: agent.EventDone})
+			emit(compat.Event{Kind: compat.EventDone})
 		}
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}
 	claude, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "claude"})
 	if err != nil {
@@ -376,7 +376,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 			}
 		}
 	}
-	advertise := func(cmds []agent.SlashCommand) {
+	advertise := func(cmds []compat.SlashCommand) {
 		t.Helper()
 		claudeCommands <- cmds
 		if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{Text: "advertise-commands"}); err != nil {
@@ -384,7 +384,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		}
 		waitClaudeFinished()
 	}
-	advertise([]agent.SlashCommand{{Name: "compact"}})
+	advertise([]compat.SlashCommand{{Name: "compact"}})
 	if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{Text: "/review thing"}); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		t.Fatal("timed out waiting for claude request")
 	}
 	waitClaudeFinished()
-	advertise([]agent.SlashCommand{{Name: "review"}})
+	advertise([]compat.SlashCommand{{Name: "review"}})
 	if _, err := eng.SendMessage(t.Context(), claude.ID, SendMessageInput{
 		Text:    "/review thing",
 		Handoff: &Handoff{Context: "  hidden context  ", Snapshot: "snap", AutoNote: true},
@@ -418,22 +418,22 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 func TestQueuedAutoDrainRunsAfterTurnAndFinishHookBeforeNextTurn(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	started := make(chan string, 4)
-	runner := &fakeRunner{onStart: func(runCtx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(runCtx context.Context, req harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		if req.Prompt == "first" {
 			started <- req.Prompt
 			select {
 			case <-releaseFirst:
-				emit(agent.Event{Kind: agent.EventText, Text: "first done"})
-				emit(agent.Event{Kind: agent.EventDone})
+				emit(compat.Event{Kind: compat.EventText, Text: "first done"})
+				emit(compat.Event{Kind: compat.EventDone})
 			case <-runCtx.Done():
 			}
 		} else {
-			emit(agent.Event{Kind: agent.EventText, Text: "second done"})
-			emit(agent.Event{Kind: agent.EventDone})
+			emit(compat.Event{Kind: compat.EventText, Text: "second done"})
+			emit(compat.Event{Kind: compat.EventDone})
 		}
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 
 	var (
@@ -533,10 +533,10 @@ func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 		events []harness.Outcome
 	)
 	finished := make(chan struct{}, 4)
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, _ func(compat.Event)) (*harnessfixture.RunHandle, error) {
 		done := make(chan struct{})
 		var once sync.Once
-		return agent.NewRunHandle(func() { once.Do(func() { close(done) }) }, done), nil
+		return harnessfixture.NewRunHandle(func() { once.Do(func() { close(done) }) }, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableStartupRefresh: true,
@@ -575,13 +575,13 @@ func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 }
 
 func TestEngineGoalEventUpdatesThreadGoalForMatchingSession(t *testing.T) {
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		emit(agent.Event{Kind: agent.EventGoal, SessionID: "sess", Goal: &agent.Goal{ID: "g1", Objective: "Ship", Status: "active"}})
-		emit(agent.Event{Kind: agent.EventGoal, SessionID: "other", Goal: &agent.Goal{ID: "g2", Objective: "Wrong", Status: "active"}})
-		emit(agent.Event{Kind: agent.EventDone})
+	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
+		emit(compat.Event{Kind: compat.EventGoal, SessionID: "sess", Goal: &harness.Goal{ID: "g1", Objective: "Ship", Status: "active"}})
+		emit(compat.Event{Kind: compat.EventGoal, SessionID: "other", Goal: &harness.Goal{ID: "g2", Objective: "Wrong", Status: "active"}})
+		emit(compat.Event{Kind: compat.EventDone})
 		done := make(chan struct{})
 		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		return harnessfixture.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		DisableStartupRefresh: true,

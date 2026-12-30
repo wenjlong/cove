@@ -99,9 +99,9 @@ func TestWorkspaceAdapterContractTUISessionSync(t *testing.T) {
 				{IsUser: false, Text: "Initial reply from Chat."},
 				{IsUser: true, Text: "Follow-up sent inside TUI"},
 				{
-					IsUser:   false,
-					Text:     "Completed inside TUI.",
-					Thinking: []string{"Checking project tests."},
+					IsUser:    false,
+					Text:      "Completed inside TUI.",
+					Reasoning: []string{"Checking project tests."},
 					Tools: []agent.SessionToolCall{{
 						ID: "tool-tui-1", Kind: "command", Action: agent.ToolActionCommand,
 						Target: "go test ./...", Label: "go test ./...", Detail: "PASS",
@@ -170,7 +170,7 @@ func TestWorkspaceAdapterContractTUISessionSync(t *testing.T) {
 				{IsUser: true, Text: "Initial prompt from Chat"},
 				{IsUser: false, Text: "Initial reply from Chat."},
 				{IsUser: true, Text: "Follow-up sent inside TUI"},
-				{IsUser: false, Text: "Completed inside TUI.", Thinking: []string{"Checking project tests."}, Tools: []agent.SessionToolCall{{
+				{IsUser: false, Text: "Completed inside TUI.", Reasoning: []string{"Checking project tests."}, Tools: []agent.SessionToolCall{{
 					ID: "tool-tui-1", Kind: "command", Action: agent.ToolActionCommand,
 					Target: "go test ./...", Label: "go test ./...", Detail: "PASS",
 				}}},
@@ -189,7 +189,7 @@ func TestWorkspaceAdapterContractTUISessionSync(t *testing.T) {
 				{IsUser: true, Text: "Initial prompt from Chat"},
 				{IsUser: false, Text: "Initial reply from Chat."},
 				{IsUser: true, Text: "Follow-up sent inside TUI"},
-				{IsUser: false, Text: "Completed inside TUI.\n\nAll checks passed.", Thinking: []string{"Checking project tests."}, Tools: []agent.SessionToolCall{{
+				{IsUser: false, Text: "Completed inside TUI.\n\nAll checks passed.", Reasoning: []string{"Checking project tests."}, Tools: []agent.SessionToolCall{{
 					ID: "tool-tui-1", Kind: "command", Action: agent.ToolActionCommand,
 					Target: "go test ./...", Label: "go test ./...", Detail: "PASS",
 				}}},

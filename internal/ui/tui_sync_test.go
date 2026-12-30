@@ -10,6 +10,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -99,16 +100,16 @@ func TestTUIToChatSyncIncrementalAndIdempotent(t *testing.T) {
 			origReply := th.Messages[1]
 
 			var mu sync.Mutex
-			snapshot := agent.SessionTranscript{
-				SessionID: th.SessionID,
+			snapshot := harness.SessionTranscript{
+				Ref: harness.SessionRef{ID: th.SessionID},
 				Turns: []agent.SessionTurn{
 					{IsUser: true, Text: "Initial prompt from Chat"},
 					{IsUser: false, Text: "Initial reply from Chat."},
 					{IsUser: true, Text: "Follow-up sent inside TUI"},
 					{
-						IsUser:   false,
-						Text:     "Completed inside TUI.",
-						Thinking: []string{"Checking project tests."},
+						IsUser:    false,
+						Text:      "Completed inside TUI.",
+						Reasoning: []string{"Checking project tests."},
 						Tools: []agent.SessionToolCall{{
 							ID:     "tool-tui-1",
 							Kind:   "command",
@@ -120,8 +121,8 @@ func TestTUIToChatSyncIncrementalAndIdempotent(t *testing.T) {
 					},
 				},
 			}
-			app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
-				if req.SessionID != "mock-session-sync-1" || req.Provider != agent.ProviderClaude {
+			app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
+				if req.SessionID != "mock-session-sync-1" || req.Harness != harness.ID(agent.ProviderClaude) {
 					t.Errorf("unexpected history request: %+v", req)
 				}
 				mu.Lock()
@@ -212,19 +213,19 @@ func TestTUIToChatSyncUpdatesGrowingTailTurn(t *testing.T) {
 	})
 
 	callCount := 0
-	app.loadSessionTranscript = func(_ context.Context, _ agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	app.loadSessionTranscript = func(_ context.Context, _ tuiSessionRequest) (harness.SessionTranscript, error) {
 		callCount++
 		if callCount == 1 {
-			return agent.SessionTranscript{
-				SessionID: "mock-growing-1",
+			return harness.SessionTranscript{
+				Ref: harness.SessionRef{ID: "mock-growing-1"},
 				Turns: []agent.SessionTurn{
 					{IsUser: true, Text: "Run diagnostics"},
 					{IsUser: false, Text: "Running checks..."},
 				},
 			}, nil
 		}
-		return agent.SessionTranscript{
-			SessionID: "mock-growing-1",
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: "mock-growing-1"},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Run diagnostics"},
 				{
@@ -274,11 +275,11 @@ func TestTUIToChatSyncFreshSessionDiscoveryAndTitleUpgrade(t *testing.T) {
 		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
 	})
 
-	var gotReq agent.SessionHistoryRequest
-	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	var gotReq tuiSessionRequest
+	app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
 		gotReq = req
-		return agent.SessionTranscript{
-			SessionID: "codex-discovered-9",
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: "codex-discovered-9"},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Implement health endpoint"},
 				{IsUser: false, Text: "Added /healthz handler."},
@@ -321,15 +322,15 @@ func TestTUIToChatSyncCancelledByNewChatTurn(t *testing.T) {
 	release := make(chan struct{})
 	cancelledCh := make(chan bool, 1)
 	var startOnce sync.Once
-	app.loadSessionTranscript = func(ctx context.Context, _ agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	app.loadSessionTranscript = func(ctx context.Context, _ tuiSessionRequest) (harness.SessionTranscript, error) {
 		startOnce.Do(func() { close(started) })
 		<-release
 		select {
 		case cancelledCh <- ctx.Err() != nil:
 		default:
 		}
-		return agent.SessionTranscript{
-			SessionID: "mock-cancel-sync",
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: "mock-cancel-sync"},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Stale TUI turn"},
 				{IsUser: false, Text: "Stale TUI reply"},
@@ -381,12 +382,12 @@ func TestTUIStopHookTriggersSyncWhenViewingChat(t *testing.T) {
 	app.ensureAgentTUI(th, false)
 	th.agentTermToken = "mock-tok-1"
 
-	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
 		if req.SessionID != "sess-from-stop-hook" {
-			return agent.SessionTranscript{}, nil
+			return harness.SessionTranscript{}, nil
 		}
-		return agent.SessionTranscript{
-			SessionID: req.SessionID,
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: req.SessionID},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Prompt finished after switching to Chat"},
 				{IsUser: false, Text: "Hook-triggered reply."},
@@ -424,20 +425,20 @@ func TestTUIToChatSyncUpdatesLateToolDetailAndPreservesOpenState(t *testing.T) {
 	})
 
 	callCount := 0
-	app.loadSessionTranscript = func(_ context.Context, _ agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	app.loadSessionTranscript = func(_ context.Context, _ tuiSessionRequest) (harness.SessionTranscript, error) {
 		callCount++
 		detail, failed := "", false
 		if callCount > 1 {
 			detail, failed = "FAIL: mock error", true
 		}
-		return agent.SessionTranscript{
-			SessionID: "mock-open-state",
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: "mock-open-state"},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Run diagnostics"},
 				{
-					IsUser:   false,
-					Text:     "Checking status",
-					Thinking: []string{"Inspecting"},
+					IsUser:    false,
+					Text:      "Checking status",
+					Reasoning: []string{"Inspecting"},
 					Tools: []agent.SessionToolCall{{
 						ID: "tc-1", Kind: "command", Label: "Run tests", Detail: detail, Failed: failed,
 					}},
@@ -515,9 +516,9 @@ func TestTUIStopHookDoesNotForceScrollBottomOnExistingChat(t *testing.T) {
 	th.agentTermToken = "mock-tok-bg"
 	tab.ForceScrollBottom = false
 
-	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
-		return agent.SessionTranscript{
-			SessionID: req.SessionID,
+	app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: req.SessionID},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Initial prompt"},
 				{IsUser: false, Text: "Initial reply"},
@@ -559,12 +560,12 @@ func TestAppCloseSyncsTUIAndPersistsAcrossRestart(t *testing.T) {
 		Provider: "antigravity", SessionID: "", Status: "ready",
 	})
 
-	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
-		if req.Provider != agent.ProviderAntigravity || req.DiscoveredAfter.IsZero() {
+	app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
+		if req.Harness != harness.ID(agent.ProviderAntigravity) || req.DiscoveredAfter.IsZero() {
 			t.Errorf("unexpected close-time sync request: %+v", req)
 		}
-		return agent.SessionTranscript{
-			SessionID: "agy-discovered-on-close",
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: "agy-discovered-on-close"},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Investigate update restart loss"},
 				{IsUser: false, Text: "Recovered session before shutdown."},
@@ -637,12 +638,12 @@ func TestStartupRecoversCrashedTUISessionFromPersistedTimestamp(t *testing.T) {
 		t.Fatalf("expected persisted TUIStartedAt restored on startup, got %+v", th)
 	}
 
-	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
 		if req.DiscoveredAfter.IsZero() {
 			t.Errorf("expected persisted DiscoveredAfter passed on startup recovery")
 		}
-		return agent.SessionTranscript{
-			SessionID: "agy-crash-recovered",
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: "agy-crash-recovered"},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Work before abrupt restart"},
 				{IsUser: false, Text: "Recovered automatically on startup."},
@@ -674,12 +675,12 @@ func TestLinkSessionSyncsTranscriptIntoChat(t *testing.T) {
 		return app.activeTab() != nil && app.activeTab().ThreadID == th.ID
 	})
 
-	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+	app.loadSessionTranscript = func(_ context.Context, req tuiSessionRequest) (harness.SessionTranscript, error) {
 		if req.SessionID != "ses-linked-42" {
-			return agent.SessionTranscript{}, nil
+			return harness.SessionTranscript{}, nil
 		}
-		return agent.SessionTranscript{
-			SessionID: req.SessionID,
+		return harness.SessionTranscript{
+			Ref: harness.SessionRef{ID: req.SessionID},
 			Turns: []agent.SessionTurn{
 				{IsUser: true, Text: "Recovered linked prompt"},
 				{IsUser: false, Text: "Recovered linked answer."},

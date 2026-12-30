@@ -28,13 +28,13 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	if a == nil {
 		return nil
 	}
+	if enableHookServer {
+		a.ensureHostHookTransport()
+	}
 	a.engineMu.Lock()
 	if a.Engine != nil {
 		eng := a.Engine
 		a.engineMu.Unlock()
-		if enableHookServer && eng.HookServer() == nil {
-			_ = eng.EnsureHookServer(a.HookPort)
-		}
 		return eng
 	}
 	initialPrefs := a.engineInitialPrefs()
@@ -43,7 +43,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	harnesses := a.Harnesses
 	hostMaintenance := a.HostMaintenance
 	if harnesses == nil {
-		registryOpts := agent.RegistryOptions{}
+		registryOpts := agent.RegistryOptions{HookHandler: a.handleHostHookEvent}
 		if runner, ok := a.Runner.(*agent.ExecRunner); ok {
 			registryOpts.Runner = runner
 		}
@@ -59,11 +59,6 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	engineHarnesses := agent.OverlayLegacyRunnerRegistry(harnesses, agent.LegacyOverlayOptions{
 		Runner: func() agent.Runner { return a.Runner },
 		HookURL: func(threadID string) string {
-			if eng := *engineRef; eng != nil {
-				if hs := eng.HookServer(); hs != nil {
-					return hs.ThreadURL(threadID)
-				}
-			}
 			return a.hookThreadURL(threadID)
 		},
 		SessionCacheGeneration: func(threadID string) string {
@@ -96,25 +91,23 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
 		InitialPrefs:           initialPrefs,
-		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
 		Harnesses:              engineHarnesses,
 		HostMaintenance:        hostMaintenance,
 		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,
-		HookPort:               a.HookPort,
 		HostName:               a.WorkspaceName,
 		Version:                a.currentAppVersion(),
 		Notifier:               desktopNotifier{app: a},
 		HostInfoFunc:           a.buildRemoteHostInfo,
 		BotApprovalResolver:    a.resolveBotApprovalForRemote,
+		OutOfBandInteractions:  a.handleOutOfBandInteraction,
 		AgentUpdateCache:       a.cachedAgentUpdate,
 		AgentVersionCache:      a.cachedAgentVersion,
 		Localizer:              a.t,
 		Observer:               a.onEngineEvent,
 		EventObserver:          a.onEngineAgentEvent,
 		BeforeTurn:             a.prepareEngineTurn,
-		HookFallback:           a.handleEngineHookFallback,
 		DiffObserver:           a.onEngineDiffChanges,
 		DiffThrottle:           throttleDiffWorkerForEngine,
 		DeltaCoalesceWindow:    a.engineDeltaCoalesceWindow,

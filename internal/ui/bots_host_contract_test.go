@@ -221,7 +221,6 @@ func newContractEnv(t *testing.T, isRemote, dark bool, locale string, withSeed b
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Contract Remote",
 		Version:   "v0.99.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -2,9 +2,8 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -120,17 +119,19 @@ func TestEngineOptionalPorts(t *testing.T) {
 	}
 }
 
-func TestEngineHookFallbackQueueSteerAndHookApprovalID(t *testing.T) {
-	var (
-		fallbackCalled bool
-		steered        string
-	)
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		DisableHookServer:     true,
+func TestEngineOutOfBandRoutingQueueSteerAndCanonicalApprovalID(t *testing.T) {
+	fake, registry := harnessfixture.NewRegistryWithFake("claude")
+	type routed struct {
+		req     harness.InteractionRequest
+		resolve OutOfBandInteractionResolver
+	}
+	routedCh := make(chan routed, 2)
+	var steered string
+	eng, err := NewEngine(Options{Harnesses: registry,
 		DisableStartupRefresh: true,
-		HookFallback: func(ev agent.HookEvent) bool {
-			if ev.ThreadID == "bot::b1" {
-				fallbackCalled = true
+		OutOfBandInteractions: func(req harness.InteractionRequest, resolve OutOfBandInteractionResolver) bool {
+			if strings.HasPrefix(req.ThreadID, "bot::") {
+				routedCh <- routed{req: req, resolve: resolve}
 				return true
 			}
 			return false
@@ -145,126 +146,74 @@ func TestEngineHookFallbackQueueSteerAndHookApprovalID(t *testing.T) {
 	}
 	defer eng.Close()
 
-	eng.handleHookEvent(agent.HookEvent{EventName: "PreToolUse", ThreadID: "bot::b1", ApprovalID: "hk-bot", ToolName: "Bash", Command: "echo hi"})
-	if !fallbackCalled {
-		t.Fatal("expected HookFallback to handle non-thread PreToolUse event")
-	}
-
-	eng.mu.Lock()
-	th := &Thread{ID: "th-1", Provider: "claude", Status: "ready"}
-	eng.threads = append(eng.threads, th)
-	eng.approvals = append(eng.approvals, &Approval{ID: "ap-1", HookApprovalID: "hk-1", ThreadID: "th-1"})
-	th.queue = append(th.queue, queuedMessage{message: Message{ID: "q-1", Role: "user", Text: "follow up"}})
-	eng.mu.Unlock()
-
-	if ok, err := eng.UpdateQueue(t.Context(), "th-1", "q-1", "send"); err != nil || !ok {
-		t.Fatalf("UpdateQueue send = (%v, %v), want (true, nil)", ok, err)
-	}
-	if steered != "th-1:q-1" {
-		t.Fatalf("steered = %q, want th-1:q-1", steered)
-	}
-
-	resolved, err := eng.ResolveApproval("hk-1", "approved")
-	if err != nil {
-		t.Fatalf("ResolveApproval by HookApprovalID: %v", err)
-	}
-	if resolved.ID != "ap-1" || resolved.Decision != "approved" {
-		t.Fatalf("resolved = %+v", resolved)
-	}
-}
-
-func TestEngineHookServerRoutesFallbackForBotsAndTUI(t *testing.T) {
-	fallbackCh := make(chan agent.HookEvent, 8)
-	var hs *agent.HookServer
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		HookPort:              "0",
-		DisableStartupRefresh: true,
-		HookFallback: func(ev agent.HookEvent) bool {
-			if ev.Blocking && ev.ApprovalID != "" && hs != nil {
-				hs.ResolveApproval(ev.ApprovalID, false)
-			}
-			fallbackCh <- ev
-			return true
-		},
+	// Out-of-band Bot request routes to the host handler without creating a thread approval.
+	fake.PublishInteraction(harness.InteractionRequest{
+		Ref:      harness.InteractionRef{Harness: "claude", ID: "hk-bot"},
+		Kind:     harness.InteractionApproval,
+		ThreadID: "bot::b1",
+		Approval: &harness.ApprovalRequest{ToolID: "t1", Headline: "Run echo hi"},
 	})
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
+	var got routed
+	select {
+	case got = <-routedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for out-of-band handler")
 	}
-	defer eng.Close()
-	hs = eng.HookServer()
-	if hs == nil {
-		t.Fatal("expected Engine-owned HookServer")
-	}
-
-	post := func(url, payload string) string {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("hook POST %s: %v", url, err)
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return string(body)
-	}
-	nextFallback := func(label string) agent.HookEvent {
-		t.Helper()
-		select {
-		case ev := <-fallbackCh:
-			return ev
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for HookFallback (%s)", label)
-			return agent.HookEvent{}
-		}
-	}
-
-	// Bot Turn hook routes through Engine fallback without registering a thread approval.
-	if got := post(hs.ThreadURL("bot::b1")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo bot"}`); !strings.Contains(got, "approve") && !strings.Contains(got, "deny") {
-		t.Fatalf("bot hook response = %q", got)
-	}
-	botEv := nextFallback("bot PreToolUse")
-	if botEv.ThreadID != "bot::b1" || botEv.EventName != "PreToolUse" {
-		t.Fatalf("bot fallback event = %+v", botEv)
+	if got.req.ThreadID != "bot::b1" || got.req.Ref.ID != "hk-bot" {
+		t.Fatalf("routed request = %+v", got.req)
 	}
 	if len(eng.Snapshot().Approvals) != 0 {
-		t.Fatalf("bot hook created a thread approval: %+v", eng.Snapshot().Approvals)
+		t.Fatalf("bot request created a thread approval: %+v", eng.Snapshot().Approvals)
 	}
+	status, err := got.resolve(harness.InteractionResponse{Approval: &harness.ApprovalResponse{Decision: harness.ApprovalDeny}})
+	if err != nil || status != harness.ResolutionAccepted {
+		t.Fatalf("resolve routed approval = %q, %v", status, err)
+	}
+
+	// Unknown thread without a host handler is rejected (accepted as deny), not hung.
+	fake.PublishInteraction(harness.InteractionRequest{
+		Ref:      harness.InteractionRef{Harness: "claude", ID: "oid-unknown"},
+		Kind:     harness.InteractionApproval,
+		ThreadID: "not-a-cove-thread",
+		Approval: &harness.ApprovalRequest{Headline: "Run echo hi"},
+	})
+	waitUntilCore(t, func() bool {
+		status, err := fake.ResolveInteraction(t.Context(), harness.InteractionRef{Harness: "claude", ID: "oid-unknown"}, harness.InteractionResponse{
+			Approval: &harness.ApprovalResponse{Decision: harness.ApprovalDeny},
+		})
+		return err == nil && status == harness.ResolutionAlreadyResolved
+	})
 
 	th, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "claude"})
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
 	}
-	if got := post(hs.ThreadURL(th.ID), `{"event":"Notification","message":"desktop notice"}`); got == "" {
-		t.Fatal("empty Notification response")
+	eng.mu.Lock()
+	cur := eng.findThreadLocked(th.ID)
+	eng.approvals = append(eng.approvals, &Approval{ID: "ap-1", HookApprovalID: "hk-1", ThreadID: th.ID})
+	cur.queue = append(cur.queue, queuedMessage{message: Message{ID: "q-1", Role: "user", Text: "follow up"}})
+	eng.mu.Unlock()
+
+	if ok, err := eng.UpdateQueue(t.Context(), th.ID, "q-1", "send"); err != nil || !ok {
+		t.Fatalf("UpdateQueue send = (%v, %v), want (true, nil)", ok, err)
 	}
-	notice := nextFallback("Notification")
-	if notice.ThreadID != th.ID || notice.Message != "desktop notice" {
-		t.Fatalf("Notification fallback event = %+v", notice)
+	if steered != th.ID+":q-1" {
+		t.Fatalf("steered = %q, want %s:q-1", steered, th.ID)
 	}
 
-	// TUI session-token hooks for an existing thread stay out of Engine approvals and route to the desktop fallback.
-	if got := post(hs.ThreadURL(th.ID)+"?tui=tok-pre", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo tui"}`); got == "" {
-		t.Fatal("empty TUI PreToolUse response")
+	// Engine no longer resolves by the compatibility HookApprovalID field.
+	if _, err := eng.ResolveApproval("hk-1", "approved"); !errors.Is(err, ErrApprovalNotFound) {
+		t.Fatalf("ResolveApproval(HookApprovalID) error = %v, want ErrApprovalNotFound", err)
 	}
-	if len(eng.Snapshot().Approvals) != 0 {
-		t.Fatalf("TUI session-token hook created an approval: %+v", eng.Snapshot().Approvals)
+	resolved, err := eng.ResolveApproval("ap-1", "approved")
+	if err != nil {
+		t.Fatalf("ResolveApproval by canonical ID: %v", err)
 	}
-	tuiPre := nextFallback("TUI PreToolUse")
-	if tuiPre.ThreadID != th.ID || tuiPre.SessionToken != "tok-pre" {
-		t.Fatalf("TUI PreToolUse fallback event = %+v", tuiPre)
+	if resolved.ID != "ap-1" || resolved.Decision != "approved" {
+		t.Fatalf("resolved = %+v", resolved)
 	}
-
-	if got := post(hs.ThreadURL(th.ID)+"?tui=tok-stop", `{"event":"Stop","session_id":"sess-tui"}`); got == "" {
-		t.Fatal("empty TUI Stop response")
-	}
-	tuiStop := nextFallback("TUI Stop")
-	if tuiStop.ThreadID != th.ID || tuiStop.SessionToken != "tok-stop" || !strings.EqualFold(tuiStop.EventName, "Stop") {
-		t.Fatalf("TUI Stop fallback event = %+v", tuiStop)
+	if _, err := eng.ResolveApproval("ap-1", "approved"); !errors.Is(err, ErrApprovalResolved) {
+		t.Fatalf("duplicate ResolveApproval error = %v, want ErrApprovalResolved", err)
 	}
 }
 
@@ -279,7 +228,6 @@ func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -396,7 +344,6 @@ func TestEnginePersistsPromotedDomainMetadata(t *testing.T) {
 
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -437,7 +384,6 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 		onEvent(agent.Event{Kind: agent.EventDone})
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		EventObserver: func(_, _ string, ev harness.Event) {
 			mu.Lock()
@@ -514,7 +460,6 @@ func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent f
 
 func TestEngineUpdateQueueSendGuards(t *testing.T) {
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

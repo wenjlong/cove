@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,7 +224,6 @@ func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
 	runner := &fakeRunner{}
 	e, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -501,7 +498,6 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 		HostName:      "Test Mini",
 		TailscaleHost: "test-mini.tail.ts.net",
 		Version:       "v0.4.0",
-		HookPort:      "0",
 		CreatePRFunc: func(ctx context.Context, wt, base, title, body string) (PRResult, error) {
 			return PRResult{Number: "#77", URL: "https://github.com/example/demo/pull/77"}, nil
 		},
@@ -579,7 +575,7 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 
 func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
 	runner := &fakeRunner{}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0"})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +619,6 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 		PrefsPath: filepath.Join(tmp, "cove", "preferences.json"),
 		HostName:  "Test Host",
 		Version:   "v0.5.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatalf("NewEngine failed: %v", err)
@@ -1572,89 +1567,63 @@ func TestEngineEventApprovalExtractsToolNameFromProducerFields(t *testing.T) {
 	}
 }
 
-func TestEngineHookPreToolUseCaseInsensitiveAndNoDeadlock(t *testing.T) {
+func TestEngineOutOfBandApprovalMatchingThreadAndCloseUnsubscribe(t *testing.T) {
 	tmp := t.TempDir()
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		PrefsPath: filepath.Join(tmp, "preferences.json"),
-		HookPort:  "0",
+	fake, registry := harnessfixture.NewRegistryWithFake("claude")
+	eng, err := NewEngine(Options{
+		Harnesses:             registry,
+		PrefsPath:             filepath.Join(tmp, "preferences.json"),
+		DisableStartupRefresh: true,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	defer eng.Close()
-
-	hs := eng.HookServer()
-	if hs == nil {
-		t.Fatal("expected HookServer to start")
+	th, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "claude"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
 	}
-
-	// Lowercase "pretooluse" with wait=1 must register an approval and unblock once resolved.
-	hookURL := hs.ThreadURL("th-lower") + "?wait=1"
-	respCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, hookURL, strings.NewReader(`{"hook_event_name":"pretooluse","tool_name":"Bash","command":"echo hi"}`))
-		if err != nil {
-			errCh <- err
-			return
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		respCh <- string(b)
-	}()
-
-	var apID string
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	ref := harness.InteractionRef{Harness: "claude", ID: "hook-ap-1"}
+	fake.PublishInteraction(harness.InteractionRequest{
+		Ref:      ref,
+		Kind:     harness.InteractionApproval,
+		ThreadID: th.ID,
+		Approval: &harness.ApprovalRequest{
+			ToolID: "t1", Headline: "Run echo hi",
+			Params: []harness.ApprovalParam{{Key: "tool", Value: "Bash"}, {Key: "command", Value: "echo hi"}},
+		},
+	})
+	waitUntilCore(t, func() bool {
 		snap := eng.Snapshot()
-		if len(snap.Approvals) > 0 {
-			apID = snap.Approvals[0].ID
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+		return len(snap.Approvals) == 1 && snap.Approvals[0].ID == "hook-ap-1"
+	})
+	resolved, err := eng.ResolveApproval("hook-ap-1", "approved")
+	if err != nil || resolved.Decision != "approved" {
+		t.Fatalf("ResolveApproval = %+v, %v", resolved, err)
 	}
-	if apID == "" {
-		t.Fatal("expected lowercase pretooluse hook to register an approval")
+	if _, err := eng.ResolveApproval("hook-ap-1", "approved"); !errors.Is(err, ErrApprovalResolved) {
+		t.Fatalf("duplicate approval error = %v, want ErrApprovalResolved", err)
 	}
-	if _, err := eng.ResolveApproval(apID, "approved"); err != nil {
-		t.Fatalf("ResolveApproval: %v", err)
+	if _, err := eng.ResolveApproval("missing-ap", "approved"); !errors.Is(err, ErrApprovalNotFound) {
+		t.Fatalf("unknown approval error = %v, want ErrApprovalNotFound", err)
 	}
-	select {
-	case err := <-errCh:
-		t.Fatalf("hook request failed: %v", err)
-	case body := <-respCh:
-		if !strings.Contains(body, `"approve"`) {
-			t.Fatalf("hook response = %q, want approve", body)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("lowercase pretooluse?wait=1 deadlocked")
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 
-	// Closed engine must immediately deny blocking PreToolUse instead of deadlocking.
-	eng.mu.Lock()
-	eng.closed = true
-	eng.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hs.ThreadURL("th-closed")+"?wait=1", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo closed"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("closed engine blocking hook deadlocked or failed: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), `"deny"`) {
-		t.Fatalf("closed engine hook response = %q, want deny", string(body))
+	// After Close the Engine subscription is removed: publishing another
+	// interaction leaves the adapter pending instead of triggering a callback.
+	after := harness.InteractionRef{Harness: "claude", ID: "hook-ap-after-close"}
+	fake.PublishInteraction(harness.InteractionRequest{
+		Ref:      after,
+		Kind:     harness.InteractionApproval,
+		ThreadID: th.ID,
+		Approval: &harness.ApprovalRequest{Headline: "Run echo after close"},
+	})
+	status, err := fake.ResolveInteraction(t.Context(), after, harness.InteractionResponse{
+		Approval: &harness.ApprovalResponse{Decision: harness.ApprovalAllowOnce},
+	})
+	if err != nil || status != harness.ResolutionAccepted {
+		t.Fatalf("post-close interaction was already resolved (status=%q err=%v)", status, err)
 	}
 }
 

@@ -53,7 +53,6 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				PrefsPath: filepath.Join(tmp, "prefs.json"),
 				HostName:  "Lab Studio",
 				Version:   "v0.99.0",
-				HookPort:  "0",
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -305,7 +304,6 @@ func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Legacy Host",
 		Version:   "v0.20.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1121,7 +1119,6 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 				PrefsPath: filepath.Join(tmp, "prefs.json"),
 				HostName:  "Lab Studio",
 				Version:   "v0.99.0",
-				HookPort:  "0",
 			})
 			if err != nil {
 				t.Fatal(err)

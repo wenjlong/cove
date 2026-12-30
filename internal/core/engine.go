@@ -56,29 +56,31 @@ type Options struct {
 	HostName      string
 	TailscaleHost string
 	Version       string
-	HookPort      string
 	// Harnesses is the required injected Harness Registry. Engine resolves
 	// canonical identity, aliases, status, options catalogs, and turns through it.
 	Harnesses harness.Registry
 	// HostMaintenance is an optional host port for CLI install/update, version
 	// and auth probing, and account quota. When nil those endpoints degrade
 	// cleanly without touching host tooling.
-	HostMaintenance        HostMaintenance
-	AttachmentCacheDir     string
-	Notifier               Notifier
-	Bus                    *EventBus
-	DisableHookServer      bool
-	DisableStartupRefresh  bool
-	CreatePRFunc           func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
-	HostInfoFunc           func() HostInfo
-	BotApprovalResolver    func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
+	HostMaintenance       HostMaintenance
+	AttachmentCacheDir    string
+	Notifier              Notifier
+	Bus                   *EventBus
+	DisableStartupRefresh bool
+	CreatePRFunc          func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	HostInfoFunc          func() HostInfo
+	BotApprovalResolver   func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
+	// OutOfBandInteractions receives adapter interaction requests whose
+	// ThreadID does not match a Cove thread (for example external Bot/TUI hook
+	// sessions). The handler returns true when it owns resolving the request.
+	// Unhandled requests are rejected through the adapter.
+	OutOfBandInteractions  OutOfBandInteractionHandler
 	AgentUpdateCache       func(provider string) (latestVersion string, updateAvailable bool)
 	AgentVersionCache      func(provider string) string
 	Localizer              func(key string) string
 	Observer               func(ev Event)
 	EventObserver          func(threadID, messageID string, ev harness.Event)
 	BeforeTurn             func(ctx context.Context, threadID string, req *harness.TurnRequest) (afterTurn func())
-	HookFallback           func(ev agent.HookEvent) bool
 	OnQueueSteer           func(ctx context.Context, threadID, messageID string) bool
 	DiffObserver           func(threadID string, changes []git.FileChange)
 	DiffThrottle           func(ctx context.Context) (release func(), err error)
@@ -192,8 +194,9 @@ type Engine struct {
 	harnesses              harness.Registry
 	hostMaintenance        HostMaintenance
 	attachmentCacheDir     string
-	hookServer             *agent.HookServer
 	resolvingRefs          map[harness.InteractionRef]bool
+	oobUnsubscribe         func()
+	outOfBandHandler       OutOfBandInteractionHandler
 	bus                    *EventBus
 	deltas                 *deltaCoalescer
 	notifier               Notifier
@@ -206,7 +209,6 @@ type Engine struct {
 	observer               func(ev Event)
 	eventObserver          func(threadID, messageID string, ev harness.Event)
 	beforeTurn             func(ctx context.Context, threadID string, req *harness.TurnRequest) (afterTurn func())
-	hookFallback           func(ev agent.HookEvent) bool
 	onQueueSteer           func(ctx context.Context, threadID, messageID string) bool
 	diffObserver           func(threadID string, changes []git.FileChange)
 	diffThrottle           func(ctx context.Context) (release func(), err error)
@@ -232,8 +234,9 @@ type Engine struct {
 	repoRevisions          sync.Map // map[string]*atomic.Uint64
 }
 
-// NewEngine loads persisted Cove preferences/threads, optionally starts the
-// loopback HookServer, and returns a ready headless Engine.
+// NewEngine loads persisted Cove preferences/threads, subscribes to adapter
+// out-of-band interactions for its lifetime, and returns a ready headless
+// Engine. Hosts own hook transport; Engine never starts an HTTP hook server.
 func NewEngine(opts Options) (*Engine, error) {
 	if opts.Harnesses == nil {
 		return nil, fmt.Errorf("%w: core.Options.Harnesses must be provided", ErrHarnessRegistryRequired)
@@ -319,7 +322,7 @@ func NewEngine(opts Options) (*Engine, error) {
 		observer:               opts.Observer,
 		eventObserver:          opts.EventObserver,
 		beforeTurn:             opts.BeforeTurn,
-		hookFallback:           opts.HookFallback,
+		outOfBandHandler:       opts.OutOfBandInteractions,
 		onQueueSteer:           opts.OnQueueSteer,
 		diffObserver:           opts.DiffObserver,
 		diffThrottle:           opts.DiffThrottle,
@@ -356,57 +359,15 @@ func NewEngine(opts Options) (*Engine, error) {
 		}()
 	}
 
-	hookPort := strings.TrimSpace(opts.HookPort)
-	if hookPort == "" {
-		hookPort = prefs.HookPort
-	}
 	if e.journal != nil {
 		e.resumeJournals()
 	}
-	if journalForNewTurns(e.journal) == nil && !opts.DisableHookServer {
-		_ = e.startHookServer(hookPort)
-	}
+	// Subscribe to adapter out-of-band interactions for the Engine lifetime.
+	// Requests matching a Cove thread become canonical pending interactions;
+	// others route to the optional host handler or are rejected.
+	e.oobUnsubscribe = opts.Harnesses.SubscribeInteractions(e.handleOutOfBandInteraction)
 
 	return e, nil
-}
-
-// EnsureHookServer starts the Engine-owned loopback hook server when enabled
-// lazily (for example after a desktop Engine was created before live runtime
-// startup). It is idempotent and retains the single server for this Engine.
-func (e *Engine) EnsureHookServer(port string) error {
-	if e == nil {
-		return nil
-	}
-	port = strings.TrimSpace(port)
-	if port == "" {
-		e.mu.RLock()
-		port = strings.TrimSpace(e.prefs.HookPort)
-		e.mu.RUnlock()
-	}
-	return e.startHookServer(port)
-}
-
-func (e *Engine) startHookServer(port string) error {
-	e.mu.Lock()
-	if e.closed || journalForNewTurns(e.journal) != nil || e.hookServer != nil {
-		e.mu.Unlock()
-		return nil
-	}
-	e.mu.Unlock()
-
-	hs, err := agent.StartHookServer(port, e.handleHookEvent)
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	if e.closed || e.hookServer != nil {
-		e.mu.Unlock()
-		_ = hs.Close()
-		return nil
-	}
-	e.hookServer = hs
-	e.mu.Unlock()
-	return nil
 }
 
 // Close stops foreground runs, finalizes and persists in-flight transcripts,
@@ -421,8 +382,16 @@ func (e *Engine) closeLocked() error {
 	e.closeCancel()
 	e.mu.Lock()
 	e.closed = true
+	unsubscribe := e.oobUnsubscribe
+	e.oobUnsubscribe = nil
 	runs := make([]*activeRun, 0, len(e.activeRuns))
 	var persistErr error
+	var cleanupQuestions []Questionnaire
+	var cleanupApprovals []cleanupApproval
+	activeThreadIDs := make(map[string]bool, len(e.activeRuns))
+	for id := range e.activeRuns {
+		activeThreadIDs[id] = true
+	}
 	for id, run := range e.activeRuns {
 		runs = append(runs, run)
 		if th := e.findThreadLocked(id); th != nil {
@@ -438,6 +407,7 @@ func (e *Engine) closeLocked() error {
 					}
 					removed := slices.Clone(msg.Questions)
 					cancelPendingQuestions(removed)
+					cleanupQuestions = append(cleanupQuestions, removed...)
 					msg.Questions = nil
 					if len(removed) > 0 {
 						e.recordSkippedQuestionsLocked(id, msg, removed)
@@ -455,12 +425,62 @@ func (e *Engine) closeLocked() error {
 		}
 		delete(e.activeRuns, id)
 	}
+	// Clear every pending approval on close and reject the backing adapter
+	// interactions after unlocking so no hook/RPC waiter is left hanging.
+	pendingApprovals := slices.Clone(e.approvals)
+	e.approvals = nil
+	for _, ap := range pendingApprovals {
+		if ap != nil && ap.Decision == "" {
+			cleanupApprovals = append(cleanupApprovals, cleanupApprovalFrom(ap))
+		}
+	}
+	// Clear blocking questionnaires on non-active threads (for example an
+	// out-of-band question) with skipped history.
+	for _, th := range e.threads {
+		if th == nil || activeThreadIDs[th.ID] {
+			continue
+		}
+		changed := th.Status == "waiting"
+		if changed {
+			th.Status = "ready"
+		}
+		for mi := range th.Messages {
+			msg := &th.Messages[mi]
+			if len(msg.Questions) == 0 {
+				continue
+			}
+			var removed []Questionnaire
+			kept := msg.Questions[:0]
+			for _, q := range msg.Questions {
+				if !q.Async {
+					removed = append(removed, q)
+					continue
+				}
+				kept = append(kept, q)
+			}
+			if len(removed) == 0 {
+				continue
+			}
+			msg.Questions = slices.Clone(kept)
+			appendSkippedQuestions(msg, removed)
+			cleanupQuestions = append(cleanupQuestions, removed...)
+			changed = true
+		}
+		if changed {
+			th.UpdatedAt = time.Now().UTC()
+			if err := e.persistThreadMessagesLocked(th); err != nil && persistErr == nil {
+				persistErr = err
+			}
+		}
+	}
 	if err := e.persistLocked(); err != nil && persistErr == nil {
 		persistErr = err
 	}
-	hs := e.hookServer
 	e.mu.Unlock()
 
+	if unsubscribe != nil {
+		unsubscribe()
+	}
 	for _, run := range runs {
 		if run.journal != nil {
 			// Detach the journal reader without cancelling the provider turn.
@@ -469,10 +489,9 @@ func (e *Engine) closeLocked() error {
 			run.stop()
 		}
 	}
+	rejectCleanupApprovals(cleanupApprovals)
+	cancelQuestionInteractions(cleanupQuestions)
 	var closeErr error
-	if hs != nil {
-		closeErr = hs.Close()
-	}
 	e.bgWG.Wait()
 	if e.deltas != nil {
 		e.deltas.stop()
@@ -544,16 +563,6 @@ func (e *Engine) ResolveBotApproval(ctx context.Context, botID, itemID, hookAppr
 // Bus exposes the engine's incremental event ring buffer for SSE streaming.
 func (e *Engine) Bus() *EventBus {
 	return e.bus
-}
-
-// HookServer returns the engine's loopback hook server (may be nil if bind failed).
-func (e *Engine) HookServer() *agent.HookServer {
-	if e == nil {
-		return nil
-	}
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.hookServer
 }
 
 // SetNotifier attaches or updates the push notifier (e.g. APNs client).
@@ -1192,6 +1201,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	transcriptChanged := false
 	var bumpedMessageIDs []string
 	resolvedQuestion := false
+	var asyncInteraction *Questionnaire
 	if isAsyncQuestionID(questionID) && len(th.Messages) > 0 {
 		answered := false
 		answeredMessageID := ""
@@ -1207,6 +1217,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 				text = replyText
 				th.Messages[mi].QuestionHistory = append(th.Messages[mi].QuestionHistory,
 					questionHistoryEntry(resolvedQ, answer.Answers, answer.Cancel))
+				if resolvedQ.interactionAdapter != nil && resolvedQ.interactionRef != nil {
+					copied := resolvedQ
+					asyncInteraction = &copied
+				}
 			}
 			break
 		}
@@ -1226,6 +1240,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			}
 			e.bumpMessageRevision(threadID, answeredMessageID)
 			e.mu.Unlock()
+			resolveQuestionInteraction(asyncInteraction, answer)
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 			return Message{}, nil
 		}
@@ -1312,6 +1327,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.bumpMessageRevision(threadID, id)
 		}
 		e.mu.Unlock()
+		resolveQuestionInteraction(asyncInteraction, answer)
 		if resolvedQuestion {
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 		}
@@ -1319,7 +1335,9 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		return userMsg, nil
 	}
 	accepted = true
-	return userMsg, e.startTurnLocked(ctx, th, userMsg, in, attachments, resolvedQuestion, &threadSnap)
+	startErr := e.startTurnLocked(ctx, th, userMsg, in, attachments, resolvedQuestion, &threadSnap)
+	resolveQuestionInteraction(asyncInteraction, answer)
+	return userMsg, startErr
 }
 
 // startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
@@ -1352,6 +1370,8 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 			th.Messages[n-1].Questions = nil
 			appendSkippedQuestions(&th.Messages[n-1], removed)
 			skippedQuestionMessageID = th.Messages[n-1].ID
+			expired := slices.Clone(removed)
+			go cancelQuestionInteractions(expired)
 		}
 	}
 	th.Messages = append(th.Messages, userMsg, assistantMsg)
@@ -1594,6 +1614,7 @@ func (e *Engine) CancelThread(threadID string) error {
 		messageID = run.messageID
 	}
 	threadSnap := cloneThreadForRollback(th)
+	prevApprovals := cloneApprovalsForRollback(e.approvals)
 	delete(e.activeRuns, threadID)
 	th.Status = "ready"
 	th.Snippet = "已取消运行"
@@ -1613,10 +1634,12 @@ func (e *Engine) CancelThread(threadID string) error {
 		}
 		bumpedMessageIDs = append(bumpedMessageIDs, message.ID)
 	}
+	cleanupApprovals := e.clearPendingApprovalsLocked(func(ap *Approval) bool { return ap.ThreadID == threadID })
 	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
 		if run != nil {
 			e.activeRuns[threadID] = run
 		}
+		e.approvals = prevApprovals
 		e.mu.Unlock()
 		return err
 	}
@@ -1629,6 +1652,7 @@ func (e *Engine) CancelThread(threadID string) error {
 	e.mu.Unlock()
 
 	run.stop()
+	rejectCleanupApprovals(cleanupApprovals)
 	cancelQuestionInteractions(cancelledQuestions)
 	e.deltas.flushThread(threadID)
 	e.publishEvent("thread.status", map[string]any{
@@ -1938,7 +1962,10 @@ func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
 	return out
 }
 
-// ResolveApproval answers an open PreToolUse hook or interactive runner approval gate.
+// ResolveApproval answers an open interactive or out-of-band approval gate.
+// Adapter-backed approvals resolve through the opaque InteractionRef with
+// idempotent accepted/already-resolved/not-found status mapping; journal-backed
+// approvals deliver through their legacy control handle.
 func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
 	norm := normalizeDecision(decision)
 	agentDec := agent.ApprovalAllowOnce
@@ -1954,14 +1981,17 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 		approvedBool = false
 	}
 
-	e.mu.Lock()
-	var target *Approval
-	for _, a := range e.approvals {
-		if a.ID == approvalID || (a.HookApprovalID != "" && a.HookApprovalID == approvalID) {
-			target = a
-			break
+	findTarget := func() *Approval {
+		for _, a := range e.approvals {
+			if a.ID == approvalID {
+				return a
+			}
 		}
+		return nil
 	}
+
+	e.mu.Lock()
+	target := findTarget()
 	if target == nil {
 		e.mu.Unlock()
 		return Approval{}, ErrApprovalNotFound
@@ -1969,19 +1999,6 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	if target.Decision != "" {
 		e.mu.Unlock()
 		return Approval{}, ErrApprovalResolved
-	}
-	persistSnap := e.snapshotPersistLocked()
-	prevDecision := target.Decision
-	th := e.findThreadLocked(target.ThreadID)
-	var threadSnap Thread
-	if th != nil {
-		threadSnap = cloneThreadForRollback(th)
-	}
-	target.Decision = norm
-	threadID := target.ThreadID
-	hookID := target.HookApprovalID
-	if hookID == "" {
-		hookID = approvalID
 	}
 	var (
 		interactionAdapter harness.Adapter
@@ -1993,10 +2010,58 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 		ref := *target.interactionRef
 		interactionRef = &ref
 	}
-	if run := e.activeRuns[threadID]; run != nil && run.journalHandle != nil {
+	if run := e.activeRuns[target.ThreadID]; run != nil && run.journalHandle != nil {
 		journalHandle = run.journalHandle
 	}
-	hs := e.hookServer
+	if interactionAdapter != nil && interactionRef != nil {
+		e.resolvingRefs[*interactionRef] = true
+		e.mu.Unlock()
+		status, resolveErr := interactionAdapter.ResolveInteraction(context.Background(), *interactionRef, harness.InteractionResponse{
+			Approval: &harness.ApprovalResponse{Decision: harnessDec},
+		})
+		e.mu.Lock()
+		delete(e.resolvingRefs, *interactionRef)
+		if resolveErr != nil {
+			e.mu.Unlock()
+			return Approval{}, resolveErr
+		}
+		switch status {
+		case harness.ResolutionAccepted, harness.ResolutionAlreadyResolved:
+		case harness.ResolutionNotFound:
+			prevApprovals := cloneApprovalsForRollback(e.approvals)
+			persistSnap := e.snapshotPersistLocked()
+			e.approvals = slices.DeleteFunc(slices.Clone(e.approvals), func(a *Approval) bool { return a != nil && a.ID == approvalID })
+			if err := e.persistLocked(); err != nil {
+				e.approvals = prevApprovals
+				e.restorePersistLocked(persistSnap)
+				e.mu.Unlock()
+				return Approval{}, wrapPersistFailure(err)
+			}
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalNotFound
+		default:
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalNotFound
+		}
+		target = findTarget()
+		if target == nil {
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalNotFound
+		}
+		if target.Decision != "" {
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalResolved
+		}
+	}
+	persistSnap := e.snapshotPersistLocked()
+	prevDecision := target.Decision
+	th := e.findThreadLocked(target.ThreadID)
+	var threadSnap Thread
+	if th != nil {
+		threadSnap = cloneThreadForRollback(th)
+	}
+	target.Decision = norm
+	threadID := target.ThreadID
 	resolved := *target
 	deliveryApprovalID := target.ID
 	if deliveryApprovalID == "" {
@@ -2075,19 +2140,10 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	thSnap := e.findThreadSnapshotLocked(threadID)
 	e.mu.Unlock()
 
-	// Deliver the decision through the adapter interaction contract, then fall
-	// back to the legacy journal/hook seam while it still exists (#67).
-	delivered := false
-	if interactionAdapter != nil && interactionRef != nil {
-		status, err := interactionAdapter.ResolveInteraction(context.Background(), *interactionRef, harness.InteractionResponse{
-			Approval: &harness.ApprovalResponse{Decision: harnessDec},
-		})
-		delivered = err == nil && (status == harness.ResolutionAccepted || status == harness.ResolutionAlreadyResolved)
-	} else if journalHandle != nil {
-		delivered = journalHandle.ResolveApproval(deliveryApprovalID, agentDec)
-	}
-	if !delivered && hs != nil {
-		hs.ResolveApproval(hookID, approvedBool)
+	if interactionAdapter == nil || interactionRef == nil {
+		if journalHandle != nil {
+			_ = journalHandle.ResolveApproval(deliveryApprovalID, agentDec)
+		}
 	}
 
 	e.deltas.flushThread(threadID)
@@ -2293,124 +2349,6 @@ func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PR
 // Internal Event & Hook Wiring
 // =========================================================================
 
-func (e *Engine) handleHookEvent(ev agent.HookEvent) {
-	resolveDeny := func() {
-		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
-		// called; always resolve denial on early returns so the CLI hook never deadlocks.
-		if !ev.Blocking || ev.ApprovalID == "" {
-			return
-		}
-		e.mu.RLock()
-		hs := e.hookServer
-		e.mu.RUnlock()
-		if hs != nil {
-			hs.ResolveApproval(ev.ApprovalID, false)
-		}
-	}
-	switch {
-	case strings.EqualFold(ev.EventName, "PreToolUse"):
-		e.mu.RLock()
-		hasThread := e.findThreadLocked(ev.ThreadID) != nil
-		fb := e.hookFallback
-		e.mu.RUnlock()
-		if fb != nil && (ev.SessionToken != "" || !hasThread) && fb(ev) {
-			return
-		}
-		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command, "") {
-			resolveDeny()
-		}
-	case strings.EqualFold(ev.EventName, "Stop"):
-		e.mu.Lock()
-		hasThread := e.findThreadLocked(ev.ThreadID) != nil
-		activeRun := e.activeRuns[ev.ThreadID] != nil
-		fb := e.hookFallback
-		var stopNotify *ThreadNotification
-		persistFailed := false
-		if hasThread && !activeRun {
-			th := e.findThreadLocked(ev.ThreadID)
-			threadSnap := cloneThreadForRollback(th)
-			th.Status = "ready"
-			th.Unread = true
-			if ev.Message != "" {
-				th.Snippet = ev.Message
-			}
-			th.UpdatedAt = time.Now().UTC()
-			if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
-				persistFailed = true
-			} else {
-				thSnap := cloneThread(th, false)
-				var latest Message
-				for i := len(th.Messages) - 1; i >= 0; i-- {
-					if th.Messages[i].Role != "user" {
-						latest = cloneNotificationMessage(th.Messages[i])
-						break
-					}
-				}
-				if notifier := e.notifier; notifier != nil {
-					stopNotify = &ThreadNotification{
-						Kind:    ThreadNotificationCompleted,
-						Thread:  thSnap,
-						Message: latest,
-					}
-				}
-			}
-		}
-		runCount, pendCount := e.countsLocked()
-		notifier := e.notifier
-		thSnap := e.findThreadSnapshotLocked(ev.ThreadID)
-		e.mu.Unlock()
-		if persistFailed {
-			return
-		}
-		if activeRun {
-			// The stream runner owns completion while it still has a live turn,
-			// but desktop TUI session tokens still need their sidecar sync.
-			if ev.SessionToken != "" && fb != nil {
-				fb(ev)
-			}
-			return
-		}
-		if !hasThread {
-			if fb != nil && fb(ev) {
-				return
-			}
-		} else if ev.SessionToken != "" && fb != nil {
-			fb(ev)
-		}
-		if thSnap != nil {
-			e.deltas.flushThread(thSnap.ID)
-			e.publishEvent("thread.status", map[string]any{
-				"thread_id": thSnap.ID,
-				"status":    thSnap.Status,
-				"snippet":   thSnap.Snippet,
-			})
-			e.publishEvent("thread.finished", map[string]any{
-				"thread_id": thSnap.ID,
-				"status":    thSnap.Status,
-				"snippet":   thSnap.Snippet,
-			})
-			if notifier != nil {
-				notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
-			}
-		}
-		if stopNotify != nil && notifier != nil {
-			notifier.OnThreadNotification(*stopNotify)
-		}
-	default:
-		e.mu.RLock()
-		fb := e.hookFallback
-		e.mu.RUnlock()
-		if fb != nil && fb(ev) {
-			return
-		}
-		resolveDeny()
-	}
-}
-
-func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command, toolID string) bool {
-	return e.registerApprovalWithInteraction(threadID, assistantID, approvalID, toolName, command, toolID, nil, nil)
-}
-
 func (e *Engine) registerApprovalWithInteraction(threadID, assistantID, approvalID, toolName, command, toolID string, ref *harness.InteractionRef, adapter harness.Adapter) bool {
 	if approvalID == "" && ref != nil {
 		approvalID = ref.ID
@@ -2451,9 +2389,13 @@ func (e *Engine) registerApprovalWithInteraction(threadID, assistantID, approval
 		th.UpdatedAt = time.Now().UTC()
 	}
 
+	runMessageID := assistantID
 	messageID := assistantID
-	if messageID == "" {
-		if run := e.activeRuns[threadID]; run != nil {
+	if run := e.activeRuns[threadID]; run != nil {
+		if runMessageID == "" {
+			runMessageID = run.messageID
+		}
+		if messageID == "" {
 			messageID = run.messageID
 		}
 	}
@@ -2472,6 +2414,7 @@ func (e *Engine) registerApprovalWithInteraction(threadID, assistantID, approval
 		CreatedAt:            time.Now().UTC(),
 		MessageID:            messageID,
 		ToolID:               toolID,
+		runMessageID:         runMessageID,
 	}
 	if ref != nil {
 		copied := *ref
@@ -2552,13 +2495,25 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 		req := requested.Request
 		toolName, cmd := approvalToolAndCommand(*req.Approval)
 		var adapter harness.Adapter
+		var journalBacked bool
 		e.mu.RLock()
 		if run := e.activeRuns[threadID]; run != nil {
 			adapter = run.adapter
+			journalBacked = run.journal != nil
 		}
 		e.mu.RUnlock()
+		if journalBacked {
+			adapter = nil
+		}
 		ref := req.Ref
-		e.registerApprovalWithInteraction(threadID, assistantID, ref.ID, toolName, cmd, req.Approval.ToolID, &ref, adapter)
+		registered := e.registerApprovalWithInteraction(threadID, assistantID, ref.ID, toolName, cmd, req.Approval.ToolID, &ref, adapter)
+		if !registered && adapter != nil {
+			// Never leave an adapter approval request hanging when canonical
+			// registration fails (for example after Engine close).
+			go rejectOutOfBandInteraction(func(response harness.InteractionResponse) (harness.ResolutionStatus, error) {
+				return adapter.ResolveInteraction(context.Background(), ref, response)
+			}, req)
+		}
 		return
 	}
 	if closed, ok := ev.(harness.InteractionClosed); ok {
@@ -2708,6 +2663,10 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 				ref = &copied
 			}
 			adapter := run.adapter
+			if run.journal != nil {
+				// Journal runs keep their detached control seam (#68 migrates it).
+				adapter = nil
+			}
 			if adapter == nil && run.journal == nil && req.Ref.Harness != "" {
 				if resolved, err := e.resolveHarness(string(req.Ref.Harness)); err == nil {
 					adapter = resolved
@@ -2716,6 +2675,9 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 			var journalResponder agent.QuestionResponder
 			if adapter == nil && ref != nil && run.journalQuestions != nil {
 				journalResponder = run.journalQuestions[ref.ID]
+				if journalResponder == nil {
+					journalResponder = run.journalQuestions[req.Ref.ID]
+				}
 			}
 			q, added := e.applyQuestionRequestLocked(th, msg, req.Question, ref, adapter, journalResponder, "", len(msg.Text))
 			if added {
@@ -2892,6 +2854,11 @@ func (e *Engine) applyInteractionClosed(ref harness.InteractionRef) {
 			msg := &candidate.Messages[mi]
 			idx := -1
 			for i, q := range msg.Questions {
+				if q.Async {
+					// Non-blocking follow-up items stay actionable until the next
+					// user prompt even after the originating turn closes.
+					continue
+				}
 				if q.interactionRef != nil && *q.interactionRef == ref {
 					idx = i
 					break
@@ -2906,7 +2873,11 @@ func (e *Engine) applyInteractionClosed(ref harness.InteractionRef) {
 			msg.Questions = slices.Delete(slices.Clone(msg.Questions), idx, idx+1)
 			appendSkippedQuestions(msg, []Questionnaire{q})
 			if !msg.hasPendingQuestion() && candidate.Status == "waiting" && !e.hasPendingApprovalLocked(candidate.ID) {
-				candidate.Status = "running"
+				if e.activeRuns[candidate.ID] != nil {
+					candidate.Status = "running"
+				} else {
+					candidate.Status = "ready"
+				}
 			}
 			candidate.UpdatedAt = time.Now().UTC()
 			if err := e.commitThreadLocked(candidate, threadSnap, true); err != nil {
@@ -2932,12 +2903,31 @@ questionClosed:
 				prevApprovals := cloneApprovalsForRollback(e.approvals)
 				persistSnap := e.snapshotPersistLocked()
 				e.approvals = append(append([]*Approval{}, e.approvals[:i]...), e.approvals[i+1:]...)
-				if err := e.persistLocked(); err != nil {
+				th = e.findThreadLocked(a.ThreadID)
+				var threadSnap Thread
+				if th != nil {
+					threadSnap = cloneThreadForRollback(th)
+					if th.Status == "waiting" && !e.hasPendingApprovalLocked(th.ID) &&
+						!(len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion()) {
+						if e.activeRuns[th.ID] != nil {
+							th.Status = "running"
+						} else {
+							th.Status = "ready"
+						}
+						th.UpdatedAt = time.Now().UTC()
+					}
+				}
+				var persistErr error
+				if th != nil {
+					persistErr = e.commitThreadLocked(th, threadSnap, false)
+				} else {
+					persistErr = e.persistLocked()
+				}
+				if persistErr != nil {
 					e.approvals = prevApprovals
 					e.restorePersistLocked(persistSnap)
 				} else {
 					changed = true
-					th = e.findThreadLocked(a.ThreadID)
 					persistIndex = true
 					publishKind = "thread.updated"
 					publishPayload = map[string]string{"thread_id": a.ThreadID}
@@ -3104,6 +3094,8 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		return
 	}
 	threadSnap := cloneThreadForRollback(th)
+	prevApprovals := cloneApprovalsForRollback(e.approvals)
+	cleanupApprovals := e.clearRunApprovalsLocked(threadID, run.messageID)
 	// A failed or explicitly cancelled turn leaves its follow-ups paused.
 	advance := !e.closed && len(th.queue) > 0 && run.outcome == "" && th.Status == "running" && !e.hasPendingApprovalLocked(threadID)
 	message := &th.Messages[len(th.Messages)-1]
@@ -3203,6 +3195,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	saveErr = e.commitThreadLocked(th, threadSnap, true)
 	if saveErr != nil {
 		e.activeRuns[threadID] = run
+		e.approvals = prevApprovals
 		e.mu.Unlock()
 		return
 	}
@@ -3210,6 +3203,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	thSnap = cloneThread(th, false)
 	runCount, pendCount = e.countsLocked()
 	e.mu.Unlock()
+	rejectCleanupApprovals(cleanupApprovals)
 	cancelQuestionInteractions(adapterQuestionsToCancel)
 
 	if advance {

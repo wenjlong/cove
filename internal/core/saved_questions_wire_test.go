@@ -69,7 +69,6 @@ func TestMessageSavedQuestionsWireProjection(t *testing.T) {
 
 func TestSnapshotWireProjectionPreservesSavedQuestions(t *testing.T) {
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

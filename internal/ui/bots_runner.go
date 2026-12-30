@@ -13,6 +13,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 )
 
@@ -280,7 +281,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
 	}
-	if hookURL := a.hookThreadURL(req.ThreadID); hookURL != "" {
+	if hookURL := a.hookThreadURLFor(string(prov), req.ThreadID); hookURL != "" {
 		req.HookURL = hookURL
 	}
 
@@ -373,7 +374,7 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
 	}
-	if hookURL := a.hookThreadURL(req.ThreadID); hookURL != "" {
+	if hookURL := a.hookThreadURLFor(string(prov), req.ThreadID); hookURL != "" {
 		req.HookURL = hookURL
 	}
 
@@ -457,7 +458,7 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
 	}
-	if hookURL := a.hookThreadURL(req.ThreadID); hookURL != "" {
+	if hookURL := a.hookThreadURLFor(string(prov), req.ThreadID); hookURL != "" {
 		req.HookURL = hookURL
 	}
 	botID := b.ID
@@ -495,6 +496,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		// Unattended runs execute off the UI thread; use currentLocaleTag rather
 		// than lang()/uiCtx.Locale() to avoid touching MyGo's reactive graph.
 		locale := a.currentLocaleTag()
+		providerID := string(agent.ParseProvider(b.Provider))
 		return bots.NewUnattendedExecutor(bots.UnattendedExecutorConfig{
 			Runner:  a.Runner,
 			Manager: a.ensureBotsManager(),
@@ -506,7 +508,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 				return ""
 			},
 			HookURL: func(threadID string) string {
-				return a.hookThreadURL(threadID)
+				return a.hookThreadURLFor(providerID, threadID)
 			},
 			GoalTUIOnly: func() string { return i18n.T(locale, "goal.tuiOnly") },
 		})(ctx, b, prompt, workDir)
@@ -751,6 +753,14 @@ func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
 		}
 		return a.bots.runs.ResolveApproval(hookApprovalID, allow)
 	}
+	if resolve := a.takeOOBBotApprovalResolver(hookApprovalID); resolve != nil {
+		decision := harness.ApprovalDeny
+		if allow {
+			decision = harness.ApprovalAllowOnce
+		}
+		status, err := resolve(harness.InteractionResponse{Approval: &harness.ApprovalResponse{Decision: decision}})
+		return err == nil && (status == harness.ResolutionAccepted || status == harness.ResolutionAlreadyResolved)
+	}
 	if hs := a.hookServer(); hs != nil {
 		return hs.ResolveApproval(hookApprovalID, allow)
 	}
@@ -758,8 +768,8 @@ func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
 }
 
 // resolveBotItem resolves a Needs-You item and executes any bound side effects:
-// unblocking a waiting HookServer PreToolUse approval, forwarding Resident-owned
-// approvals over core.sock, or running real git push + gh pr create.
+// unblocking a waiting adapter interaction or fallback hook approval, forwarding
+// Resident-owned approvals over core.sock, or running real git push + gh pr create.
 func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil || b == nil {

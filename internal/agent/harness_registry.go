@@ -66,6 +66,10 @@ type RegistryOptions struct {
 	// that port ("0" chooses an ephemeral port). Adapters receive hook events
 	// through the shared runtime.
 	HookPort string
+	// HookHandler receives hook events that no adapter mapped to an
+	// interaction (non-blocking Stop/Notification hooks and fallback events
+	// from hosts without an adapter hook sink).
+	HookHandler func(HookEvent)
 	// Adapters replaces the registered adapter set when non-nil. Used by hosts
 	// and conformance fixtures that inject synthetic adapters.
 	Adapters []harness.Adapter
@@ -76,10 +80,12 @@ type RegistryOptions struct {
 // adapterRuntime is the shared runtime owned by a HarnessRegistry. It carries
 // the process runner, CLI resolution probes, and the shared hook transport.
 type adapterRuntime struct {
-	runner     *ExecRunner
-	resolveCLI func(string) (string, error)
-	probeWSL   func(context.Context) map[Provider]CLIStatus
-	hook       *hookTransport
+	runner      *ExecRunner
+	resolveCLI  func(string) (string, error)
+	probeWSL    func(context.Context) map[Provider]CLIStatus
+	hook        *hookTransport
+	hookPort    string
+	hookFactory func(port string, onHook func(HookEvent)) (*HookServer, error)
 
 	closeOnce sync.Once
 	closeErr  error
@@ -87,9 +93,12 @@ type adapterRuntime struct {
 
 func newAdapterRuntime(opts RegistryOptions) *adapterRuntime {
 	rt := &adapterRuntime{
-		runner:     opts.Runner,
-		resolveCLI: opts.ResolveCLI,
-		probeWSL:   opts.ProbeWSL,
+		runner:      opts.Runner,
+		resolveCLI:  opts.ResolveCLI,
+		probeWSL:    opts.ProbeWSL,
+		hook:        &hookTransport{hostHandler: opts.HookHandler},
+		hookPort:    opts.HookPort,
+		hookFactory: opts.HookFactory,
 	}
 	if rt.runner == nil {
 		rt.runner = NewExecRunner()
@@ -101,14 +110,21 @@ func newAdapterRuntime(opts RegistryOptions) *adapterRuntime {
 		rt.probeWSL = detectWSLCLIs
 	}
 	if strings.TrimSpace(opts.HookPort) != "" {
-		transport, err := newHookTransport(opts.HookPort, opts.HookFactory)
-		if err == nil {
-			rt.hook = transport
-		} else {
+		if err := rt.ensureHook(opts.HookPort, opts.HookHandler); err != nil {
 			rt.closeErr = err
 		}
 	}
 	return rt
+}
+
+func (rt *adapterRuntime) ensureHook(port string, handler func(HookEvent)) error {
+	if rt == nil {
+		return nil
+	}
+	if rt.hook == nil {
+		rt.hook = &hookTransport{}
+	}
+	return rt.hook.ensure(port, rt.hookFactory, handler)
 }
 
 func (rt *adapterRuntime) close() error {
@@ -128,28 +144,49 @@ func (rt *adapterRuntime) close() error {
 	return rt.closeErr
 }
 
-// hookTransport owns the loopback hook server shared by adapters on one runtime.
+// hookEventSink maps adapter-owned hook callbacks onto normalized interactions.
+// Returning true means the event was consumed as an interaction request; false
+// lets the shared transport offer non-blocking/fallback events to the host.
 type hookEventSink interface {
-	HandleHookEvent(ev HookEvent)
+	HandleHookEvent(ev HookEvent) bool
 }
 
 type hookTransport struct {
-	mu     sync.Mutex
-	server *HookServer
-	sinks  []hookEventSink
+	mu          sync.Mutex
+	server      *HookServer
+	sinks       []hookEventSink
+	hostHandler func(HookEvent)
 }
 
-func newHookTransport(port string, factory func(port string, onHook func(HookEvent)) (*HookServer, error)) (*hookTransport, error) {
-	t := &hookTransport{}
+func (t *hookTransport) ensure(port string, factory func(port string, onHook func(HookEvent)) (*HookServer, error), handler func(HookEvent)) error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if handler != nil {
+		t.hostHandler = handler
+	}
+	if t.server != nil {
+		return nil
+	}
 	start := StartHookServer
 	if factory != nil {
 		start = factory
 	}
 	srv, err := start(port, t.dispatch)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	t.server = srv
+	return nil
+}
+
+func newHookTransport(port string, factory func(port string, onHook func(HookEvent)) (*HookServer, error)) (*hookTransport, error) {
+	t := &hookTransport{}
+	if err := t.ensure(port, factory, nil); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -168,9 +205,32 @@ func (t *hookTransport) dispatch(ev HookEvent) {
 	}
 	t.mu.Lock()
 	sinks := slices.Clone(t.sinks)
+	handler := t.hostHandler
 	t.mu.Unlock()
-	for _, sink := range sinks {
-		sink.HandleHookEvent(ev)
+	handled := false
+	if strings.TrimSpace(ev.Provider) != "" {
+		for _, sink := range sinks {
+			if providerID, ok := sink.(interface{ ID() harness.ID }); !ok || string(providerID.ID()) != ev.Provider {
+				continue
+			}
+			if sink.HandleHookEvent(ev) {
+				handled = true
+			}
+		}
+	} else {
+		// Unqualified legacy hook URLs default to Claude, preserving existing
+		// settings snippets. Providers that can host hooks use ID-qualified URLs.
+		for _, sink := range sinks {
+			if providerID, ok := sink.(interface{ ID() harness.ID }); ok && string(providerID.ID()) != string(ProviderClaude) {
+				continue
+			}
+			if sink.HandleHookEvent(ev) {
+				handled = true
+			}
+		}
+	}
+	if !handled && handler != nil {
+		handler(ev)
 	}
 }
 
@@ -179,6 +239,16 @@ func (t *hookTransport) threadURL(threadID string) string {
 		return ""
 	}
 	return t.server.ThreadURL(threadID)
+}
+
+func (t *hookTransport) threadURLFor(provider, threadID string) string {
+	if t == nil || t.server == nil {
+		return ""
+	}
+	if strings.TrimSpace(provider) == "" {
+		return t.server.ThreadURL(threadID)
+	}
+	return t.server.ThreadURLFor(provider, threadID)
 }
 
 func (t *hookTransport) resolveApproval(approvalID string, approved bool) bool {
@@ -360,4 +430,23 @@ func (r *HarnessRegistry) HookURL(threadID string) string {
 		return ""
 	}
 	return r.runtime.hook.threadURL(threadID)
+}
+
+// HookURLFor returns a provider-qualified per-thread hook URL so the shared
+// transport can route callbacks to the owning adapter.
+func (r *HarnessRegistry) HookURLFor(provider, threadID string) string {
+	if r == nil || r.runtime == nil || r.runtime.hook == nil {
+		return ""
+	}
+	return r.runtime.hook.threadURLFor(provider, threadID)
+}
+
+// EnsureHookTransport lazily starts the shared loopback hook transport (for
+// example when a desktop host enables live runtime after constructing the
+// registry). It is idempotent and remembers the host hook handler.
+func (r *HarnessRegistry) EnsureHookTransport(port string, handler func(HookEvent)) error {
+	if r == nil || r.runtime == nil {
+		return nil
+	}
+	return r.runtime.ensureHook(port, handler)
 }

@@ -65,14 +65,13 @@ func newClaudeHarnessAdapter(opts claudeAdapterOptions) *claudeAdapter {
 }
 
 func (rt *adapterRuntime) addHookSink(sink hookEventSink) {
-	if rt == nil || rt.hook == nil || sink == nil {
+	if rt == nil || sink == nil {
 		return
 	}
-	rt.hook.addSink(sink)
-	if rt.hook.server != nil {
-		// Hook sinks are registered during adapter construction; the server is
-		// already running, so no extra binding is needed.
+	if rt.hook == nil {
+		rt.hook = &hookTransport{}
 	}
+	rt.hook.addSink(sink)
 }
 
 func claudeCapabilities() harness.Capabilities {
@@ -312,16 +311,16 @@ func (a *claudeAdapter) SubscribeInteractions(observer func(harness.InteractionR
 	return a.hub.subscribe(observer)
 }
 
-func (a *claudeAdapter) HandleHookEvent(ev HookEvent) {
-	if !ev.Blocking || !strings.EqualFold(ev.EventName, "PreToolUse") {
-		return
+func (a *claudeAdapter) HandleHookEvent(ev HookEvent) bool {
+	if ev.SessionToken != "" || !ev.Blocking || !strings.EqualFold(ev.EventName, "PreToolUse") {
+		return false
 	}
 	if !a.caps.Interactions.Approvals || !a.caps.Interactions.OutOfBand {
-		return
+		return false
 	}
 	refID := strings.TrimSpace(ev.ApprovalID)
 	if refID == "" {
-		return
+		return false
 	}
 	var session *harness.SessionRef
 	if strings.TrimSpace(ev.SessionID) != "" {
@@ -371,7 +370,10 @@ func (a *claudeAdapter) HandleHookEvent(ev HookEvent) {
 		}
 		return a.runtime.hook.resolveApproval(approvalID, approved)
 	}
-	_ = a.hub.publishOutOfBand(request, deliver)
+	if err := a.hub.publishOutOfBand(request, deliver); err != nil {
+		return false
+	}
+	return true
 }
 
 func (a *claudeAdapter) ListNativeSessions(ctx context.Context, q harness.NativeSessionQuery) ([]harness.NativeSessionSummary, error) {

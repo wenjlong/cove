@@ -82,7 +82,6 @@ func openHarnessTestEngine(t *testing.T, prefs config.Preferences, adapters ...h
 	eng, err := NewEngine(Options{
 		PrefsPath:             path,
 		Harnesses:             harnesstest.NewRegistry(adapters...),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -318,7 +317,6 @@ func TestHydrationNormalizesPersistedThreadValuesThroughAdapter(t *testing.T) {
 	if _, err := NewEngine(Options{
 		PrefsPath:             badPath,
 		Harnesses:             harnesstest.NewRegistry(alpha),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	}); !errors.Is(err, harness.ErrUnknownHarness) {
 		t.Fatalf("NewEngine unknown persisted provider error = %v, want ErrUnknownHarness", err)
@@ -440,7 +438,6 @@ func TestHostMaintenanceConfiguredAndAbsent(t *testing.T) {
 		HostMaintenance:       port,
 		AgentUpdateCache:      func(provider string) (string, bool) { return "9.9.9", true },
 		AgentVersionCache:     func(provider string) string { return "9.9.8" },
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -487,7 +484,6 @@ func TestHostMaintenanceConfiguredAndAbsent(t *testing.T) {
 		Harnesses:             harnesstest.NewRegistry(alpha),
 		AgentUpdateCache:      func(provider string) (string, bool) { return "9.9.9", true },
 		AgentVersionCache:     func(provider string) string { return "9.9.8" },
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

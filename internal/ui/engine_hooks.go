@@ -346,14 +346,6 @@ func (a *App) onEngineToolFinished(threadID, messageID string, tool core.ToolCal
 	})
 }
 
-func (a *App) handleEngineHookFallback(ev agent.HookEvent) bool {
-	if a == nil {
-		return false
-	}
-	a.handleHookEvent(ev)
-	return true
-}
-
 func (a *App) onEngineDiffChanges(threadID string, changes []git.FileChange) {
 	if a == nil {
 		return

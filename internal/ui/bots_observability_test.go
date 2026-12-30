@@ -257,7 +257,6 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 				PrefsPath: filepath.Join(tmp, "prefs.json"),
 				HostName:  "Remote Auth Studio",
 				Version:   "v0.99.0",
-				HookPort:  "0",
 			})
 			if err != nil {
 				t.Fatal(err)

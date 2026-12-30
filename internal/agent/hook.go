@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 // loopback hook endpoint (PreToolUse, Notification, or Stop).
 type HookEvent struct {
 	ThreadID     string
+	Provider     string // adapter ID from provider-qualified hook URLs
 	EventName    string // "PreToolUse", "Notification", "Stop"
 	SessionID    string
 	SessionToken string
@@ -96,6 +98,18 @@ func (s *HookServer) ThreadURL(threadID string) string {
 		return ""
 	}
 	return fmt.Sprintf("http://%s/hook/%s", s.addr, threadID)
+}
+
+// ThreadURLFor returns a provider-qualified per-thread hook callback URL.
+func (s *HookServer) ThreadURLFor(provider, threadID string) string {
+	if s == nil {
+		return ""
+	}
+	base := s.ThreadURL(threadID)
+	if strings.TrimSpace(provider) == "" {
+		return base
+	}
+	return base + "?provider=" + url.QueryEscape(strings.TrimSpace(provider))
 }
 
 // ResolveApproval unblocks a waiting PreToolUse hook request with approve/deny.
@@ -179,6 +193,7 @@ func (s *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
 	if s.onHook != nil {
 		s.onHook(HookEvent{
 			ThreadID:     threadID,
+			Provider:     r.URL.Query().Get("provider"),
 			EventName:    evName,
 			SessionID:    p.SessionID,
 			SessionToken: r.URL.Query().Get("tui"),

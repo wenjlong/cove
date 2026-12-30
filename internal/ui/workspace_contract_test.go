@@ -126,7 +126,6 @@ func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(
 	t.Helper()
 	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		Observer:              observer,
 	})
@@ -146,7 +145,6 @@ func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.
 	})
 	eng, err := core.NewEngine(core.Options{Harnesses: registry,
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		Observer:              observer,
 	})
@@ -1390,7 +1388,6 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -1619,7 +1616,6 @@ func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

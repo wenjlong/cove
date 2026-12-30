@@ -27,7 +27,6 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 		startSaw  harness.TurnRequest
 	)
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:      true,
 		DisableStartupRefresh:  true,
 		SessionCacheGeneration: "base-",
 		BeforeTurn: func(_ context.Context, _ string, req *harness.TurnRequest) func() {
@@ -143,7 +142,6 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		OnTurnStart: func(_, _ string, req harness.TurnRequest) {
 			mu.Lock()
@@ -287,7 +285,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner), DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +452,6 @@ func TestQueuedAutoDrainRunsAfterTurnAndFinishHookBeforeNextTurn(t *testing.T) {
 		order = append(order, step)
 	}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		BeforeTurn: func(_ context.Context, _ string, req *harness.TurnRequest) func() {
 			prompt := req.Prompt
@@ -542,7 +539,6 @@ func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 		return agent.NewRunHandle(func() { once.Do(func() { close(done) }) }, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		OnTurnFinish: func(_, _ string, outcome harness.Outcome) {
 			mu.Lock()
@@ -588,7 +584,6 @@ func TestEngineGoalEventUpdatesThreadGoalForMatchingSession(t *testing.T) {
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

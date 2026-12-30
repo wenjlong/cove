@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"cove/internal/config"
@@ -34,7 +35,6 @@ func newFakeEngine(t *testing.T, id string, mutate func(*Options)) (*Engine, *fa
 	fake, registry := harnessfixture.NewRegistryWithFake(id)
 	opts := Options{
 		Harnesses:             registry,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 	}
@@ -411,10 +411,13 @@ func TestEngineHarnessInteractionApprovalAndQuestion(t *testing.T) {
 }
 
 func TestEngineHarnessGoalUnsupportedCancellationAndReleaseThread(t *testing.T) {
+	var finishedMu sync.Mutex
 	var finishedOutcomes []harness.Outcome
 	eng, h := newFakeEngine(t, "claude", func(opts *Options) {
 		opts.OnTurnFinish = func(_, _ string, outcome harness.Outcome) {
+			finishedMu.Lock()
 			finishedOutcomes = append(finishedOutcomes, outcome)
+			finishedMu.Unlock()
 		}
 	})
 	fake := h.fake
@@ -428,15 +431,21 @@ func TestEngineHarnessGoalUnsupportedCancellationAndReleaseThread(t *testing.T) 
 	}
 	waitUntilCore(t, func() bool {
 		cur, err := eng.ThreadByID(th.ID)
-		return err == nil && cur.Status == "ready" && len(cur.Messages) > 0
+		finishedMu.Lock()
+		finished := len(finishedOutcomes) >= 1
+		finishedMu.Unlock()
+		return err == nil && cur.Status == "ready" && len(cur.Messages) > 0 && finished
 	})
 	cur, _ := eng.ThreadByID(th.ID)
 	last := cur.Messages[len(cur.Messages)-1]
 	if last.Text != i18nGoalTUIOnly(eng) || last.Outcome != string(harness.OutcomeFailed) {
 		t.Fatalf("goal unsupported message = %+v", last)
 	}
-	if len(finishedOutcomes) != 1 || finishedOutcomes[0] != harness.OutcomeFailed {
-		t.Fatalf("outcomes = %v", finishedOutcomes)
+	finishedMu.Lock()
+	gotFinished := append([]harness.Outcome(nil), finishedOutcomes...)
+	finishedMu.Unlock()
+	if len(gotFinished) != 1 || gotFinished[0] != harness.OutcomeFailed {
+		t.Fatalf("outcomes = %v", gotFinished)
 	}
 
 	// Cancellation completes a held fake run with cancelled outcome.
@@ -471,10 +480,13 @@ func TestEngineHarnessGoalUnsupportedCancellationAndReleaseThread(t *testing.T) 
 }
 
 func TestEngineHarnessSteerTaskStopAndFailedCompletion(t *testing.T) {
+	var outcomesMu sync.Mutex
 	var outcomes []harness.Outcome
 	eng, h := newFakeEngine(t, "claude", func(opts *Options) {
 		opts.OnTurnFinish = func(_, _ string, outcome harness.Outcome) {
+			outcomesMu.Lock()
 			outcomes = append(outcomes, outcome)
+			outcomesMu.Unlock()
 		}
 	})
 	fake := h.fake
@@ -530,15 +542,21 @@ func TestEngineHarnessSteerTaskStopAndFailedCompletion(t *testing.T) {
 	}
 	waitUntilCore(t, func() bool {
 		cur, err := eng.ThreadByID(th.ID)
-		return err == nil && cur.Status == "ready" && len(cur.Messages) >= 6
+		outcomesMu.Lock()
+		finished := len(outcomes) >= 2
+		outcomesMu.Unlock()
+		return err == nil && cur.Status == "ready" && len(cur.Messages) >= 6 && finished
 	})
 	cur, _ = eng.ThreadByID(th.ID)
 	last := cur.Messages[len(cur.Messages)-1]
 	if last.Outcome != string(harness.OutcomeFailed) || !strings.Contains(last.Text, "synthetic adapter failure") {
 		t.Fatalf("failed message = %+v", last)
 	}
-	if len(outcomes) != 2 || outcomes[0] != harness.OutcomeCancelled || outcomes[1] != harness.OutcomeFailed {
-		t.Fatalf("outcomes = %v", outcomes)
+	outcomesMu.Lock()
+	gotOutcomes := append([]harness.Outcome(nil), outcomes...)
+	outcomesMu.Unlock()
+	if len(gotOutcomes) != 2 || gotOutcomes[0] != harness.OutcomeCancelled || gotOutcomes[1] != harness.OutcomeFailed {
+		t.Fatalf("outcomes = %v", gotOutcomes)
 	}
 }
 

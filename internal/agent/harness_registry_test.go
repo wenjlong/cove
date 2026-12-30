@@ -3,8 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"cove/internal/harness"
 	"cove/internal/harness/harnesstest"
@@ -107,6 +112,119 @@ func TestHarnessRegistrySortsAdaptersAndFansOutInteractions(t *testing.T) {
 	}
 	if err := reg.Close(context.Background()); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestHarnessRegistryHookTransportProviderRoutingAndHostHandler(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		hostEvents []HookEvent
+	)
+	reg := NewHarnessRegistry(RegistryOptions{
+		HookPort:        "0",
+		DisableWSLProbe: true,
+		ResolveCLI:      func(string) (string, error) { return "/synthetic/bin/agent", nil },
+		HookHandler: func(ev HookEvent) {
+			mu.Lock()
+			hostEvents = append(hostEvents, ev)
+			mu.Unlock()
+		},
+	})
+	defer func() { _ = reg.Close(context.Background()) }()
+
+	requests := make(chan harness.InteractionRequest, 4)
+	unsubscribe := reg.SubscribeInteractions(func(req harness.InteractionRequest) { requests <- req })
+	defer unsubscribe()
+
+	// Provider-qualified Codex hook routes only to the Codex adapter sink.
+	codexURL := reg.HookURLFor("codex", "codex-thread")
+	if codexURL == "" || !strings.Contains(codexURL, "provider=codex") {
+		t.Fatalf("HookURLFor(codex) = %q", codexURL)
+	}
+	resultCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		payload := `{"hook_event_name":"PreToolUse","session_id":"hook-session","tool_name":"Bash","command":"rm -rf tmp"}`
+		req, err := http.NewRequest(http.MethodPost, codexURL+"&wait=1", strings.NewReader(payload))
+		if err != nil {
+			errCh <- err
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		resultCh <- string(body)
+	}()
+	var request harness.InteractionRequest
+	select {
+	case request = <-requests:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for provider-qualified hook approval")
+	}
+	if request.Ref.Harness != "codex" || request.ThreadID != "codex-thread" {
+		t.Fatalf("provider-qualified hook request = %+v", request)
+	}
+	adapter, err := reg.Resolve("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := adapter.ResolveInteraction(context.Background(), request.Ref, harness.InteractionResponse{
+		Approval: &harness.ApprovalResponse{Decision: harness.ApprovalAllowOnce},
+	})
+	if err != nil || status != harness.ResolutionAccepted {
+		t.Fatalf("resolve codex OOB approval = %q, %v", status, err)
+	}
+	select {
+	case err := <-errCh:
+		t.Fatalf("hook request failed: %v", err)
+	case body := <-resultCh:
+		if !strings.Contains(body, `"approve"`) {
+			t.Fatalf("hook response = %q, want approve", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for hook HTTP response")
+	}
+
+	// Non-blocking Stop/Notification hooks are not interaction requests and are
+	// forwarded to the host-provided hook handler.
+	resp, err := http.Post(reg.HookURLFor("claude", "thread-1"), "application/json", strings.NewReader(`{"event":"Notification","message":"desktop notice"}`))
+	if err != nil {
+		t.Fatalf("Notification hook POST: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Notification hook status = %d", resp.StatusCode)
+	}
+	resp, err = http.Post(reg.HookURLFor("codex", "thread-2"), "application/json", strings.NewReader(`{"event":"Stop","session_id":"sess"}`))
+	if err != nil {
+		t.Fatalf("Stop hook POST: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	mu.Lock()
+	gotEvents := append([]HookEvent(nil), hostEvents...)
+	mu.Unlock()
+	if len(gotEvents) != 2 {
+		t.Fatalf("host hook events = %+v, want Notification and Stop", gotEvents)
+	}
+	if gotEvents[0].EventName != "Notification" || gotEvents[0].ThreadID != "thread-1" || gotEvents[0].Provider != "claude" ||
+		gotEvents[1].EventName != "Stop" || gotEvents[1].ThreadID != "thread-2" || gotEvents[1].Provider != "codex" {
+		t.Fatalf("host hook events = %+v", gotEvents)
+	}
+	select {
+	case extra := <-requests:
+		t.Fatalf("non-blocking hook published an interaction request: %+v", extra)
+	default:
 	}
 }
 

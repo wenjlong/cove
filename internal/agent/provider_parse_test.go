@@ -124,6 +124,8 @@ func TestParseProvider(t *testing.T) {
 		// Cline
 		{"cline", ProviderCline},
 		{"Cline", ProviderCline},
+		{"cline-cli", ProviderCline},
+		{"Cline CLI", ProviderCline},
 
 		// Unknown providers preserve trimmed lowercase value.
 		{"unknown", Provider("unknown")},

@@ -10,27 +10,6 @@ import (
 	"strings"
 )
 
-// ToolAction classifies the user-facing semantic intent of a tool call,
-// normalized across Claude Code, Codex CLI, Antigravity, and OpenCode.
-type ToolAction string
-
-const (
-	ToolActionRead      ToolAction = "read"       // Read or inspect file contents
-	ToolActionEdit      ToolAction = "edit"       // Modify or patch existing file(s)
-	ToolActionWrite     ToolAction = "write"      // Create or write a file
-	ToolActionDelete    ToolAction = "delete"     // Delete or move a file
-	ToolActionSearch    ToolAction = "search"     // Search code or text (grep, rg)
-	ToolActionFind      ToolAction = "find"       // Find or list files/directories (glob, ls)
-	ToolActionCommand   ToolAction = "command"    // Run a shell command
-	ToolActionWebSearch ToolAction = "web_search" // Search the web
-	ToolActionWebFetch  ToolAction = "web_fetch"  // Fetch or read a URL
-	ToolActionSubagent  ToolAction = "subagent"   // Invoke or coordinate a subagent
-	ToolActionPlan      ToolAction = "plan"       // Update task steps / plan checklist
-	ToolActionMCP       ToolAction = "mcp"        // Call an MCP server tool
-	ToolActionAsk       ToolAction = "ask"        // Ask the user a question
-	ToolActionTool      ToolAction = "tool"       // Generic / unrecognized tool
-)
-
 // SemanticTool holds the normalized semantic metadata for one tool invocation.
 type SemanticTool struct {
 	Action  ToolAction

@@ -8,14 +8,6 @@ import (
 	"time"
 )
 
-// BackgroundTask identifies a provider-owned task within the current run.
-// IDs are opaque provider handles, never operating-system process IDs.
-type BackgroundTask struct {
-	ID     string `json:"task_id"`
-	ToolID string `json:"tool_use_id"`
-	Label  string `json:"description"`
-}
-
 func uniqueTasks(tasks []BackgroundTask) []BackgroundTask {
 	seen := make(map[string]bool, len(tasks))
 	return slices.DeleteFunc(tasks, func(task BackgroundTask) bool {

@@ -4,14 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
-
-	"cove/internal/config"
 )
 
 // Goal is an immutable session snapshot. Claude completion is inferred from turn outcomes.
-type Goal config.SavedGoal
-
-func (goal *Goal) matchesCodexSnapshot(raw json.RawMessage) bool {
+func matchesCodexSnapshot(goal *Goal, raw json.RawMessage) bool {
 	var result struct {
 		Goal *Goal `json:"goal"`
 	}

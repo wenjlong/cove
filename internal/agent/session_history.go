@@ -34,18 +34,6 @@ type SessionTurn struct {
 	Usage    *UsageStats
 }
 
-// SessionToolCall represents one completed tool call recovered from a CLI session.
-type SessionToolCall struct {
-	ID      string
-	Kind    string
-	Action  ToolAction
-	Target  string
-	Summary string
-	Label   string
-	Detail  string
-	Failed  bool
-}
-
 // SessionHistoryRequest identifies the provider session to read or discover.
 type SessionHistoryRequest struct {
 	Provider     Provider

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/harnessfixture"
 )
 
 func TestMessageSavedQuestionsWireProjection(t *testing.T) {
@@ -67,7 +68,7 @@ func TestMessageSavedQuestionsWireProjection(t *testing.T) {
 }
 
 func TestSnapshotWireProjectionPreservesSavedQuestions(t *testing.T) {
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		DisableDefaultRunner:  true,

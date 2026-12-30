@@ -16,6 +16,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 )
 
 func makeSyntheticPNG(t *testing.T, w, h int, transparent bool) []byte {
@@ -161,7 +162,7 @@ func TestMessageImageDimensionsThumbnailsAndETag(t *testing.T) {
 func TestMultipartAttachmentUpload(t *testing.T) {
 	root := t.TempDir()
 	requests := make(chan agent.RunRequest, 1)
-	engine, err := core.NewEngine(core.Options{
+	engine, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath: filepath.Join(root, "prefs.json"),
 		Runner:    stubRunner{requests: requests},
 	})

@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harnessfixture"
 )
 
 func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T) {
@@ -37,7 +38,7 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 			return true
 		}), nil
 	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
 			return true
 		}), nil
 	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +157,7 @@ func TestEngineMoveQueuedMessageReorders(t *testing.T) {
 		}()
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestEngineLocalAttachmentsPreserveHostPaths(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}

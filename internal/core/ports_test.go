@@ -12,6 +12,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harnessfixture"
 )
 
 func TestDeltaCoalescerBatchesAndFlushes(t *testing.T) {
@@ -41,7 +42,7 @@ func TestEngineOptionalPorts(t *testing.T) {
 		mu       sync.Mutex
 		observed []string
 	)
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		HostName: "Default",
 		HostInfoFunc: func() HostInfo {
 			return HostInfo{ID: "dyn-1", Name: "Dynamic Host", Version: "9.9.9", Online: true}
@@ -122,7 +123,7 @@ func TestEngineHookFallbackQueueSteerAndHookApprovalID(t *testing.T) {
 		fallbackCalled bool
 		steered        string
 	)
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		HookFallback: func(ev agent.HookEvent) bool {
@@ -173,7 +174,7 @@ func TestEngineHookFallbackQueueSteerAndHookApprovalID(t *testing.T) {
 func TestEngineHookServerRoutesFallbackForBotsAndTUI(t *testing.T) {
 	fallbackCh := make(chan agent.HookEvent, 8)
 	var hs *agent.HookServer
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		HookPort:              "0",
 		DisableStartupRefresh: true,
 		HookFallback: func(ev agent.HookEvent) bool {
@@ -275,7 +276,7 @@ func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -392,7 +393,7 @@ func TestEnginePersistsPromotedDomainMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -434,7 +435,7 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 		onEvent(agent.Event{Kind: agent.EventLog, Text: "log line"})
 		onEvent(agent.Event{Kind: agent.EventDone})
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -512,7 +513,7 @@ func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent f
 }
 
 func TestEngineUpdateQueueSendGuards(t *testing.T) {
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})

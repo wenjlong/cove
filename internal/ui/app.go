@@ -24,6 +24,7 @@ import (
 	"cove/internal/core"
 	"cove/internal/extsync"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 	"cove/internal/updater"
@@ -36,6 +37,11 @@ import (
 )
 
 const defaultSidebarWidth = 260
+
+// headlessHarnessRegistry is installed by test builds so DisableLiveTerminal
+// can supply a deterministic Harness registry without shipping test fixtures
+// in production binaries.
+var headlessHarnessRegistry func() harness.Registry
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
@@ -232,6 +238,8 @@ type App struct {
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner                    agent.Runner
+	Harnesses                 harness.Registry
+	HostMaintenance           core.HostMaintenance
 	engineDeltaCoalesceWindow time.Duration
 	CLIStatus                 map[agent.Provider]agent.CLIStatus
 	CLIAuth                   map[agent.Provider]agent.AuthStatus
@@ -885,6 +893,9 @@ func (a *App) DisableLiveTerminal() {
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
+	if a.Harnesses == nil && headlessHarnessRegistry != nil {
+		a.Harnesses = headlessHarnessRegistry()
+	}
 	if a.probeConnectorCLIsFunc == nil {
 		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
 		a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {

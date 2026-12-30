@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 	"cove/internal/remote"
 )
 
@@ -105,7 +106,7 @@ func (f *workspaceContractFixture) setRunner(r agent.Runner) {
 
 func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(core.Event)) *core.Engine {
 	t.Helper()
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -122,7 +123,7 @@ func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	runner := &workspaceContractRunner{}
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -397,7 +398,7 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		// persisted transcript.
 		thA := core.Thread{
 			ID: "thread-a", RepoID: "repo-a", RepoName: "acme/a", Title: "Generated A",
-			Branch: "feat/a", Status: "ready",
+			Branch: "feat/a", Status: "ready", Provider: "codebuddy",
 			Messages: []core.Message{
 				{ID: "msg-a1", Role: "user", Text: "first prompt"},
 				{ID: "msg-a2", Role: "assistant", Text: "first reply"},
@@ -1366,7 +1367,7 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	// Hide host CLIs so Engine snapshots never probe installed tools or WSL.
 	t.Setenv("PATH", t.TempDir())
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -1596,7 +1597,7 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 
 func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,

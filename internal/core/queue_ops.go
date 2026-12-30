@@ -53,7 +53,11 @@ func (e *Engine) AddQueuedMessage(ctx context.Context, threadID string, in SendM
 		e.mu.Unlock()
 		return Message{}, ErrQuestionPending
 	}
-	userMsg := buildQueuedUserMessage(th, text, in, attachments)
+	userMsg, err := e.buildQueuedUserMessage(ctx, th, text, in, attachments)
+	if err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	threadSnap := cloneThreadForRollback(th)
 	if th.Unread {
 		th.Unread = false
@@ -126,7 +130,11 @@ func (e *Engine) EditQueuedMessage(ctx context.Context, threadID, messageID stri
 		e.mu.Unlock()
 		return Message{}, errors.New("message text is required")
 	}
-	updated := buildQueuedUserMessage(th, text, in, attachments)
+	updated, err := e.buildQueuedUserMessage(ctx, th, text, in, attachments)
+	if err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	updated.ID = old.message.ID
 	updated.Role = old.message.Role
 	if updated.Role == "" {
@@ -199,7 +207,7 @@ func (e *Engine) stageQueueAttachments(in SendMessageInput) ([]StagedAttachment,
 	return attachments, cleanup, nil
 }
 
-func buildQueuedUserMessage(th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) Message {
+func (e *Engine) buildQueuedUserMessage(ctx context.Context, th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) (Message, error) {
 	attachedSummary := strings.TrimSpace(in.AttachedSummary)
 	if attachedSummary == "" && len(attachments) > 0 {
 		names := make([]string, 0, len(attachments))
@@ -210,17 +218,16 @@ func buildQueuedUserMessage(th *Thread, text string, in SendMessageInput, attach
 		}
 		attachedSummary = strings.Join(names, ", ")
 	}
+	permissionMode, err := e.normalizedMessagePermission(ctx, th, in.PermissionMode)
+	if err != nil {
+		return Message{}, err
+	}
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: attachedSummary,
-		PermissionMode:  ParsePermissionMode(in.PermissionMode),
-	}
-	if strings.TrimSpace(in.PermissionMode) != "" {
-		userMsg.PermissionMode = agent.NormalizePermissionMode(NormalizeProvider(th.Provider), userMsg.PermissionMode)
-	} else {
-		userMsg.PermissionMode = ""
+		PermissionMode:  permissionMode,
 	}
 	if in.Handoff != nil {
 		userMsg.HandoffFrom = in.Handoff.From
@@ -233,7 +240,7 @@ func buildQueuedUserMessage(th *Thread, text string, in SendMessageInput, attach
 			userMsg.AttachmentFiles = append(userMsg.AttachmentFiles, attachment.Path)
 		}
 	}
-	return userMsg
+	return userMsg, nil
 }
 
 // PromoteQueuedMessage moves one queued follow-up to the front without
@@ -347,9 +354,8 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	}
 	allowSteer := true
 	if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
-		provider := NormalizeProvider(th.Provider)
-		want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-		if want != th.PermissionMode {
+		want, normErr := e.normalizedMessagePermission(ctx, th, raw)
+		if normErr != nil || want != th.PermissionMode {
 			allowSteer = false
 		}
 	}
@@ -497,9 +503,8 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 	// A queued prompt with a different permission mode must start a fresh turn.
 	allowSteer := true
 	if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
-		provider := NormalizeProvider(th.Provider)
-		want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-		if want != th.PermissionMode {
+		want, normErr := e.normalizedMessagePermission(ctx, th, raw)
+		if normErr != nil || want != th.PermissionMode {
 			allowSteer = false
 		}
 	}

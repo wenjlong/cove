@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 )
 
 func TestRelayURLAndHostIDHelpers(t *testing.T) {
@@ -122,7 +123,7 @@ func TestRelayEndToEndPairingSnapshotSSEAndMultiplexing(t *testing.T) {
 	}
 
 	// 2. Spin up a local Cove host engine + auth store (no public listening socket needed).
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		HostName: "LocalDevMac",
 		Version:  "v0.9.0-test",
 	})

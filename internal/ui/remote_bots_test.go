@@ -14,6 +14,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 	"cove/internal/remote"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -48,7 +49,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			app, tester := newHeadlessApp(tc.dark, tc.locale)
 
 			tmp := t.TempDir()
-			eng, err := core.NewEngine(core.Options{
+			eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 				PrefsPath: filepath.Join(tmp, "prefs.json"),
 				HostName:  "Lab Studio",
 				Version:   "v0.99.0",
@@ -300,7 +301,7 @@ func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Legacy Host",
 		Version:   "v0.20.0",
@@ -1116,7 +1117,7 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 			app.EnabledAgents[ProviderCodex] = true
 
 			tmp := t.TempDir()
-			eng, err := core.NewEngine(core.Options{
+			eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 				PrefsPath: filepath.Join(tmp, "prefs.json"),
 				HostName:  "Lab Studio",
 				Version:   "v0.99.0",

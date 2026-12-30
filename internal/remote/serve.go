@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/hostmaint"
 )
 
 type multiFlag []string
@@ -191,13 +192,17 @@ func RunServeCLI(args []string, version string) error {
 	settings := SyncSettings{Enabled: !auto || prefs.MobileSyncOn(), RelayURL: cleanRelayURL, RelaySecret: cleanRelaySecret, RelayHostID: cleanRelayHostID}
 	runner := agent.NewExecRunner()
 	runner.SetPreventSleep(prefs.PreventSleep)
+	registry := agent.NewHarnessRegistry(agent.RegistryOptions{Runner: runner})
+	defer func() { _ = registry.Close(context.Background()) }()
 	host, err := startResident(core.Options{
-		PrefsPath:     prefsPath,
-		HostName:      *hostName,
-		TailscaleHost: advHost,
-		Version:       version,
-		HookPort:      *hookPort,
-		Notifier:      notifier,
+		PrefsPath:       prefsPath,
+		HostName:        *hostName,
+		TailscaleHost:   advHost,
+		Version:         version,
+		HookPort:        *hookPort,
+		Notifier:        notifier,
+		Harnesses:       registry,
+		HostMaintenance: hostmaint.New(),
 	}, auth, runner, lock, startup{botsDesktopOnly: !prefs.BotsResidentOn(), threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)

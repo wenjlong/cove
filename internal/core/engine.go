@@ -21,6 +21,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 )
 
@@ -51,12 +52,23 @@ type Options struct {
 	// InitialPrefs optionally supplies the persisted preferences snapshot a host
 	// already loaded (for example from a resident lease) so NewEngine hydrates
 	// canonical workspace state through the Engine's single load path.
-	InitialPrefs           *config.Preferences
-	HostName               string
-	TailscaleHost          string
-	Version                string
-	HookPort               string
-	Runner                 agent.Runner
+	InitialPrefs  *config.Preferences
+	HostName      string
+	TailscaleHost string
+	Version       string
+	HookPort      string
+	// Harnesses is the required injected Harness Registry. Engine resolves
+	// canonical identity, aliases, status, and options catalogs through it.
+	Harnesses harness.Registry
+	// HostMaintenance is an optional host port for CLI install/update, version
+	// and auth probing, and account quota. When nil those endpoints degrade
+	// cleanly without touching host tooling.
+	HostMaintenance HostMaintenance
+	// Runner is the legacy turn runner kept until turns migrate to the Harness
+	// Registry. Engine never constructs a default runner.
+	Runner agent.Runner
+	// Deprecated: Engine never constructs a default runner; retained until the
+	// turn migration removes the compatibility option.
 	DisableDefaultRunner   bool
 	AttachmentCacheDir     string
 	Notifier               Notifier
@@ -135,6 +147,8 @@ type Engine struct {
 	removingWorktrees      map[string]bool
 	commandsByWorktree     map[string][]agent.SlashCommand
 	commandsByProvider     map[string][]agent.SlashCommand
+	harnesses              harness.Registry
+	hostMaintenance        HostMaintenance
 	runner                 agent.Runner
 	attachmentCacheDir     string
 	hookServer             *agent.HookServer
@@ -179,6 +193,9 @@ type Engine struct {
 // NewEngine loads persisted Cove preferences/threads, optionally starts the
 // loopback HookServer, and returns a ready headless Engine.
 func NewEngine(opts Options) (*Engine, error) {
+	if opts.Harnesses == nil {
+		return nil, fmt.Errorf("%w: core.Options.Harnesses must be provided", ErrHarnessRegistryRequired)
+	}
 	prefs := config.DefaultPreferences()
 	if opts.InitialPrefs != nil {
 		prefs = *opts.InitialPrefs
@@ -213,12 +230,16 @@ func NewEngine(opts Options) (*Engine, error) {
 		ver = "dev"
 	}
 
-	runner := opts.Runner
-	if runner == nil && journalForNewTurns(opts.Journal) == nil && !opts.DisableDefaultRunner {
-		local := agent.NewExecRunner()
-		local.SetPreventSleep(prefs.PreventSleep)
-		runner = local
+	for _, st := range prefs.Threads {
+		if strings.TrimSpace(st.Provider) == "" {
+			continue
+		}
+		if _, err := resolveHarnessFromRegistry(opts.Harnesses, st.Provider); err != nil {
+			return nil, fmt.Errorf("load thread %q: %w", st.ID, err)
+		}
 	}
+	normalizePrefsHarnessSettings(&prefs, opts.Harnesses)
+	runner := opts.Runner
 
 	bus := opts.Bus
 	if bus == nil {
@@ -242,6 +263,8 @@ func NewEngine(opts Options) (*Engine, error) {
 		},
 		activeRuns:             map[string]*activeRun{},
 		dirtyThreads:           map[string]bool{},
+		harnesses:              opts.Harnesses,
+		hostMaintenance:        opts.HostMaintenance,
 		runner:                 runner,
 		attachmentCacheDir:     opts.AttachmentCacheDir,
 		bus:                    bus,
@@ -694,9 +717,9 @@ func (e *Engine) Repos() []Repo {
 
 // Snapshot returns a consistent copy of all repos, threads, pending/recent approvals, and current event seq.
 func (e *Engine) Snapshot() Snapshot {
-	// WSL CLI discovery may need to start a distribution. Keep it outside the
-	// engine lock so a snapshot cannot stall active turns and approvals.
-	cliMap := agent.DetectCLIs()
+	// Harness status/catalog probing stays outside the engine lock so a
+	// snapshot cannot stall active turns and approvals.
+	runtimeInfo := e.loadHarnessRuntimeInfo(context.Background(), harness.CatalogScope{})
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -720,7 +743,7 @@ func (e *Engine) Snapshot() Snapshot {
 	return Snapshot{
 		Host:      host,
 		Repos:     repos,
-		Agents:    e.agentCatalogLocked(cliMap),
+		Agents:    e.agentCatalogFromRuntimeLocked(runtimeInfo),
 		Threads:   threads,
 		Approvals: approvals,
 		EventSeq:  e.bus.Seq(),
@@ -835,71 +858,9 @@ func isGitDir(path string) bool {
 	return err == nil
 }
 
-var agentDefs = []struct {
-	id    agent.Provider
-	name  string
-	label string
-}{
-	{agent.ProviderClaude, "Claude", "Claude Code"},
-	{agent.ProviderCodex, "Codex", "Codex CLI"},
-	{agent.ProviderAntigravity, "Antigravity", "Antigravity"},
-	{agent.ProviderOpenCode, "OpenCode", "OpenCode"},
-	{agent.ProviderHermes, "Hermes", "Hermes"},
-	{agent.ProviderZCode, "ZCode", "ZCode"},
-	{agent.ProviderPi, "Pi", "Pi"},
-	{agent.ProviderGrok, "Grok Build", "Grok Build"},
-	{agent.ProviderMiMoCode, "MiMo Code", "MiMo Code"},
-	{agent.ProviderKimi, "Kimi", "Kimi Code"},
-	{agent.ProviderDSH, "DSH", "DeepSeek Harness"},
-	{agent.ProviderDroid, "Droid", "Factory Droid"},
-	{agent.ProviderOhMyPi, "Oh My Pi", "Oh My Pi"},
-	{agent.ProviderCodeBuddy, "CodeBuddy", "CodeBuddy"},
-	{agent.ProviderCursor, "Cursor Agent", "Cursor Agent"},
-	{agent.ProviderCopilot, "GitHub Copilot CLI", "GitHub Copilot CLI"},
-	{agent.ProviderQwen, "Qwen Code", "Qwen Code"},
-	{agent.ProviderKiro, "Kiro", "Kiro"},
-	{agent.ProviderCline, "Cline", "Cline"},
-}
-
-func agentDisplayLabel(p agent.Provider) string {
-	for _, d := range agentDefs {
-		if d.id == p {
-			return d.label
-		}
-	}
-	return ""
-}
-
-func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) []AgentInfo {
-	enabledSet := map[string]bool{}
-	for _, id := range e.prefs.EnabledAgents {
-		enabledSet[strings.ToLower(strings.TrimSpace(id))] = true
-	}
-	out := make([]AgentInfo, 0, len(agentDefs))
-	for _, d := range agentDefs {
-		idStr := string(d.id)
-		enabled := len(enabledSet) == 0 || enabledSet[idStr]
-		installed := cliMap[d.id].Installed
-		defModel := ""
-		if e.prefs.DefaultModels != nil {
-			defModel = e.prefs.DefaultModels[idStr]
-		}
-		out = append(out, AgentInfo{
-			ID:                idStr,
-			Name:              d.name,
-			Label:             d.label,
-			Enabled:           enabled,
-			Installed:         installed,
-			DefaultModel:      defModel,
-			Models:            ConvertAgentModels(agent.DefaultModels(d.id)),
-			Permissions:       ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
-			AvailableCommands: e.cachedCommandsLocked(idStr, ""),
-		})
-	}
-	return out
-}
-
 // ConvertPermissionChoices uses the same choices as the desktop composer.
+// Deprecated: retained as a UI compatibility seam until consumers migrate to
+// Harness adapter catalogs.
 func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
 	return ConvertPermissions(agent.PermissionChoices(provider), translate)
 }
@@ -939,7 +900,11 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 // CreateThread creates a new task thread (with an isolated Git worktree when requested),
 // persists it, and launches the initial agent turn when Prompt is non-empty.
 func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread, error) {
-	provider := NormalizeProvider(in.Provider)
+	adapter, err := e.resolveHarness(in.Provider)
+	if err != nil {
+		return Thread{}, err
+	}
+	provider := adapter.ID()
 	workspaceMode := strings.TrimSpace(in.WorkspaceMode)
 	if workspaceMode == "" {
 		workspaceMode = "worktree"
@@ -1042,19 +1007,29 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		}
 	}
 
-	modelLabel := strings.TrimSpace(in.Model)
 	modelID := ""
 	if in.ModelID != nil {
 		modelID = strings.TrimSpace(*in.ModelID)
-		modelLabel = strings.TrimSpace(in.ModelLabel)
-		if modelLabel == "" {
-			modelLabel = modelID
-		}
 	}
-
 	serviceTier := ""
 	if in.ServiceTier != nil {
 		serviceTier = strings.TrimSpace(*in.ServiceTier)
+	}
+	selection, err := e.normalizeThreadSelection(ctx, adapter, harness.CatalogScope{WorkspaceDir: worktreePath}, harness.OptionSelection{
+		Model:          harness.ModelID(modelID),
+		Effort:         harness.EffortID(strings.TrimSpace(in.Effort)),
+		PermissionMode: harness.PermissionModeID(strings.TrimSpace(in.PermissionMode)),
+		ServiceTier:    harness.ServiceTierID(serviceTier),
+	}, true)
+	if err != nil {
+		return Thread{}, err
+	}
+	modelLabel := strings.TrimSpace(in.Model)
+	if in.ModelID != nil {
+		modelLabel = strings.TrimSpace(in.ModelLabel)
+		if modelLabel == "" {
+			modelLabel = string(selection.Model)
+		}
 	}
 	th := &Thread{
 		ID:             "th-" + randomHex(4),
@@ -1068,17 +1043,13 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		Workspace:      workspaceMode,
 		Provider:       string(provider),
 		Model:          modelLabel,
-		ModelID:        modelID,
-		Effort:         strings.TrimSpace(in.Effort),
-		ServiceTier:    serviceTier,
-		serviceTier:    serviceTier,
-		PermissionMode: agent.DefaultPermissionMode(provider),
+		ModelID:        string(selection.Model),
+		Effort:         string(selection.Effort),
+		ServiceTier:    string(selection.ServiceTier),
+		serviceTier:    string(selection.ServiceTier),
+		PermissionMode: agent.PermissionMode(selection.PermissionMode),
 		Status:         "ready",
 		UpdatedAt:      time.Now().UTC(),
-	}
-
-	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 
 	e.mu.Lock()
@@ -1243,17 +1214,26 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		}
 		attachedSummary = strings.Join(names, ", ")
 	}
+	var normalizedPermission agent.PermissionMode
+	if strings.TrimSpace(in.PermissionMode) != "" {
+		adapter, resolveErr := resolveHarnessFromRegistry(e.harnesses, th.Provider)
+		if resolveErr != nil {
+			e.mu.Unlock()
+			return Message{}, resolveErr
+		}
+		mode, normErr := e.normalizePermissionInput(ctx, adapter, harness.CatalogScope{WorkspaceDir: th.WorktreePath}, in.PermissionMode)
+		if normErr != nil {
+			e.mu.Unlock()
+			return Message{}, normErr
+		}
+		normalizedPermission = agent.PermissionMode(mode)
+	}
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: attachedSummary,
-		PermissionMode:  ParsePermissionMode(in.PermissionMode),
-	}
-	if strings.TrimSpace(in.PermissionMode) != "" {
-		userMsg.PermissionMode = agent.NormalizePermissionMode(NormalizeProvider(th.Provider), userMsg.PermissionMode)
-	} else {
-		userMsg.PermissionMode = ""
+		PermissionMode:  normalizedPermission,
 	}
 	if in.Handoff != nil {
 		userMsg.HandoffFrom = in.Handoff.From
@@ -1329,9 +1309,8 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	th.Snippet = "工作中…"
 	th.UpdatedAt = time.Now().UTC()
 
-	provider := NormalizeProvider(th.Provider)
-	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+	if userMsg.PermissionMode != "" {
+		th.PermissionMode = userMsg.PermissionMode
 	}
 	forkSession := th.ForkPending && strings.TrimSpace(th.SessionID) != ""
 	if forkSession {
@@ -1612,54 +1591,93 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 	if err := semanticContextErr(ctx); err != nil {
 		return Thread{}, err
 	}
-	e.mu.Lock()
+	e.mu.RLock()
 	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.RUnlock()
+		return Thread{}, ErrThreadNotFound
+	}
+	providerRaw, worktreePath := th.Provider, th.WorktreePath
+	e.mu.RUnlock()
+	adapter, err := e.resolveHarness(providerRaw)
+	if err != nil {
+		return Thread{}, err
+	}
+	scope := harness.CatalogScope{WorkspaceDir: worktreePath}
+	metaOnly := in.Unread != nil || in.Pinned != nil || in.CustomTitle != nil || in.PermissionMode != nil || in.ServiceTier != nil
+	var normalizedPermission *string
+	if in.PermissionMode != nil {
+		mode, err := e.normalizePermissionInput(ctx, adapter, scope, *in.PermissionMode)
+		if err != nil {
+			return Thread{}, err
+		}
+		value := string(mode)
+		normalizedPermission = &value
+	}
+	var normalizedTier *string
+	if in.ServiceTier != nil {
+		selection, err := normalizeHarnessSelection(ctx, adapter, scope, harness.OptionSelection{
+			ServiceTier: harness.ServiceTierID(strings.TrimSpace(*in.ServiceTier)),
+		})
+		if err != nil {
+			return Thread{}, err
+		}
+		value := string(selection.ServiceTier)
+		normalizedTier = &value
+	}
+	modelBlock := !metaOnly || strings.TrimSpace(in.ModelID) != "" || strings.TrimSpace(in.ModelLabel) != "" || strings.TrimSpace(in.Effort) != ""
+	var normalizedModelID, normalizedEffort string
+	if modelBlock {
+		selection, err := normalizeHarnessSelection(ctx, adapter, scope, harness.OptionSelection{
+			Model:  harness.ModelID(strings.TrimSpace(in.ModelID)),
+			Effort: harness.EffortID(strings.TrimSpace(in.Effort)),
+		})
+		if err != nil {
+			return Thread{}, err
+		}
+		normalizedModelID = string(selection.Model)
+		normalizedEffort = string(selection.Effort)
+	}
+
+	e.mu.Lock()
+	th = e.findThreadLocked(threadID)
 	if th == nil {
 		e.mu.Unlock()
 		return Thread{}, ErrThreadNotFound
 	}
 	threadSnap := cloneThreadForRollback(th)
-	metaOnly := false
 	if in.Unread != nil {
 		th.Unread = *in.Unread
-		metaOnly = true
 	}
 	if in.Pinned != nil {
 		th.Pinned = *in.Pinned
-		metaOnly = true
 	}
 	if in.CustomTitle != nil {
 		th.customTitle = strings.TrimSpace(*in.CustomTitle)
 		th.CustomTitle = th.customTitle
-		metaOnly = true
 	}
-	if in.PermissionMode != nil {
-		provider := NormalizeProvider(th.Provider)
-		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(*in.PermissionMode))
-		metaOnly = true
+	if normalizedPermission != nil {
+		th.PermissionMode = agent.PermissionMode(*normalizedPermission)
 	}
-	if in.ServiceTier != nil {
-		metaOnly = true
-	}
-	if !metaOnly || in.ModelID != "" || in.ModelLabel != "" || in.Effort != "" {
-		if th.ModelID != strings.TrimSpace(in.ModelID) {
+	if modelBlock {
+		if th.ModelID != normalizedModelID {
 			th.serviceTier = ""
 			th.ServiceTier = ""
 		}
-		th.ModelID = strings.TrimSpace(in.ModelID)
+		th.Provider = string(adapter.ID())
+		th.ModelID = normalizedModelID
 		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
 			th.Model = lbl
 		} else if th.ModelID != "" {
 			th.Model = th.ModelID
-		} else if def := agentDisplayLabel(NormalizeProvider(th.Provider)); def != "" {
-			th.Model = def
+		} else {
+			th.Model = adapter.Display().Label
 		}
-		th.Effort = strings.TrimSpace(in.Effort)
+		th.Effort = normalizedEffort
 	}
-	if in.ServiceTier != nil {
-		tier := strings.TrimSpace(*in.ServiceTier)
-		th.serviceTier = tier
-		th.ServiceTier = tier
+	if normalizedTier != nil {
+		th.serviceTier = *normalizedTier
+		th.ServiceTier = *normalizedTier
 	}
 	if !metaOnly || in.CustomTitle != nil || in.PermissionMode != nil || in.ServiceTier != nil {
 		th.UpdatedAt = time.Now().UTC()
@@ -2415,7 +2433,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
 			changed := applyThreadSessionConfigLocked(e, th, *ev.SessionConfig)
 			msgDirty := false
-			if ev.SessionConfig.ContextWindow != nil && NormalizeProvider(th.Provider) == agent.ProviderCodeBuddy &&
+			if ev.SessionConfig.ContextWindow != nil && th.Provider == string(agent.ProviderCodeBuddy) &&
 				msg.Usage != nil && th.ContextWindow > 0 && msg.Usage.ContextWindow != th.ContextWindow {
 				msg.Usage.ContextWindow = th.ContextWindow
 				msgDirty = true
@@ -2440,7 +2458,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		if ev.Usage != nil {
 			ctxUsed := ev.Usage.ContextUsed
 			ctxWin := ev.Usage.ContextWindow
-			if ctxWin == 0 && NormalizeProvider(th.Provider) == agent.ProviderCodeBuddy && th.ContextOptions != nil {
+			if ctxWin == 0 && th.Provider == string(agent.ProviderCodeBuddy) && th.ContextOptions != nil {
 				ctxWin = th.ContextWindow
 			}
 			if msg.Usage != nil {
@@ -2761,7 +2779,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 				var n ThreadNotification
 				if run.outcome == "" {
 					if parsed, ok := agent.ExtractQuestionPrompt(message.Text); ok &&
-						message.Role == "assistant" && NormalizeProvider(th.Provider) != agent.ProviderCodex {
+						message.Role == "assistant" && th.Provider != string(agent.ProviderCodex) {
 						q := Questionnaire{ID: message.ID + "-text", Items: parsed.Questions}
 						n = ThreadNotification{
 							Kind:     ThreadNotificationQuestion,
@@ -2890,6 +2908,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 		})
 	}
 	for _, st := range p.Threads {
+		e.normalizeSavedThreadOptions(&st)
 		repoName := st.RepoID
 		for _, r := range e.repos {
 			if r.ID == st.RepoID {
@@ -3063,7 +3082,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			ExternalID:        st.ExternalID,
 			ExternalUpdatedAt: st.ExternalUpdatedAt,
 			ExternalMsgCount:  st.ExternalMsgCount,
-			PermissionMode:    savedThreadMode(st),
+			PermissionMode:    agent.PermissionMode(strings.TrimSpace(st.ModeKey)),
 			SessionID:         st.SessionID,
 			TUIStartedAt:      st.TUIStartedAt,
 			Unread:            st.Unread,
@@ -3423,49 +3442,8 @@ func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body st
 	return PRResult{Number: num, URL: urlStr}, nil
 }
 
-func NormalizeProvider(raw string) agent.Provider {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "codex":
-		return agent.ProviderCodex
-	case "antigravity", "agy":
-		return agent.ProviderAntigravity
-	case "opencode":
-		return agent.ProviderOpenCode
-	case "hermes":
-		return agent.ProviderHermes
-	case "zcode":
-		return agent.ProviderZCode
-	case "pi":
-		return agent.ProviderPi
-	case "grok":
-		return agent.ProviderGrok
-	case "mimocode", "mimo":
-		return agent.ProviderMiMoCode
-	case "kimi", "kimi-code", "kimicode":
-		return agent.ProviderKimi
-	case "dsh", "deepseek", "deepseek-harness":
-		return agent.ProviderDSH
-	case "droid", "factory", "factory-droid", "factorydroid":
-		return agent.ProviderDroid
-	case "ohmypi", "oh-my-pi", "oh my pi", "omp":
-		return agent.ProviderOhMyPi
-	case "codebuddy", "codebuddy-code", "cbc":
-		return agent.ProviderCodeBuddy
-	case "cursor", "cursor-agent", "cursor agent":
-		return agent.ProviderCursor
-	case "copilot", "github copilot", "github copilot cli", "github-copilot":
-		return agent.ProviderCopilot
-	case "qwen", "qwen code", "qwen-code", "qwencode":
-		return agent.ProviderQwen
-	case "kiro", "kiro-cli", "kiro cli":
-		return agent.ProviderKiro
-	case "cline":
-		return agent.ProviderCline
-	default:
-		return agent.ProviderClaude
-	}
-}
-
+// ParsePermissionMode is retained as a UI compatibility seam for legacy
+// permission aliases until consumers migrate to Harness adapter catalogs.
 func ParsePermissionMode(raw string) agent.PermissionMode {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "auto_edit", "autoedit", "auto":
@@ -3477,14 +3455,6 @@ func ParsePermissionMode(raw string) agent.PermissionMode {
 	default:
 		return agent.PermissionMode(strings.TrimSpace(raw))
 	}
-}
-
-func savedThreadMode(thread config.SavedThread) agent.PermissionMode {
-	provider := NormalizeProvider(thread.Provider)
-	if thread.ModeKey != "" {
-		return agent.NormalizePermissionMode(provider, agent.PermissionMode(thread.ModeKey))
-	}
-	return agent.PermissionModeFromLegacyInt(provider, thread.Mode)
 }
 
 func normalizeDecision(raw string) string {

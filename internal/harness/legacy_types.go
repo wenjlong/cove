@@ -1,49 +1,9 @@
-// Package compat holds neutral shared value types and streaming/question
-// helpers used by the legacy Runner wire and journal compatibility seams.
-// internal/agent re-exports these still-neutral names so existing host packages
-// keep compiling unchanged while internal/core imports no agent implementation.
-package compat
+package harness
 
-import (
-	"strings"
-
-	"cove/internal/harness"
-)
-
-// Shared contract value aliases used by the legacy runner wire.
-type (
-	PermissionMode    = harness.PermissionModeID
-	PlanStep          = harness.PlanStep
-	UsageStats        = harness.Usage
-	ToolAction        = harness.ToolAction
-	BackgroundTask    = harness.BackgroundTask
-	Goal              = harness.Goal
-	QuestionOption    = harness.QuestionOption
-	QuestionItem      = harness.QuestionItem
-	QuestionTextInput = harness.QuestionTextInput
-	QuestionNumber    = harness.QuestionNumber
-	QuestionAnswer    = harness.QuestionAnswer
-	SessionToolCall   = harness.SessionToolCall
-)
-
-const (
-	ToolActionRead      = harness.ToolActionRead
-	ToolActionEdit      = harness.ToolActionEdit
-	ToolActionWrite     = harness.ToolActionWrite
-	ToolActionDelete    = harness.ToolActionDelete
-	ToolActionSearch    = harness.ToolActionSearch
-	ToolActionFind      = harness.ToolActionFind
-	ToolActionCommand   = harness.ToolActionCommand
-	ToolActionWebSearch = harness.ToolActionWebSearch
-	ToolActionWebFetch  = harness.ToolActionWebFetch
-	ToolActionSubagent  = harness.ToolActionSubagent
-	ToolActionPlan      = harness.ToolActionPlan
-	ToolActionMCP       = harness.ToolActionMCP
-	ToolActionAsk       = harness.ToolActionAsk
-	ToolActionTool      = harness.ToolActionTool
-)
+import "strings"
 
 // SlashCommand describes a composer command available through a CLI agent.
+// It is the legacy wire/persistence shape; adapter-facing contracts use Command.
 type SlashCommand struct {
 	Name        string
 	Description string
@@ -82,7 +42,7 @@ type PermissionOption struct {
 	Label       string
 	Description string
 	Current     bool
-	ID          PermissionMode
+	ID          PermissionModeID
 	FlagHint    string
 	LabelKey    string
 	DescKey     string
@@ -93,60 +53,56 @@ type SessionConfig struct {
 	Modes         []PermissionOption
 	ServiceTiers  []ServiceTier
 	CurrentTier   string
-	Mode          PermissionMode
+	Mode          PermissionModeID
 	ContextWindow *ContextWindowConfig
 }
 
-// ApprovalParam is one key-value pair rendered inside an inline ApprovalCard.
-type ApprovalParam struct {
-	Key   string
-	Value string
-}
-
-// ApprovalDecision represents the user's choice on an interactive tool
-// permission prompt emitted by a bidirectional runner.
-type ApprovalDecision int
+// LegacyApprovalDecision represents the user's choice on an interactive tool
+// permission prompt emitted by a legacy bidirectional runner. Its integer
+// encoding is part of the persisted journal wire schema.
+type LegacyApprovalDecision int
 
 const (
-	ApprovalAllowOnce ApprovalDecision = iota
-	ApprovalAllowAlways
-	ApprovalDeny
+	LegacyApprovalAllowOnce LegacyApprovalDecision = iota
+	LegacyApprovalAllowAlways
+	LegacyApprovalDeny
 )
 
-// EventKind classifies a normalized streaming event emitted by an agent turn.
-type EventKind int
+// LegacyEventKind classifies a normalized streaming event emitted by a legacy
+// Runner turn. The integer values are part of the persisted wire schema.
+type LegacyEventKind int
 
 const (
-	EventSession EventKind = iota
-	EventThinking
-	EventText
-	EventToolStart
-	EventToolUpdate
-	EventToolEnd
-	EventPlan
-	EventQuestions
-	EventUsage
-	EventStatus
-	EventApproval
-	EventLog
-	EventDone
-	EventError
-	EventTurnCompleted
-	EventCommands
-	EventSessionInfo
-	EventSuggestions
-	EventToolDiscard
-	EventSessionConfig
-	EventBackgroundTasks
-	EventGoal
-	EventGoalFallback
+	LegacyEventSession LegacyEventKind = iota
+	LegacyEventThinking
+	LegacyEventText
+	LegacyEventToolStart
+	LegacyEventToolUpdate
+	LegacyEventToolEnd
+	LegacyEventPlan
+	LegacyEventQuestions
+	LegacyEventUsage
+	LegacyEventStatus
+	LegacyEventApproval
+	LegacyEventLog
+	LegacyEventDone
+	LegacyEventError
+	LegacyEventTurnCompleted
+	LegacyEventCommands
+	LegacyEventSessionInfo
+	LegacyEventSuggestions
+	LegacyEventToolDiscard
+	LegacyEventSessionConfig
+	LegacyEventBackgroundTasks
+	LegacyEventGoal
+	LegacyEventGoalFallback
 )
 
-// Event is the legacy normalized streaming message carried by the background
-// run journal wire. Its JSON field shape must remain compatible with persisted
-// Agent runs and detached desktop clients.
-type Event struct {
-	Kind             EventKind
+// LegacyEvent is the legacy normalized streaming message carried by the
+// background run journal wire. Its JSON field shape must remain compatible
+// with persisted Agent runs and detached desktop clients.
+type LegacyEvent struct {
+	Kind             LegacyEventKind
 	Goal             *Goal            `json:",omitempty"`
 	Tasks            []BackgroundTask `json:",omitempty"`
 	SessionID        string
@@ -176,13 +132,13 @@ type Event struct {
 	AsyncQuestionID  string
 	Questions        []QuestionItem
 	QuestionRequest  QuestionResponder
-	Usage            *UsageStats
+	Usage            *Usage
 	ApprovalID       string
 	ApprovalHeadline string
 	ApprovalRisk     string
 	ApprovalNote     string
 	ApprovalParams   []ApprovalParam
-	ApprovalOptions  []ApprovalDecision
+	ApprovalOptions  []LegacyApprovalDecision
 	Commands         []SlashCommand
 	SessionTitle     string
 	SessionConfig    *SessionConfig
@@ -193,7 +149,7 @@ type Event struct {
 
 // TitleForSession ignores metadata from other sessions multiplexed on this stream.
 // Some CLIs (including Pi) omit the ID on their own title updates.
-func (e Event) TitleForSession(sessionID string) string {
+func (e LegacyEvent) TitleForSession(sessionID string) string {
 	if e.SessionID != "" && sessionID != "" && e.SessionID != sessionID {
 		return ""
 	}

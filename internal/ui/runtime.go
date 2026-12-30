@@ -496,11 +496,11 @@ func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 }
 
 func (a *App) hookPortLabel() string {
-	hs := a.hookServer()
-	if hs == nil {
+	baseURL := a.hookTransportURL()
+	if baseURL == "" {
 		return ""
 	}
-	raw := strings.TrimPrefix(hs.BaseURL(), "http://")
+	raw := strings.TrimPrefix(baseURL, "http://")
 	if _, port, err := net.SplitHostPort(raw); err == nil {
 		return port
 	}
@@ -1616,6 +1616,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		return
 	} else {
 		applyThreadSessionView(th, updated)
+		a.refreshThreadGoalSupport(th)
 	}
 	if prev != "" && prev != sessionID {
 		a.discardGoalControls(th, true)
@@ -1643,9 +1644,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			// Blocking PreToolUse?wait=1 hooks wait until ResolveApproval is called;
 			// resolve denial on any early return so the HTTP request never deadlocks.
 			if ev.Blocking && ev.ApprovalID != "" {
-				if hs := a.hookServer(); hs != nil {
-					hs.ResolveApproval(ev.ApprovalID, false)
-				}
+				a.resolveHostHookApproval(ev.ApprovalID, false)
 			}
 		}
 		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") || strings.HasPrefix(ev.ThreadID, "bot-grp::") {

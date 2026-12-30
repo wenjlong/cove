@@ -56,6 +56,13 @@ type Fake struct {
 
 	CatalogData harness.Catalog
 	CatalogErr  error
+	// CatalogFunc, when set, computes the catalog per scope instead of
+	// returning CatalogData verbatim (test seam for session-scoped metadata).
+	CatalogFunc func(ctx context.Context, scope harness.CatalogScope) (harness.Catalog, error)
+
+	// DefaultScript, when non-nil, scripts turns that have no one-shot
+	// TurnScript queued. Nil keeps the built-in single SessionBound script.
+	DefaultScript *TurnScript
 
 	CommandList []harness.Command
 	CommandErr  error
@@ -346,6 +353,9 @@ func (f *Fake) Catalog(ctx context.Context, scope harness.CatalogScope) (harness
 	if f.CatalogErr != nil {
 		return harness.Catalog{}, f.CatalogErr
 	}
+	if f.CatalogFunc != nil {
+		return f.CatalogFunc(ctx, scope)
+	}
 	return f.CatalogData, nil
 }
 
@@ -421,6 +431,22 @@ func (f *Fake) BeginTurn(ctx context.Context, req harness.TurnRequest, emit func
 
 	f.mu.Lock()
 	script := f.defaultScriptLocked(sessionRef)
+	if f.DefaultScript != nil {
+		script = *f.DefaultScript
+		hasBound := false
+		for _, event := range script.Events {
+			if _, ok := event.(harness.SessionBound); ok {
+				hasBound = true
+				break
+			}
+		}
+		if !hasBound {
+			events := make([]harness.Event, 0, len(script.Events)+1)
+			events = append(events, harness.SessionBound{Session: sessionRef})
+			events = append(events, script.Events...)
+			script.Events = events
+		}
+	}
 	if len(f.scripts) > 0 {
 		script = f.scripts[0]
 		f.scripts = f.scripts[1:]

@@ -9,7 +9,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
 const defaultCommandTrigger = "/"
@@ -32,17 +31,17 @@ func commandCacheWorktreeKey(provider, worktreePath string) string {
 	return p + "\x00" + filepath.Clean(expandHomeDir(wt))
 }
 
-func slashCommandsFromHarness(commands []harness.Command) []compat.SlashCommand {
+func slashCommandsFromHarness(commands []harness.Command) []harness.SlashCommand {
 	if commands == nil {
 		return nil
 	}
-	out := make([]compat.SlashCommand, 0, len(commands))
+	out := make([]harness.SlashCommand, 0, len(commands))
 	for _, command := range commands {
 		trigger := strings.TrimSpace(command.Trigger)
 		if trigger == "" {
 			trigger = defaultCommandTrigger
 		}
-		out = append(out, compat.SlashCommand{
+		out = append(out, harness.SlashCommand{
 			Name:        command.Name,
 			Description: command.Description,
 			InputHint:   command.InputHint,
@@ -53,7 +52,7 @@ func slashCommandsFromHarness(commands []harness.Command) []compat.SlashCommand 
 	return out
 }
 
-func harnessCommandsFromSlash(commands []compat.SlashCommand) []harness.Command {
+func harnessCommandsFromSlash(commands []harness.SlashCommand) []harness.Command {
 	if commands == nil {
 		return nil
 	}
@@ -74,25 +73,25 @@ func harnessCommandsFromSlash(commands []compat.SlashCommand) []harness.Command 
 	return out
 }
 
-func (e *Engine) recordCachedCommandsLocked(provider, worktreePath string, commands []compat.SlashCommand) {
+func (e *Engine) recordCachedCommandsLocked(provider, worktreePath string, commands []harness.SlashCommand) {
 	if len(commands) == 0 {
 		return
 	}
 	p := e.commandCacheProviderKeyLocked(provider)
 	if e.commandsByProvider == nil {
-		e.commandsByProvider = map[string][]compat.SlashCommand{}
+		e.commandsByProvider = map[string][]harness.SlashCommand{}
 	}
 	cp := slices.Clone(commands)
 	e.commandsByProvider[p] = cp
 	if key := commandCacheWorktreeKey(p, worktreePath); key != "" {
 		if e.commandsByWorktree == nil {
-			e.commandsByWorktree = map[string][]compat.SlashCommand{}
+			e.commandsByWorktree = map[string][]harness.SlashCommand{}
 		}
 		e.commandsByWorktree[key] = slices.Clone(cp)
 	}
 }
 
-func (e *Engine) cachedCommandsLocked(provider, worktreePath string) []compat.SlashCommand {
+func (e *Engine) cachedCommandsLocked(provider, worktreePath string) []harness.SlashCommand {
 	if e == nil {
 		return nil
 	}
@@ -110,7 +109,7 @@ func (e *Engine) cachedCommandsLocked(provider, worktreePath string) []compat.Sl
 
 // discoverCommandsForAdapter queries the adapter's command catalog off the
 // caller's lock. Unsupported or failed discovery is ignored so turns still run.
-func (e *Engine) discoverCommandsForAdapter(ctx context.Context, adapter harness.Adapter, workspaceDir string) []compat.SlashCommand {
+func (e *Engine) discoverCommandsForAdapter(ctx context.Context, adapter harness.Adapter, workspaceDir string) []harness.SlashCommand {
 	if adapter == nil || !adapter.Capabilities().Commands.Discovery {
 		return nil
 	}
@@ -131,7 +130,7 @@ func (e *Engine) attachCachedCommandsLocked(t *Thread) {
 // CachedCommands returns the most recently discovered provider command catalog
 // for worktreePath (falling back to provider-wide discoveries). It never
 // mutates any thread's raw AvailableCommands list.
-func (e *Engine) CachedCommands(provider, worktreePath string) []compat.SlashCommand {
+func (e *Engine) CachedCommands(provider, worktreePath string) []harness.SlashCommand {
 	if e == nil {
 		return nil
 	}
@@ -153,7 +152,7 @@ func (t Thread) MarshalJSON() ([]byte, error) {
 	return json.Marshal(cp)
 }
 
-func savedSlashCommands(commands []compat.SlashCommand) []config.SavedSlashCommand {
+func savedSlashCommands(commands []harness.SlashCommand) []config.SavedSlashCommand {
 	if len(commands) == 0 {
 		return nil
 	}
@@ -170,13 +169,13 @@ func savedSlashCommands(commands []compat.SlashCommand) []config.SavedSlashComma
 	return out
 }
 
-func restoreSlashCommands(commands []config.SavedSlashCommand) []compat.SlashCommand {
+func restoreSlashCommands(commands []config.SavedSlashCommand) []harness.SlashCommand {
 	if len(commands) == 0 {
 		return nil
 	}
-	out := make([]compat.SlashCommand, 0, len(commands))
+	out := make([]harness.SlashCommand, 0, len(commands))
 	for _, c := range commands {
-		out = append(out, compat.SlashCommand{
+		out = append(out, harness.SlashCommand{
 			Name:        c.Name,
 			Description: c.Description,
 			InputHint:   c.InputHint,

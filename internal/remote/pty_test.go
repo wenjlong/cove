@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/agent/agenttest"
 	"cove/internal/config"
 	"cove/internal/core"
-	"cove/internal/harnessfixture"
 	"cove/internal/pty"
 )
 
@@ -95,7 +95,7 @@ func (s *syntheticPTY) Size() (int, int) {
 
 func TestRemoteTerminalWSControlReconnectAndScopes(t *testing.T) {
 	dir := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(dir, "prefs.json"),
 		HostName:  "Work Mac",
 		Version:   "test",
@@ -265,7 +265,7 @@ func TestRemoteThreadSoftControlAndExtendedAPIs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(dir, "prefs.json"),
 		HostName:  "Studio",
 		Version:   "test",
@@ -403,7 +403,7 @@ func TestRemoteSecurityGitBlockCrossDeviceRevokeAndScopeKick(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(dir, "prefs.json"),
 		HostName:  "SecHost",
 		Version:   "test",

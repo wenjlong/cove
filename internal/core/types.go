@@ -11,7 +11,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
@@ -169,59 +168,59 @@ type DiffFile struct {
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
 	saved             *config.SavedThread
-	ID                string                      `json:"id"`
-	RepoID            string                      `json:"repo_id,omitempty"`
-	RepoName          string                      `json:"repo_name"`
-	Title             string                      `json:"title"`
-	CustomTitle       string                      `json:"custom_title,omitempty"`
-	Pinned            bool                        `json:"pinned,omitempty"`
-	Snippet           string                      `json:"snippet"`
-	Branch            string                      `json:"branch"`
-	BaseBranch        string                      `json:"base_branch"`
-	WorktreePath      string                      `json:"worktree_path,omitempty"`
-	Workspace         string                      `json:"workspace,omitempty"` // "worktree", "main", "quick"
-	Provider          string                      `json:"provider"`
-	Model             string                      `json:"model"`
-	ModelID           string                      `json:"model_id,omitempty"`
-	Effort            string                      `json:"effort,omitempty"`
-	ServiceTier       string                      `json:"service_tier,omitempty"`
-	ServiceTiers      []compat.ServiceTier        `json:"service_tiers,omitempty"`
-	CurrentTier       string                      `json:"current_tier,omitempty"`
-	ContextWindowID   string                      `json:"context_window_id,omitempty"`
-	ContextOptions    *compat.ContextWindowConfig `json:"-"`
-	ContextUsed       int                         `json:"context_used,omitempty"`
-	ContextWindow     int                         `json:"context_window,omitempty"`
-	Goal              *config.SavedGoal           `json:"goal,omitempty"`
-	CacheGeneration   string                      `json:"-"`
-	ForkPending       bool                        `json:"fork_pending,omitempty"`
-	Tasks             []harness.BackgroundTask    `json:"tasks,omitempty"`
-	HandoffSource     string                      `json:"handoff_source,omitempty"`
-	HandoffGoal       string                      `json:"handoff_goal,omitempty"`
-	ImportedDir       *string                     `json:"imported_dir,omitempty"`
-	ExternalSource    string                      `json:"external_source,omitempty"`
-	ExternalID        string                      `json:"external_id,omitempty"`
-	ExternalUpdatedAt string                      `json:"external_updated_at,omitempty"`
-	ExternalMsgCount  int                         `json:"external_msg_count,omitempty"`
-	SessionID         string                      `json:"session_id,omitempty"`
-	TUIStartedAt      string                      `json:"tui_started_at,omitempty"`
-	Unread            bool                        `json:"unread,omitempty"`
-	Status            string                      `json:"status"` // "waiting", "running", "ready"
-	UpdatedAt         time.Time                   `json:"updated_at"`
-	Added             int                         `json:"added"`
-	Deleted           int                         `json:"deleted"`
-	PRNumber          string                      `json:"pr_number,omitempty"`
-	PRURL             string                      `json:"pr_url,omitempty"`
-	Messages          []Message                   `json:"messages,omitempty"`
-	CanManageQueue    bool                        `json:"can_manage_queue,omitempty"`
-	QueuedMessages    []Message                   `json:"queued_messages"`
-	Diffs             []DiffFile                  `json:"diffs,omitempty"`
-	PermissionMode    harness.PermissionModeID    `json:"permission_mode,omitempty"`
-	Permissions       []PermissionOption          `json:"permissions,omitempty"`
-	AvailableCommands []compat.SlashCommand       `json:"available_commands,omitempty"`
-	ReviewNotes       []config.SavedReviewNote    `json:"review_notes,omitempty"`
+	ID                string                       `json:"id"`
+	RepoID            string                       `json:"repo_id,omitempty"`
+	RepoName          string                       `json:"repo_name"`
+	Title             string                       `json:"title"`
+	CustomTitle       string                       `json:"custom_title,omitempty"`
+	Pinned            bool                         `json:"pinned,omitempty"`
+	Snippet           string                       `json:"snippet"`
+	Branch            string                       `json:"branch"`
+	BaseBranch        string                       `json:"base_branch"`
+	WorktreePath      string                       `json:"worktree_path,omitempty"`
+	Workspace         string                       `json:"workspace,omitempty"` // "worktree", "main", "quick"
+	Provider          string                       `json:"provider"`
+	Model             string                       `json:"model"`
+	ModelID           string                       `json:"model_id,omitempty"`
+	Effort            string                       `json:"effort,omitempty"`
+	ServiceTier       string                       `json:"service_tier,omitempty"`
+	ServiceTiers      []harness.ServiceTier        `json:"service_tiers,omitempty"`
+	CurrentTier       string                       `json:"current_tier,omitempty"`
+	ContextWindowID   string                       `json:"context_window_id,omitempty"`
+	ContextOptions    *harness.ContextWindowConfig `json:"-"`
+	ContextUsed       int                          `json:"context_used,omitempty"`
+	ContextWindow     int                          `json:"context_window,omitempty"`
+	Goal              *config.SavedGoal            `json:"goal,omitempty"`
+	CacheGeneration   string                       `json:"-"`
+	ForkPending       bool                         `json:"fork_pending,omitempty"`
+	Tasks             []harness.BackgroundTask     `json:"tasks,omitempty"`
+	HandoffSource     string                       `json:"handoff_source,omitempty"`
+	HandoffGoal       string                       `json:"handoff_goal,omitempty"`
+	ImportedDir       *string                      `json:"imported_dir,omitempty"`
+	ExternalSource    string                       `json:"external_source,omitempty"`
+	ExternalID        string                       `json:"external_id,omitempty"`
+	ExternalUpdatedAt string                       `json:"external_updated_at,omitempty"`
+	ExternalMsgCount  int                          `json:"external_msg_count,omitempty"`
+	SessionID         string                       `json:"session_id,omitempty"`
+	TUIStartedAt      string                       `json:"tui_started_at,omitempty"`
+	Unread            bool                         `json:"unread,omitempty"`
+	Status            string                       `json:"status"` // "waiting", "running", "ready"
+	UpdatedAt         time.Time                    `json:"updated_at"`
+	Added             int                          `json:"added"`
+	Deleted           int                          `json:"deleted"`
+	PRNumber          string                       `json:"pr_number,omitempty"`
+	PRURL             string                       `json:"pr_url,omitempty"`
+	Messages          []Message                    `json:"messages,omitempty"`
+	CanManageQueue    bool                         `json:"can_manage_queue,omitempty"`
+	QueuedMessages    []Message                    `json:"queued_messages"`
+	Diffs             []DiffFile                   `json:"diffs,omitempty"`
+	PermissionMode    harness.PermissionModeID     `json:"permission_mode,omitempty"`
+	Permissions       []PermissionOption           `json:"permissions,omitempty"`
+	AvailableCommands []harness.SlashCommand       `json:"available_commands,omitempty"`
+	ReviewNotes       []config.SavedReviewNote     `json:"review_notes,omitempty"`
 	customTitle       string
 	serviceTier       string
-	cachedCommands    []compat.SlashCommand
+	cachedCommands    []harness.SlashCommand
 	queue             []queuedMessage
 	reviewNotes       []config.SavedReviewNote
 }
@@ -319,15 +318,15 @@ type PermissionOption struct {
 
 // AgentInfo describes one CLI coding agent configured on the host.
 type AgentInfo struct {
-	ID                string                `json:"id"`
-	Name              string                `json:"name"`
-	Label             string                `json:"label"`
-	Enabled           bool                  `json:"enabled"`
-	Installed         bool                  `json:"installed"`
-	DefaultModel      string                `json:"default_model,omitempty"`
-	Models            []ModelOption         `json:"models,omitempty"`
-	Permissions       []PermissionOption    `json:"permissions,omitempty"`
-	AvailableCommands []compat.SlashCommand `json:"available_commands,omitempty"`
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	Label             string                 `json:"label"`
+	Enabled           bool                   `json:"enabled"`
+	Installed         bool                   `json:"installed"`
+	DefaultModel      string                 `json:"default_model,omitempty"`
+	Models            []ModelOption          `json:"models,omitempty"`
+	Permissions       []PermissionOption     `json:"permissions,omitempty"`
+	AvailableCommands []harness.SlashCommand `json:"available_commands,omitempty"`
 }
 
 // DirEntry describes one subdirectory returned by the host directory browser.

@@ -125,16 +125,21 @@ func (a *App) onEngineEvent(ev core.Event) {
 		})
 	case "thread.error":
 		tid := engineEventThreadID(ev.Payload)
+		messageID := ""
 		errText := ""
 		if payload, ok := ev.Payload.(map[string]any); ok {
+			messageID, _ = payload["message_id"].(string)
 			errText, _ = payload["error"].(string)
 		}
 		a.postOnUI(func() {
 			if tid != "" {
 				a.renderThreadFromEngine(tid)
 				if th := a.threadByID(tid); th != nil && strings.TrimSpace(errText) != "" {
-					if len(th.Messages) > 0 {
-						msg := th.Messages[len(th.Messages)-1]
+					msg := threadMessageByID(th, messageID)
+					if msg == nil && messageID == "" {
+						msg = lastThreadMessage(th)
+					}
+					if msg != nil {
 						msg.outcome = agent.TurnFailed
 						msg.lastError = errText
 					}
@@ -221,8 +226,21 @@ func (a *App) onEngineAgentEvent(threadID, messageID string, ev harness.Event) {
 			}
 		})
 	}
-	_ = messageID
 }
+
+func lastThreadMessage(th *Thread) *Message {
+	if th == nil {
+		return nil
+	}
+	var last *Message
+	for _, msg := range th.Messages {
+		if msg != nil {
+			last = msg
+		}
+	}
+	return last
+}
+
 func threadMessageByID(th *Thread, messageID string) *Message {
 	if th == nil || messageID == "" {
 		return nil

@@ -618,7 +618,7 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 		headline = strings.TrimSpace(ev.ToolCommand)
 	}
 	if headline == "" {
-		headline = "Tool approval"
+		headline = i18n.T(a.currentLocaleTag(), "bots.hook.toolApproval")
 	}
 	detail := strings.TrimSpace(ev.ToolCommand)
 	if detail == "" {
@@ -668,9 +668,7 @@ func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
 		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
 		// invoked; always resolve on early returns so the hook call never deadlocks.
 		if ev.Blocking && ev.ApprovalID != "" {
-			if hs := a.hookServer(); hs != nil {
-				hs.ResolveApproval(ev.ApprovalID, allow)
-			}
+			a.resolveHostHookApproval(ev.ApprovalID, allow)
 		}
 	}
 	if !strings.EqualFold(ev.EventName, "pretooluse") {
@@ -704,7 +702,7 @@ func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
 	}
 	headline := strings.TrimSpace(ev.Command)
 	if headline == "" {
-		headline = "Tool · " + strings.TrimSpace(ev.ToolName)
+		headline = a.tf("bots.hook.toolCall", map[string]any{"tool": strings.TrimSpace(ev.ToolName)})
 	}
 	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Hook PreToolUse")
 	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
@@ -761,10 +759,7 @@ func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
 		status, err := resolve(harness.InteractionResponse{Approval: &harness.ApprovalResponse{Decision: decision}})
 		return err == nil && (status == harness.ResolutionAccepted || status == harness.ResolutionAlreadyResolved)
 	}
-	if hs := a.hookServer(); hs != nil {
-		return hs.ResolveApproval(hookApprovalID, allow)
-	}
-	return false
+	return a.resolveHostHookApproval(hookApprovalID, allow)
 }
 
 // resolveBotItem resolves a Needs-You item and executes any bound side effects:

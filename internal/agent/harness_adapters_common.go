@@ -4,11 +4,40 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"strings"
 
 	"cove/internal/harness"
 )
+
+// turnReviewCommands loads the adapter command catalog only for /review
+// prompts that need the built-in fallback check. Discovery failures are logged
+// and explicitly fall back to nil commands (the historical fallback behavior)
+// while context cancellation is returned to the caller.
+func turnReviewCommands(ctx context.Context, adapter harness.Adapter, workspaceDir, prompt string) ([]harness.Command, error) {
+	name, _ := SplitSlashCommand(prompt)
+	if name != "review" {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	commands, err := adapter.DiscoverCommands(ctx, harness.CommandScope{WorkspaceDir: workspaceDir})
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if !errors.Is(err, harness.ErrUnsupported) {
+			log.Printf("agent: %s command discovery failed, using review fallback: %v", adapter.ID(), err)
+		}
+		return nil, nil
+	}
+	return commands, nil
+}
 
 // adapterCLIStatus resolves a provider binary through the shared adapter
 // runtime and falls back to WSL probing when available.

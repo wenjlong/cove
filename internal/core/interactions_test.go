@@ -7,7 +7,6 @@ import (
 
 	"cove/internal/harness"
 	"cove/internal/harness/harnesstest"
-	"cove/internal/harnessfixture"
 )
 
 func waitInteractionStatus(t *testing.T, fake *harnesstest.Fake, ref harness.InteractionRef, kind harness.InteractionKind, want harness.ResolutionStatus) {
@@ -394,7 +393,7 @@ func TestEngineInteractionCleanupOnCancelErrorCloseAndClosedEvent(t *testing.T) 
 	})
 
 	t.Run("engine_close", func(t *testing.T) {
-		fake, registry := harnessfixture.NewRegistryWithFake("claude")
+		fake, registry := newCoreFixtureWithFake("claude")
 		eng, err := NewEngine(Options{Harnesses: registry, DisableStartupRefresh: true})
 		if err != nil {
 			t.Fatal(err)
@@ -487,7 +486,7 @@ func TestEngineMarkExternalSessionStopped(t *testing.T) {
 }
 
 func TestEngineOutOfBandHostHandlerPolicy(t *testing.T) {
-	fake, registry := harnessfixture.NewRegistryWithFake("claude")
+	fake, registry := newCoreFixtureWithFake("claude")
 	type call struct {
 		req     harness.InteractionRequest
 		resolve OutOfBandInteractionResolver

@@ -92,6 +92,7 @@ func (a *App) switchAgent(t *Thread, h *handoffInput) bool {
 		return false
 	} else {
 		applyThreadModelView(t, updated)
+		a.refreshThreadGoalSupport(t)
 	}
 	if updated, ok := a.commitThreadMutation(t, func(ws workspaceMutator) (core.Thread, error) {
 		return ws.SetThreadPermission(context.Background(), t.ID, string(h.mode))

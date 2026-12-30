@@ -1128,7 +1128,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 		if t.AgentTermCmd == "" {
 			a.ensureAgentTUI(t, false)
 		}
-		showGoals := ui.NewSignal(t.goalFallback != "" || agent.IsGoalCommand(agent.Provider(t.Provider), tab.ComposerInput))
+		showGoals := ui.NewSignal(t.goalFallback != "" || a.isGoalCommandForThread(t, tab.ComposerInput))
 		// Slim TUI toolbar: CLI command preview + PTY status badge + Restart + Diff refresh.
 		ui.Row().
 			Style(
@@ -1504,296 +1504,296 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							return style.Attr{}
 						}),
 					).
-				OnFileDrop(func(dropped []string) {
-					dragOverSig.Set(false)
-					if len(dropped) > 0 {
-						a.addAttachmentPathsToTab(tab, dropped)
-						a.markChat()
-					}
-				}).
-				OnFileDragOver(func(over bool) {
-					dragOverSig.Set(over)
-				})
-
-			surface.Children(func() {
-				ui.Show(dragOverSig, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-						ui.Text(func() string {
-							_ = a.sig.locale.Get()
-							return a.t("chat.dropToAttach")
-						}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-					})
-				})
-
-				ui.Dynamic(func() {
-					_ = a.sig.chatRev.Get()
-					a.renderAttachmentStrip(pal, "new-att-"+tab.ID, tab.Attachments, true, func(rmID string) {
-						a.removeAttachmentFromTab(tab, rmID)
-						a.markChat()
-					})
-				})
-
-				var area *ui.TextAreaElement
-				area = ui.TextAreaBase(a.goalEditorText(tab, nil, promptSig)).
-					Placeholder(func() string {
-						_ = a.sig.locale.Get()
-						if agent.IsGoalCommand(agent.Provider(tab.NewProvider), promptSig.Get()) {
-							return a.t("goal.placeholder")
+					OnFileDrop(func(dropped []string) {
+						dragOverSig.Set(false)
+						if len(dropped) > 0 {
+							a.addAttachmentPathsToTab(tab, dropped)
+							a.markChat()
 						}
+					}).
+					OnFileDragOver(func(over bool) {
+						dragOverSig.Set(over)
+					})
+
+				surface.Children(func() {
+					ui.Show(dragOverSig, func() {
+						ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+							ui.Text(func() string {
+								_ = a.sig.locale.Get()
+								return a.t("chat.dropToAttach")
+							}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+						})
+					})
+
+					ui.Dynamic(func() {
 						_ = a.sig.chatRev.Get()
+						a.renderAttachmentStrip(pal, "new-att-"+tab.ID, tab.Attachments, true, func(rmID string) {
+							a.removeAttachmentFromTab(tab, rmID)
+							a.markChat()
+						})
+					})
+
+					var area *ui.TextAreaElement
+					area = ui.TextAreaBase(a.goalEditorText(tab, nil, promptSig)).
+						Placeholder(func() string {
+							_ = a.sig.locale.Get()
+							if a.isGoalCommandForProvider(tab.NewProvider, a.newTabCommandWorkDir(tab), promptSig.Get()) {
+								return a.t("goal.placeholder")
+							}
+							_ = a.sig.chatRev.Get()
+							_ = a.sig.sidebarRev.Get()
+							_, effectiveMode, repo, _ := resolveMode()
+							switch effectiveMode {
+							case NewSessionExistingWorktree:
+								if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
+									return a.tf("blank.placeholderExisting", map[string]any{"branch": lbl})
+								}
+							case NewSessionMainRepo:
+								if repo.NonGit {
+									return a.tf("blank.placeholderFolder", map[string]any{"folder": repo.Name})
+								}
+								return a.tf("blank.placeholderMainRepo", map[string]any{"repo": repo.Name})
+							case NewSessionQuick:
+								return a.t("blank.placeholderQuick")
+							}
+							return a.t("blank.placeholder")
+						}).
+						Lines(2, 5).
+						OnPaste(func(text string) bool {
+							ok := a.handleComposerPaste(c, tab, text)
+							if ok {
+								a.markChat()
+							}
+							return ok
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							if a.handleSlashMenuKey(pane, tab, nil, promptSig, k) {
+								return true
+							}
+							if k.Key != ui.KeyEnter {
+								return false
+							}
+							if k.Mods == ui.Cmd {
+								selStart, selEnd := area.TextSelection()
+								area.ReplaceText(selStart, selEnd, "\n")
+								return true
+							}
+							if k.Mods != 0 {
+								return false
+							}
+							tab.NewPrompt = promptSig.Peek()
+							a.createThreadInTab(pane, tab)
+							a.Sync()
+							return true
+						})
+					area.Key("new-ta-"+tab.ID).
+						Label(a.t("blank.placeholder")).
+						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+
+					ui.Dynamic(func() {
+						_ = a.sig.chatRev.Get()
+						_ = a.sig.panesRev.Get()
+						_ = a.sig.showDiff.Get()
+						_ = a.sig.overlayRev.Get()
 						_ = a.sig.sidebarRev.Get()
-						_, effectiveMode, repo, _ := resolveMode()
+						_ = a.sig.locale.Get()
+						_, effectiveMode, repo, base := resolveMode()
+						model := a.syncBlankAgent(tab)
+
+						if model.Provider == "" {
+							a.renderAgentUnavailable(pal, "")
+						}
+						compact := len(a.Panes) > 1 || a.shouldShowDiffPanel()
+						repoLabel := repo.Name
+						selectedModelID := tab.NewModelID
+						if selectedModelID == "" {
+							selectedModelID = a.defaultModelIDFor(model.Provider)
+						}
+						selectedEffort := tab.NewEffort
+						if selectedEffort == "" {
+							selectedEffort = a.defaultEffortFor(model.Provider)
+						}
+						modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, compact) + a.speedSuffix(tab.NewServiceTier)
+						startLabel := a.t("blank.startWorktree")
 						switch effectiveMode {
 						case NewSessionExistingWorktree:
 							if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
-								return a.tf("blank.placeholderExisting", map[string]any{"branch": lbl})
+								startLabel = a.tf("blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(lbl, 14)})
+							} else {
+								startLabel = a.t("blank.startShort")
 							}
 						case NewSessionMainRepo:
 							if repo.NonGit {
-								return a.tf("blank.placeholderFolder", map[string]any{"folder": repo.Name})
+								startLabel = a.t("blank.startFolder")
+							} else {
+								startLabel = a.t("blank.startMainRepo")
 							}
-							return a.tf("blank.placeholderMainRepo", map[string]any{"repo": repo.Name})
 						case NewSessionQuick:
-							return a.t("blank.placeholderQuick")
+							startLabel = a.t("blank.startQuickChat")
 						}
-						return a.t("blank.placeholder")
-					}).
-					Lines(2, 5).
-					OnPaste(func(text string) bool {
-						ok := a.handleComposerPaste(c, tab, text)
-						if ok {
-							a.markChat()
-						}
-						return ok
-					}).
-					OnTextKey(func(k ui.TextKey) bool {
-						if a.handleSlashMenuKey(pane, tab, nil, promptSig, k) {
-							return true
-						}
-						if k.Key != ui.KeyEnter {
-							return false
-						}
-						if k.Mods == ui.Cmd {
-							selStart, selEnd := area.TextSelection()
-							area.ReplaceText(selStart, selEnd, "\n")
-							return true
-						}
-						if k.Mods != 0 {
-							return false
-						}
-						tab.NewPrompt = promptSig.Peek()
-						a.createThreadInTab(pane, tab)
-						a.Sync()
-						return true
-					})
-				area.Key("new-ta-"+tab.ID).
-					Label(a.t("blank.placeholder")).
-					Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
-
-				ui.Dynamic(func() {
-					_ = a.sig.chatRev.Get()
-					_ = a.sig.panesRev.Get()
-					_ = a.sig.showDiff.Get()
-					_ = a.sig.overlayRev.Get()
-					_ = a.sig.sidebarRev.Get()
-					_ = a.sig.locale.Get()
-					_, effectiveMode, repo, base := resolveMode()
-					model := a.syncBlankAgent(tab)
-
-					if model.Provider == "" {
-						a.renderAgentUnavailable(pal, "")
-					}
-					compact := len(a.Panes) > 1 || a.shouldShowDiffPanel()
-					repoLabel := repo.Name
-					selectedModelID := tab.NewModelID
-					if selectedModelID == "" {
-						selectedModelID = a.defaultModelIDFor(model.Provider)
-					}
-					selectedEffort := tab.NewEffort
-					if selectedEffort == "" {
-						selectedEffort = a.defaultEffortFor(model.Provider)
-					}
-					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, compact) + a.speedSuffix(tab.NewServiceTier)
-					startLabel := a.t("blank.startWorktree")
-					switch effectiveMode {
-					case NewSessionExistingWorktree:
-						if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
-							startLabel = a.tf("blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(lbl, 14)})
-						} else {
-							startLabel = a.t("blank.startShort")
-						}
-					case NewSessionMainRepo:
-						if repo.NonGit {
-							startLabel = a.t("blank.startFolder")
-						} else {
-							startLabel = a.t("blank.startMainRepo")
-						}
-					case NewSessionQuick:
-						startLabel = a.t("blank.startQuickChat")
-					}
-					if compact {
-						if parts := strings.Split(repo.Name, "/"); len(parts) > 1 {
-							repoLabel = parts[len(parts)-1]
-						}
-						if len(a.Panes) > 1 {
-							startLabel = a.t("blank.startShort")
-						}
-					}
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-						ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Wrap(true), style.Gap(2), style.Align(style.Center)).Children(func() {
-							components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0).
-								Key("blank-attach-" + tab.ID).
-								OnClick(func() {
-									a.focusPane(pane)
-									a.openAttachmentPickerForTab(tab)
-								})
-							if model.Provider != "" {
-								a.renderGoalToggle(pal, pane, tab, nil, model.Provider, promptSig, area, surface)
+						if compact {
+							if parts := strings.Split(repo.Name, "/"); len(parts) > 1 {
+								repoLabel = parts[len(parts)-1]
 							}
-							switch effectiveMode {
-							case NewSessionQuick:
-								ui.Row().
-									Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
-									Children(func() {
-										ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-										ui.Text(a.t("blank.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
-									})
-							case NewSessionMainRepo:
-								repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
-								repoWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
-										Key("blank-repo-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
-										})
-								})
-								var pillText string
-								switch {
-								case repo.isMultiRepo():
-									pillText = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
-								case repo.NonGit:
-									pillText = a.t("blank.folderPill")
-								default:
-									if br := repo.mainDirBranch(); br != "" {
-										pillText = a.tf("blank.mainDirPill", map[string]any{"branch": br})
-									} else {
-										pillText = a.t("blank.mainDirOnlyPill")
-									}
-								}
-								ui.Row().
-									Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
-									Children(func() {
-										ui.Icon(icons.folder).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-										ui.Text(pillText).
-											Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
-									})
-							case NewSessionExistingWorktree:
-								repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
-								repoWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
-										Key("blank-repo-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
-										})
-								})
-								wtLabel := a.t("blank.noExistingWorktrees")
-								if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
-									wtLabel = truncateRunes(lbl, 18)
-								}
-								wtWrap := ui.Box().Key("blank-wt-" + tab.ID)
-								wtWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "worktree" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, wtLabel+" ▾", icons.branch, pal.TextMuted, active).
-										Key("blank-wt-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("worktree", pane, tab, wtWrap.Bounds())
-										})
-								})
-							default: // NewSessionWorktree
-								repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
-								repoWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
-										Key("blank-repo-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
-										})
-								})
-								brWrap := ui.Box().Key("blank-br-" + tab.ID)
-								brWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
-										Key("blank-br-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
-										})
-								})
+							if len(a.Panes) > 1 {
+								startLabel = a.t("blank.startShort")
 							}
-							if model.Provider == "" {
-								return
-							}
-							workDir := repo.Path
-							switch effectiveMode {
-							case NewSessionQuick:
-								workDir = ""
-							case NewSessionExistingWorktree:
-								workDir = tab.TargetWorktreePath
-							}
-							workDir = expandHome(workDir)
-							modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
-							modelWrap.Children(func() {
-								active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
-								brandGhostButton(pal, modelLabel+" ▾", model.Provider, active).
-									Key("blank-mdl-btn-" + tab.ID).
+						}
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Wrap(true), style.Gap(2), style.Align(style.Center)).Children(func() {
+								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0).
+									Key("blank-attach-" + tab.ID).
 									OnClick(func() {
 										a.focusPane(pane)
-										a.openModelPicker(pane, tab, true, model.Provider, workDir, modelWrap.Bounds())
+										a.openAttachmentPickerForTab(tab)
 									})
-							})
-							if !compact {
-								modeLbl, danger := a.composerMode(model.Provider, tab.NewMode, workDir, "")
-								modeCol := pal.TextMuted
-								if danger {
-									modeCol = pal.Danger
+								if model.Provider != "" {
+									a.renderGoalToggle(pal, pane, tab, nil, model.Provider, promptSig, area, surface)
 								}
-								modeWrap := ui.Box().Key("blank-mode-perm-" + tab.ID)
-								modeWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
-										Key("blank-mode-btn-" + tab.ID).
+								switch effectiveMode {
+								case NewSessionQuick:
+									ui.Row().
+										Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
+										Children(func() {
+											ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+											ui.Text(a.t("blank.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+										})
+								case NewSessionMainRepo:
+									repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
+									repoWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
+											Key("blank-repo-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+											})
+									})
+									var pillText string
+									switch {
+									case repo.isMultiRepo():
+										pillText = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+									case repo.NonGit:
+										pillText = a.t("blank.folderPill")
+									default:
+										if br := repo.mainDirBranch(); br != "" {
+											pillText = a.tf("blank.mainDirPill", map[string]any{"branch": br})
+										} else {
+											pillText = a.t("blank.mainDirOnlyPill")
+										}
+									}
+									ui.Row().
+										Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
+										Children(func() {
+											ui.Icon(icons.folder).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+											ui.Text(pillText).
+												Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
+										})
+								case NewSessionExistingWorktree:
+									repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
+									repoWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
+											Key("blank-repo-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+											})
+									})
+									wtLabel := a.t("blank.noExistingWorktrees")
+									if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
+										wtLabel = truncateRunes(lbl, 18)
+									}
+									wtWrap := ui.Box().Key("blank-wt-" + tab.ID)
+									wtWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "worktree" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, wtLabel+" ▾", icons.branch, pal.TextMuted, active).
+											Key("blank-wt-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("worktree", pane, tab, wtWrap.Bounds())
+											})
+									})
+								default: // NewSessionWorktree
+									repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
+									repoWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
+											Key("blank-repo-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+											})
+									})
+									brWrap := ui.Box().Key("blank-br-" + tab.ID)
+									brWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
+											Key("blank-br-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
+											})
+									})
+								}
+								if model.Provider == "" {
+									return
+								}
+								workDir := repo.Path
+								switch effectiveMode {
+								case NewSessionQuick:
+									workDir = ""
+								case NewSessionExistingWorktree:
+									workDir = tab.TargetWorktreePath
+								}
+								workDir = expandHome(workDir)
+								modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
+								modelWrap.Children(func() {
+									active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
+									brandGhostButton(pal, modelLabel+" ▾", model.Provider, active).
+										Key("blank-mdl-btn-" + tab.ID).
 										OnClick(func() {
 											a.focusPane(pane)
-											a.openModePicker(pane, tab, model.Provider, workDir, modeWrap.Bounds())
+											a.openModelPicker(pane, tab, true, model.Provider, workDir, modelWrap.Bounds())
 										})
 								})
-							}
-						})
+								if !compact {
+									modeLbl, danger := a.composerMode(model.Provider, tab.NewMode, workDir, "")
+									modeCol := pal.TextMuted
+									if danger {
+										modeCol = pal.Danger
+									}
+									modeWrap := ui.Box().Key("blank-mode-perm-" + tab.ID)
+									modeWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
+											Key("blank-mode-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openModePicker(pane, tab, model.Provider, workDir, modeWrap.Bounds())
+											})
+									})
+								}
+							})
 
-						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							if model.Provider == "" {
-								return
-							}
-							if !compact {
-								components.Keycap(pal, "↵", false)
-							}
-							components.PrimaryButton(pal, startLabel, icons.send).
-								Key("blank-start-" + tab.ID).
-								OnClick(func() {
-									a.createThreadInTab(pane, tab)
-									a.Sync()
-								})
+							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								if model.Provider == "" {
+									return
+								}
+								if !compact {
+									components.Keycap(pal, "↵", false)
+								}
+								components.PrimaryButton(pal, startLabel, icons.send).
+									Key("blank-start-" + tab.ID).
+									OnClick(func() {
+										a.createThreadInTab(pane, tab)
+										a.Sync()
+									})
+							})
 						})
 					})
 				})
-			})
 			})
 		})
 	})
@@ -3947,8 +3947,7 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	}
 	approved := decision != agent.ApprovalDeny
 	if ap.HookApprovalID != "" && (t.RunHandle == nil || !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision)) {
-		hs := a.hookServer()
-		if hs == nil || !hs.ResolveApproval(ap.HookApprovalID, approved) {
+		if !a.resolveHostHookApproval(ap.HookApprovalID, approved) {
 			return false
 		}
 	}
@@ -4206,7 +4205,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 					})
 
 					ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						if !isRunning || !agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
+						if !isRunning || !a.isGoalCommandForThread(t, qm.Text) {
 							steerLbl := a.t("chat.queueSendNow")
 							steerCol := pal.TextSecondary
 							if isRunning {
@@ -4345,7 +4344,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 				// Read the width in the affected controls only. Rebuilding the entire toolbar
 				// after layout can interrupt clicks on unrelated buttons.
 				compactGoal := func() bool {
-					return agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) && surfaceSize.Get().Width < 560
+					return a.isGoalCommandForThread(t, composerSig.Get()) && surfaceSize.Get().Width < 560
 				}
 				surface.Children(func() {
 					ui.Show(dragOverSig, func() {
@@ -4371,7 +4370,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						Placeholder(func() string {
 							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
-							if agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) {
+							if a.isGoalCommandForThread(t, composerSig.Get()) {
 								return a.t("goal.placeholder")
 							}
 							switch {
@@ -4534,13 +4533,13 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 							ui.Dynamic(func() {
 								hasDraft := strings.TrimSpace(composerSig.Get()) != "" || len(tab.Attachments) > 0
-								goalDraft := agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Peek())
+								goalDraft := a.isGoalCommandForThread(t, composerSig.Peek())
 								busy := isRunning && (goalDraft || !(hasDraft && t.monitoringTasks()))
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 									stopLabel := a.t("chat.stop")
 									if busy && hasDraft && cliInstalled {
 										submitLabel := a.t("chat.send")
-										if !codexGoalCommand(t, composerSig.Peek()) {
+										if !a.isGoalCommandForThread(t, composerSig.Peek()) {
 											submitLabel = a.t("chat.queue")
 										}
 										if !goalDraft {

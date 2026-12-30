@@ -208,7 +208,10 @@ func (a *codexAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, e
 	if err != nil {
 		return nil, err
 	}
-	legacyReq := a.buildLegacyRunRequest(normalized)
+	legacyReq, err := a.buildLegacyRunRequest(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
 	var cleanup func()
 	if strings.TrimSpace(legacyReq.HandoffSnapshot) != "" {
 		cleanup, err = legacyReq.attachHandoffSnapshot()
@@ -612,7 +615,7 @@ func (a *codexAdapter) sessionExists(ctx context.Context, sessionID string) bool
 	return path != ""
 }
 
-func (a *codexAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) RunRequest {
+func (a *codexAdapter) buildLegacyRunRequest(_ context.Context, normalized harness.TurnRequest) (RunRequest, error) {
 	// The adapter owns slash-command interpretation by passing the raw composer
 	// text through; Codex app-server routes /goal, /compact, /review, and
 	// skill:* commands natively using its discovered command catalog.
@@ -673,7 +676,7 @@ func (a *codexAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) Run
 		}
 		a.mu.Unlock()
 	}
-	return req
+	return req, nil
 }
 
 func codexLegacyModel(model harness.ModelID) string {

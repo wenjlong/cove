@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
 // legacyJournalRunRequest converts the neutral Engine request into the legacy
@@ -62,30 +61,30 @@ func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.Tu
 	return legacy
 }
 
-func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
+func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.Event {
 	switch ev.Kind {
-	case compat.EventSession:
+	case harness.LegacyEventSession:
 		if ev.SessionID == "" {
 			return nil
 		}
 		return harness.SessionBound{Session: harness.SessionRef{Harness: adapterID, ID: ev.SessionID}}
-	case compat.EventSessionInfo:
+	case harness.LegacyEventSessionInfo:
 		var session *harness.SessionRef
 		if ev.SessionID != "" {
 			ref := harness.SessionRef{Harness: adapterID, ID: ev.SessionID}
 			session = &ref
 		}
 		return harness.SessionInfo{Session: session, Title: ev.SessionTitle}
-	case compat.EventThinking:
+	case harness.LegacyEventThinking:
 		return harness.ReasoningDelta{BlockID: ev.BlockID, Text: ev.Text, Replace: ev.ReplaceBlock}
-	case compat.EventText:
+	case harness.LegacyEventText:
 		return harness.TextDelta{TextID: ev.TextID, BlockID: ev.BlockID, Text: ev.Text, Replace: ev.ReplaceBlock}
-	case compat.EventToolStart, compat.EventToolUpdate, compat.EventToolEnd:
+	case harness.LegacyEventToolStart, harness.LegacyEventToolUpdate, harness.LegacyEventToolEnd:
 		phase := harness.ToolStarted
 		switch ev.Kind {
-		case compat.EventToolUpdate:
+		case harness.LegacyEventToolUpdate:
 			phase = harness.ToolUpdated
-		case compat.EventToolEnd:
+		case harness.LegacyEventToolEnd:
 			phase = harness.ToolFinished
 		}
 		return harness.ToolEvent{
@@ -106,11 +105,11 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 			Failed:   ev.ToolError,
 			Images:   slices.Clone(ev.ToolImages),
 		}
-	case compat.EventToolDiscard:
+	case harness.LegacyEventToolDiscard:
 		return harness.ToolDiscarded{ID: ev.ToolID}
-	case compat.EventPlan:
+	case harness.LegacyEventPlan:
 		return harness.PlanUpdated{Steps: slices.Clone(ev.PlanSteps)}
-	case compat.EventQuestions:
+	case harness.LegacyEventQuestions:
 		refID := firstNonEmptyStr(ev.QuestionID, ev.AsyncQuestionID)
 		if len(ev.Questions) == 0 {
 			if ev.QuestionRequest != nil {
@@ -131,18 +130,18 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 				Items:     slices.Clone(ev.Questions),
 			},
 		}}
-	case compat.EventUsage:
+	case harness.LegacyEventUsage:
 		if ev.Usage == nil {
 			return nil
 		}
 		return harness.UsageUpdated{Usage: harness.Usage(*ev.Usage)}
-	case compat.EventStatus:
+	case harness.LegacyEventStatus:
 		args := make(map[string]any, len(ev.StatusArgs))
 		for k, v := range ev.StatusArgs {
 			args[k] = v
 		}
 		return harness.StatusNote{Key: ev.StatusKey, Args: args, Text: ev.Text}
-	case compat.EventApproval:
+	case harness.LegacyEventApproval:
 		params := make([]harness.ApprovalParam, 0, len(ev.ApprovalParams)+2)
 		hasTool, hasCommand := false, false
 		for _, param := range ev.ApprovalParams {
@@ -165,11 +164,11 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 		var options []harness.ApprovalDecision
 		for _, decision := range ev.ApprovalOptions {
 			switch decision {
-			case compat.ApprovalAllowOnce:
+			case harness.LegacyApprovalAllowOnce:
 				options = append(options, harness.ApprovalAllowOnce)
-			case compat.ApprovalAllowAlways:
+			case harness.LegacyApprovalAllowAlways:
 				options = append(options, harness.ApprovalAllowAlways)
-			case compat.ApprovalDeny:
+			case harness.LegacyApprovalDeny:
 				options = append(options, harness.ApprovalDeny)
 			}
 		}
@@ -186,9 +185,9 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 				Options:  options,
 			},
 		}}
-	case compat.EventLog:
+	case harness.LegacyEventLog:
 		return harness.LogEntry{Name: string(adapterID), Level: "info", Text: ev.Text}
-	case compat.EventCommands:
+	case harness.LegacyEventCommands:
 		commands := make([]harness.Command, 0, len(ev.Commands))
 		for _, command := range ev.Commands {
 			trigger := strings.TrimSpace(command.Trigger)
@@ -204,9 +203,9 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 			})
 		}
 		return harness.CommandsChanged{Commands: commands}
-	case compat.EventSuggestions:
+	case harness.LegacyEventSuggestions:
 		return harness.SuggestionsUpdated{Suggestions: slices.Clone(ev.Suggestions)}
-	case compat.EventSessionConfig:
+	case harness.LegacyEventSessionConfig:
 		out := harness.SessionConfigChanged{Session: harness.SessionRef{Harness: adapterID, ID: ev.SessionID}}
 		if ev.SessionConfig == nil {
 			return out
@@ -247,9 +246,9 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 			}
 		}
 		return out
-	case compat.EventBackgroundTasks:
+	case harness.LegacyEventBackgroundTasks:
 		return harness.BackgroundTasksChanged{Tasks: slices.Clone(ev.Tasks)}
-	case compat.EventGoal:
+	case harness.LegacyEventGoal:
 		var session *harness.SessionRef
 		if ev.SessionID != "" {
 			ref := harness.SessionRef{Harness: adapterID, ID: ev.SessionID}
@@ -261,7 +260,7 @@ func legacyEventToHarness(adapterID harness.ID, ev compat.Event) harness.Event {
 			goal = &copied
 		}
 		return harness.GoalChanged{Session: session, Goal: goal, Err: ev.Err}
-	case compat.EventGoalFallback:
+	case harness.LegacyEventGoalFallback:
 		return harness.GoalUnsupported{Command: ev.Text}
 	}
 	return nil
@@ -290,13 +289,13 @@ func legacySteerInputCompat(prompt string, attachments []harness.Attachment) (st
 	return prompt, images, true
 }
 
-func legacyTurnOutcomeCompat(outcome compat.TurnOutcome) harness.Outcome {
+func legacyTurnOutcomeCompat(outcome harness.TurnOutcome) harness.Outcome {
 	switch outcome {
-	case compat.TurnCancelled:
+	case harness.TurnCancelled:
 		return harness.OutcomeCancelled
-	case compat.TurnInterrupted:
+	case harness.TurnInterrupted:
 		return harness.OutcomeInterrupted
-	case compat.TurnFailed:
+	case harness.TurnFailed:
 		return harness.OutcomeFailed
 	default:
 		return ""

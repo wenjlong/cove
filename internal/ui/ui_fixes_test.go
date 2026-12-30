@@ -9,6 +9,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -79,19 +80,22 @@ func TestSlashCommandsCaseInsensitiveUncappedAndKeyboardNav(t *testing.T) {
 }
 
 func TestGoalControlPromptRewritesPrefixForCopilot(t *testing.T) {
-	copilotThread := &Thread{
-		Provider:          ProviderCopilot,
-		AvailableCommands: []agent.SlashCommand{{Name: "autopilot"}},
-	}
-	if got := copilotThread.goalControlPrompt(agent.GoalControl{Prompt: "/goal pause"}); got != "/autopilot pause" {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	control := harness.GoalControl{Action: "pause", LabelKey: "goal.pause", Command: "/goal pause"}
+	copilotThread := &Thread{Provider: ProviderCopilot}
+	app.refreshThreadGoalSupport(copilotThread)
+	if got := copilotThread.goalControlPrompt(control); got != "/autopilot pause" {
 		t.Fatalf("expected Copilot /goal control to rewrite to /autopilot pause, got %q", got)
 	}
 	droidThread := &Thread{Provider: ProviderDroid}
-	if got := droidThread.goalControlPrompt(agent.GoalControl{Prompt: "/goal pause"}); got != "/missions pause" {
+	app.refreshThreadGoalSupport(droidThread)
+	if got := droidThread.goalControlPrompt(control); got != "/missions pause" {
 		t.Fatalf("expected Droid /goal control to rewrite to /missions pause, got %q", got)
 	}
 	claudeThread := &Thread{Provider: ProviderClaude}
-	if got := claudeThread.goalControlPrompt(agent.GoalControl{Prompt: "/goal pause"}); got != "/goal pause" {
+	app.refreshThreadGoalSupport(claudeThread)
+	if got := claudeThread.goalControlPrompt(control); got != "/goal pause" {
 		t.Fatalf("expected Claude /goal control to stay /goal pause, got %q", got)
 	}
 }

@@ -14,9 +14,9 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/config"
 	"cove/internal/core"
-	"cove/internal/harnessfixture"
 	"cove/internal/remote"
 )
 
@@ -124,7 +124,7 @@ func (f *workspaceContractFixture) setRunner(r agent.Runner) {
 
 func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(core.Event)) *core.Engine {
 	t.Helper()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 		Observer:              observer,
@@ -140,7 +140,7 @@ func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	runner := &workspaceContractRunner{}
 	slot := &workspaceRunnerSlot{runner: runner}
-	registry := agent.OverlayLegacyRunnerRegistry(harnessfixture.NewRegistry(), agent.LegacyOverlayOptions{
+	registry := agenttest.OverlayLegacyRunnerRegistry(agenttest.NewRegistry(), agenttest.RunnerOverlayOptions{
 		Runner: slot.get,
 	})
 	eng, err := core.NewEngine(core.Options{Harnesses: registry,
@@ -1386,7 +1386,7 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	// Hide host CLIs so Engine snapshots never probe installed tools or WSL.
 	t.Setenv("PATH", t.TempDir())
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -1614,7 +1614,7 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 
 func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})

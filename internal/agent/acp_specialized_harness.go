@@ -43,6 +43,8 @@ type specializedAdapterOptions struct {
 type specializedPermissionMeta struct {
 	label       string
 	description string
+	labelKey    string
+	descKey     string
 }
 
 type specializedACPSpec struct {
@@ -89,8 +91,8 @@ func specializedACPSpecFor(provider Provider) specializedACPSpec {
 			aliases:  []string{"mimo", "mimo code", "mimo-code"},
 			display:  harness.Display{Name: "MiMo Code", Label: "MiMo Code"},
 			labels: map[PermissionMode]specializedPermissionMeta{
-				ModeMiMoCodeBuild: {label: "Build", description: "Use MiMo Code's permission rules for file edits and shell commands."},
-				ModePlan:          {label: "Plan", description: "Read-only planning mode without editing files in the repository."},
+				ModeMiMoCodeBuild: {label: "Build", description: "Use MiMo Code's permission rules for file edits and shell commands.", labelKey: "perm.opencode.build", descKey: "perm.mimocode.buildDesc"},
+				ModePlan:          {label: "Plan", description: "Read-only planning mode without editing files in the repository.", labelKey: "perm.opencode.plan", descKey: "perm.opencode.planDesc"},
 			},
 			readOnlyMode: ModePlan,
 		}
@@ -100,10 +102,10 @@ func specializedACPSpecFor(provider Provider) specializedACPSpec {
 			aliases:  []string{"kimi code", "kimi-code", "kimicode"},
 			display:  harness.Display{Name: "Kimi", Label: "Kimi Code"},
 			labels: map[PermissionMode]specializedPermissionMeta{
-				ModeKimiYolo:     {label: "Ask When Needed", description: "Auto-approve routine edits and commands while prompting for sensitive files and risky actions."},
-				ModeKimiDefault:  {label: "Ask (Default)", description: "Prompt for approval before file edits and shell commands."},
-				ModeKimiPlan:     {label: "Plan", description: "Read-only exploration and planning until you approve executing changes."},
-				ModeKimiNeverAsk: {label: "Auto (Never Ask)", description: "Auto-approve all tool calls and sensitive actions unless explicitly denied."},
+				ModeKimiYolo:     {label: "Ask When Needed", description: "Auto-approve routine edits and commands while prompting for sensitive files and risky actions.", labelKey: "perm.kimi.yolo", descKey: "perm.kimi.yoloDesc"},
+				ModeKimiDefault:  {label: "Ask (Default)", description: "Prompt for approval before file edits and shell commands.", labelKey: "perm.kimi.default", descKey: "perm.kimi.defaultDesc"},
+				ModeKimiPlan:     {label: "Plan", description: "Read-only exploration and planning until you approve executing changes.", labelKey: "perm.kimi.plan", descKey: "perm.kimi.planDesc"},
+				ModeKimiNeverAsk: {label: "Auto (Never Ask)", description: "Auto-approve all tool calls and sensitive actions unless explicitly denied.", labelKey: "perm.kimi.auto", descKey: "perm.kimi.autoDesc"},
 			},
 			readOnlyMode: ModeKimiPlan,
 		}
@@ -113,7 +115,7 @@ func specializedACPSpecFor(provider Provider) specializedACPSpec {
 			aliases:  []string{"deepseek", "deepseek harness", "deepseek-harness"},
 			display:  harness.Display{Name: "DSH", Label: "DeepSeek Harness"},
 			labels: map[PermissionMode]specializedPermissionMeta{
-				ModeAsk: {label: "Default (CLI)", description: "Use the tool permission policies configured in DeepSeek Harness."},
+				ModeAsk: {label: "Default (CLI)", description: "Use the tool permission policies configured in DeepSeek Harness.", labelKey: "perm.dsh.default", descKey: "perm.dsh.defaultDesc"},
 			},
 		}
 	case ProviderDroid:
@@ -122,11 +124,11 @@ func specializedACPSpecFor(provider Provider) specializedACPSpec {
 			aliases:  []string{"factory", "factory droid", "factory-droid", "factorydroid"},
 			display:  harness.Display{Name: "Droid", Label: "Factory Droid"},
 			labels: map[PermissionMode]specializedPermissionMeta{
-				ModeDroidAutoMedium: {label: "Auto (Medium)", description: "Allow edits, builds, package installs, and local commits automatically; ask before risky operations."},
-				ModeDroidAutoLow:    {label: "Auto (Low)", description: "Allow safe file edits and read-only commands automatically; ask before running other commands."},
-				ModeDroidNormal:     {label: "Ask before edits", description: "Read-only by default; ask for approval before editing files or running commands."},
-				ModeDroidSpec:       {label: "Spec mode", description: "Analyze the codebase and draft a specification plan for review before modifying files."},
-				ModeDroidAutoHigh:   {label: "Auto (High)", description: "Grant broad execution autonomy for commands and changes while retaining built-in safety guards."},
+				ModeDroidAutoMedium: {label: "Auto (Medium)", description: "Allow edits, builds, package installs, and local commits automatically; ask before risky operations.", labelKey: "perm.droid.autoMedium", descKey: "perm.droid.autoMediumDesc"},
+				ModeDroidAutoLow:    {label: "Auto (Low)", description: "Allow safe file edits and read-only commands automatically; ask before running other commands.", labelKey: "perm.droid.autoLow", descKey: "perm.droid.autoLowDesc"},
+				ModeDroidNormal:     {label: "Ask before edits", description: "Read-only by default; ask for approval before editing files or running commands.", labelKey: "perm.droid.normal", descKey: "perm.droid.normalDesc"},
+				ModeDroidSpec:       {label: "Spec mode", description: "Analyze the codebase and draft a specification plan for review before modifying files.", labelKey: "perm.droid.spec", descKey: "perm.droid.specDesc"},
+				ModeDroidAutoHigh:   {label: "Auto (High)", description: "Grant broad execution autonomy for commands and changes while retaining built-in safety guards.", labelKey: "perm.droid.autoHigh", descKey: "perm.droid.autoHighDesc"},
 			},
 			readOnlyMode: ModeDroidSpec,
 		}
@@ -239,11 +241,6 @@ func (a *specializedACPAdapter) resolveBinary() (string, error) {
 	return resolve(BinaryName(a.spec.provider))
 }
 
-func (a *specializedACPAdapter) resolvedBinaryPath() string {
-	path, _ := a.resolveBinary()
-	return path
-}
-
 func (a *specializedACPAdapter) Status(ctx context.Context) harness.Status {
 	if ctx != nil && ctx.Err() != nil {
 		return harness.Status{}
@@ -309,11 +306,21 @@ func specializedPermissionBaseOptions(provider Provider, labels map[PermissionMo
 		if label == "" {
 			label = string(choice.ID)
 		}
+		labelKey := choice.LabelKey
+		descKey := choice.DescKey
+		if meta, ok := labels[choice.ID]; ok {
+			if labelKey == "" {
+				labelKey = meta.labelKey
+			}
+			if descKey == "" {
+				descKey = meta.descKey
+			}
+		}
 		out = append(out, harness.PermissionModeOption{
 			ID:                harness.PermissionModeID(choice.ID),
-			LabelKey:          choice.LabelKey,
+			LabelKey:          labelKey,
 			Label:             label,
-			DescriptionKey:    choice.DescKey,
+			DescriptionKey:    descKey,
 			Description:       description,
 			Danger:            choice.Danger,
 			Default:           choice.ID == defaultMode,
@@ -710,7 +717,10 @@ func (a *specializedACPAdapter) BeginTurn(ctx context.Context, req harness.TurnR
 	if err != nil {
 		return nil, err
 	}
-	legacyReq := a.buildLegacyRunRequest(normalized)
+	legacyReq, err := a.buildLegacyRunRequest(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
 	var cleanup func()
 	if strings.TrimSpace(legacyReq.HandoffSnapshot) != "" {
 		cleanup, err = legacyReq.attachHandoffSnapshot()
@@ -1066,8 +1076,11 @@ func (a *specializedACPAdapter) normalizePermissionMode(raw harness.PermissionMo
 	return "", fmt.Errorf("%w: permission mode %q", harness.ErrInvalidOption, raw)
 }
 
-func (a *specializedACPAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) RunRequest {
-	commands, _ := a.DiscoverCommands(context.Background(), harness.CommandScope{WorkspaceDir: normalized.WorkspaceDir})
+func (a *specializedACPAdapter) buildLegacyRunRequest(ctx context.Context, normalized harness.TurnRequest) (RunRequest, error) {
+	commands, err := turnReviewCommands(ctx, a, normalized.WorkspaceDir, normalized.Prompt)
+	if err != nil {
+		return RunRequest{}, err
+	}
 	prompt := expandClaudeSlashPrompt(normalized.Prompt, commands)
 	var images, files, lines []string
 	for _, attachment := range normalized.Attachments {
@@ -1126,7 +1139,7 @@ func (a *specializedACPAdapter) buildLegacyRunRequest(normalized harness.TurnReq
 	if a.runtime != nil && a.runtime.hook != nil && normalized.ThreadID != "" {
 		req.HookURL = a.runtime.hook.threadURL(normalized.ThreadID)
 	}
-	return req
+	return req, nil
 }
 
 func specializedLegacyModel(model harness.ModelID) string {

@@ -1814,8 +1814,8 @@ func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
 
 func (a *App) claudeHookSnippet() string {
 	baseURL := "http://127.0.0.1:" + a.HookPort
-	if hs := a.hookServer(); hs != nil {
-		baseURL = hs.BaseURL()
+	if transportURL := a.hookTransportURL(); transportURL != "" {
+		baseURL = transportURL
 	}
 	return `{
   "hooks": {
@@ -1908,8 +1908,8 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 		}
 		if sHk {
 			endpoint := "http://127.0.0.1:" + a.HookPort + "/hook/<thread-id>"
-			if hs := a.hookServer(); hs != nil {
-				endpoint = hs.BaseURL() + "/hook/<thread-id>"
+			if transportURL := a.hookTransportURL(); transportURL != "" {
+				endpoint = transportURL + "/hook/<thread-id>"
 			}
 			components.SettingRow(pal, hkT, hkD+"\n"+endpoint, func() {
 				hookCopied := a.isCopied("copy-hook-json")

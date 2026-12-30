@@ -11,22 +11,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/harness"
 )
 
 // HookEvent is emitted by HookServer when a local agent invokes Cove's
-// loopback hook endpoint (PreToolUse, Notification, or Stop).
-type HookEvent struct {
-	ThreadID     string
-	Provider     string // adapter ID from provider-qualified hook URLs
-	EventName    string // "PreToolUse", "Notification", "Stop"
-	SessionID    string
-	SessionToken string
-	ToolName     string
-	Command      string
-	Message      string
-	ApprovalID   string
-	Blocking     bool
-}
+// loopback hook endpoint (PreToolUse, Notification, or Stop). The neutral
+// definition lives in internal/harness so hosts consume the optional
+// harness.HookTransport capability without importing concrete agent types.
+type HookEvent = harness.HookEvent
 
 // HookServer listens on 127.0.0.1 for local CLI agent hook callbacks and
 // supports both fire-and-forget status notifications and interactive blocking

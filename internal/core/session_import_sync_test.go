@@ -10,7 +10,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 	"cove/internal/harness/harnesstest"
 )
 
@@ -324,7 +323,7 @@ func TestJournalRunRequestWireShapeCompatibility(t *testing.T) {
 	if err := json.Unmarshal(frameFields["agent"], &agentFields); err != nil {
 		t.Fatalf("decode nested agent event JSON: %v", err)
 	}
-	if agentFields["Kind"] != float64(compat.EventText) || agentFields["Text"] != "wire" {
+	if agentFields["Kind"] != float64(harness.LegacyEventText) || agentFields["Text"] != "wire" {
 		t.Fatalf("nested agent event wire shape changed: %s", frameFields["agent"])
 	}
 	actionJSON, err := json.Marshal(JournalAction{
@@ -346,4 +345,4 @@ func TestJournalRunRequestWireShapeCompatibility(t *testing.T) {
 	}
 }
 
-var compatEventForWire = compat.Event{Kind: compat.EventText, Text: "wire"}
+var compatEventForWire = harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "wire"}

@@ -283,11 +283,7 @@ type HarnessRegistry struct {
 
 // NewHarnessRegistry builds the production registry from registered adapter
 // factories (or opts.Adapters when supplied by a host or test fixture).
-func NewHarnessRegistry(options ...RegistryOptions) *HarnessRegistry {
-	opts := RegistryOptions{}
-	if len(options) > 0 {
-		opts = options[0]
-	}
+func NewHarnessRegistry(opts RegistryOptions) *HarnessRegistry {
 	rt := newAdapterRuntime(opts)
 	var adapters []harness.Adapter
 	if opts.Adapters != nil {
@@ -450,3 +446,23 @@ func (r *HarnessRegistry) EnsureHookTransport(port string, handler func(HookEven
 	}
 	return r.runtime.ensureHook(port, handler)
 }
+
+// HookTransportURL returns the shared loopback transport's base URL.
+func (r *HarnessRegistry) HookTransportURL() string {
+	server := r.HookServer()
+	if server == nil {
+		return ""
+	}
+	return server.BaseURL()
+}
+
+// ResolveHookApproval resolves a blocking host-owned hook approval through the
+// shared loopback transport.
+func (r *HarnessRegistry) ResolveHookApproval(approvalID string, approved bool) bool {
+	if r == nil || r.runtime == nil || r.runtime.hook == nil {
+		return false
+	}
+	return r.runtime.hook.resolveApproval(approvalID, approved)
+}
+
+var _ harness.HookTransport = (*HarnessRegistry)(nil)

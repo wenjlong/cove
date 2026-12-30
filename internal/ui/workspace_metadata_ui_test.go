@@ -72,6 +72,12 @@ func TestWorkspaceUIPRWatchDiscoveryCIAndReloadUseCanonicalMutations(t *testing.
 			if err != nil || thread.PRURL != mockPRURL || thread.PRNumber != "42" || thread.Branch != "fix/widgets" {
 				t.Fatalf("canonical discovered PR metadata = %+v, %v", thread, err)
 			}
+			// Wait for the watcher's initial PR read to settle before mutating
+			// the stub result; refreshPR coalesces while a read is in flight.
+			frameUntil(t, tester, "pending PR refresh settled", func() bool {
+				entry := app.prs.entries[mockPRURL]
+				return entry != nil && entry.cancel == nil && entry.pr.CI == git.CheckPending
+			})
 
 			pr.HeadRefOID, pr.CI = head, git.CheckFailed
 			pr.Checks[0].State = git.CheckFailed

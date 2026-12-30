@@ -13,6 +13,7 @@ import (
 
 func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	trackRev(&t.sessionRev)
+	a.openGoalSupport(t)
 	g := t.goal
 	if g == nil || tab.pendingSwitch != nil || tab.edit != nil || t.SessionID == "" {
 		return
@@ -68,9 +69,7 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 				previewTxt.Tooltip(tooltipText(g.Objective))
 			}
 			a.renderGoalElapsed(pal, t, status == "active")
-			// On restore, allow the CLI to rediscover its commands. An explicitly
-			// empty list means this session no longer accepts goal commands.
-			if t.supportsGoal() || t.AvailableCommands == nil && t.Provider != ProviderCodex {
+			if t.supportsGoal() {
 				if status == "usageLimited" && t.Provider == ProviderCodex && a.quota.tracked[ProviderCodex] && !engineTurnActiveAt(t) {
 					name := "autoResume"
 					if t.resumeOnQuota {

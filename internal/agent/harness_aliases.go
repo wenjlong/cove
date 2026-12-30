@@ -6,43 +6,43 @@ import (
 	"strings"
 
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
-// Shared neutral value types. internal/harness/compat remains the source of
-// truth for legacy wire helpers; internal/harness holds contract value types.
+// Shared neutral value types. The Harness contract package is the source of
+// truth for both contract and legacy wire helper shapes; internal/agent
+// aliases them so existing callers and tests keep compiling unchanged.
 type PlanStep = harness.PlanStep
 type UsageStats = harness.Usage
 type ToolAction = harness.ToolAction
 type BackgroundTask = harness.BackgroundTask
 type Goal = harness.Goal
-type QuestionOption = compat.QuestionOption
-type QuestionItem = compat.QuestionItem
-type QuestionTextInput = compat.QuestionTextInput
-type QuestionNumber = compat.QuestionNumber
-type QuestionAnswer = compat.QuestionAnswer
-type SessionToolCall = compat.SessionToolCall
-type PermissionMode = compat.PermissionMode
-type PermissionOption = compat.PermissionOption
-type SlashCommand = compat.SlashCommand
-type TurnOutcome = compat.TurnOutcome
-type ContextWindowChoice = compat.ContextWindowChoice
-type ContextWindowConfig = compat.ContextWindowConfig
-type ServiceTier = compat.ServiceTier
-type SessionConfig = compat.SessionConfig
-type ApprovalParam = compat.ApprovalParam
-type ApprovalDecision = compat.ApprovalDecision
-type EventKind = compat.EventKind
-type Event = compat.Event
-type QuestionPrompt = compat.QuestionPrompt
-type QuestionResponder = compat.QuestionResponder
-type TurnStream = compat.TurnStream
-type ReasoningItem = compat.ReasoningItem
-type ReasoningOps = compat.ReasoningOps
-type TextStream = compat.TextStream
-type TextBlocks = compat.TextBlocks
-type TextBuffer = compat.TextBuffer
-type FinalTextCollector = compat.FinalTextCollector
+type QuestionOption = harness.QuestionOption
+type QuestionItem = harness.QuestionItem
+type QuestionTextInput = harness.QuestionTextInput
+type QuestionNumber = harness.QuestionNumber
+type QuestionAnswer = harness.QuestionAnswer
+type SessionToolCall = harness.SessionToolCall
+type PermissionMode = harness.PermissionModeID
+type PermissionOption = harness.PermissionOption
+type SlashCommand = harness.SlashCommand
+type TurnOutcome = harness.TurnOutcome
+type ContextWindowChoice = harness.ContextWindowChoice
+type ContextWindowConfig = harness.ContextWindowConfig
+type ServiceTier = harness.ServiceTier
+type SessionConfig = harness.SessionConfig
+type ApprovalParam = harness.ApprovalParam
+type ApprovalDecision = harness.LegacyApprovalDecision
+type EventKind = harness.LegacyEventKind
+type Event = harness.LegacyEvent
+type QuestionPrompt = harness.QuestionPrompt
+type QuestionResponder = harness.QuestionResponder
+type TurnStream = harness.TurnStream
+type ReasoningItem = harness.ReasoningItem
+type ReasoningOps = harness.ReasoningOps
+type TextStream = harness.TextStream
+type TextBlocks = harness.TextBlocks
+type TextBuffer = harness.TextBuffer
+type FinalTextCollector = harness.FinalTextCollector
 
 const (
 	ToolActionRead      = harness.ToolActionRead
@@ -60,62 +60,62 @@ const (
 	ToolActionAsk       = harness.ToolActionAsk
 	ToolActionTool      = harness.ToolActionTool
 
-	TurnFailed      = compat.TurnFailed
-	TurnCancelled   = compat.TurnCancelled
-	TurnInterrupted = compat.TurnInterrupted
+	TurnFailed      = harness.TurnFailed
+	TurnCancelled   = harness.TurnCancelled
+	TurnInterrupted = harness.TurnInterrupted
 
-	ApprovalAllowOnce   = compat.ApprovalAllowOnce
-	ApprovalAllowAlways = compat.ApprovalAllowAlways
-	ApprovalDeny        = compat.ApprovalDeny
+	ApprovalAllowOnce   = harness.LegacyApprovalAllowOnce
+	ApprovalAllowAlways = harness.LegacyApprovalAllowAlways
+	ApprovalDeny        = harness.LegacyApprovalDeny
 
-	EventSession         = compat.EventSession
-	EventThinking        = compat.EventThinking
-	EventText            = compat.EventText
-	EventToolStart       = compat.EventToolStart
-	EventToolUpdate      = compat.EventToolUpdate
-	EventToolEnd         = compat.EventToolEnd
-	EventPlan            = compat.EventPlan
-	EventQuestions       = compat.EventQuestions
-	EventUsage           = compat.EventUsage
-	EventStatus          = compat.EventStatus
-	EventApproval        = compat.EventApproval
-	EventLog             = compat.EventLog
-	EventDone            = compat.EventDone
-	EventError           = compat.EventError
-	EventTurnCompleted   = compat.EventTurnCompleted
-	EventCommands        = compat.EventCommands
-	EventSessionInfo     = compat.EventSessionInfo
-	EventSuggestions     = compat.EventSuggestions
-	EventToolDiscard     = compat.EventToolDiscard
-	EventSessionConfig   = compat.EventSessionConfig
-	EventBackgroundTasks = compat.EventBackgroundTasks
-	EventGoal            = compat.EventGoal
-	EventGoalFallback    = compat.EventGoalFallback
+	EventSession         = harness.LegacyEventSession
+	EventThinking        = harness.LegacyEventThinking
+	EventText            = harness.LegacyEventText
+	EventToolStart       = harness.LegacyEventToolStart
+	EventToolUpdate      = harness.LegacyEventToolUpdate
+	EventToolEnd         = harness.LegacyEventToolEnd
+	EventPlan            = harness.LegacyEventPlan
+	EventQuestions       = harness.LegacyEventQuestions
+	EventUsage           = harness.LegacyEventUsage
+	EventStatus          = harness.LegacyEventStatus
+	EventApproval        = harness.LegacyEventApproval
+	EventLog             = harness.LegacyEventLog
+	EventDone            = harness.LegacyEventDone
+	EventError           = harness.LegacyEventError
+	EventTurnCompleted   = harness.LegacyEventTurnCompleted
+	EventCommands        = harness.LegacyEventCommands
+	EventSessionInfo     = harness.LegacyEventSessionInfo
+	EventSuggestions     = harness.LegacyEventSuggestions
+	EventToolDiscard     = harness.LegacyEventToolDiscard
+	EventSessionConfig   = harness.LegacyEventSessionConfig
+	EventBackgroundTasks = harness.LegacyEventBackgroundTasks
+	EventGoal            = harness.LegacyEventGoal
+	EventGoalFallback    = harness.LegacyEventGoalFallback
 )
 
 // Question helpers re-exported for existing agent callers and tests.
 func ExtractQuestionPrompt(text string) (*QuestionPrompt, bool) {
-	return compat.ExtractQuestionPrompt(text)
+	return harness.ExtractQuestionPrompt(text)
 }
 
 func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
-	return compat.ParseStructuredQuestions(rawInput)
+	return harness.ParseStructuredQuestions(rawInput)
 }
 
 func FormatQuestionReply(items []QuestionItem, answers []QuestionAnswer, otherLabel string) string {
-	return compat.FormatQuestionReply(items, answers, otherLabel)
+	return harness.FormatQuestionReply(items, answers, otherLabel)
 }
 
 func PublicQuestions(items []QuestionItem) []QuestionItem {
-	return compat.PublicQuestions(items)
+	return harness.PublicQuestions(items)
 }
 
 func PublicAnswers(items []QuestionItem, answers []QuestionAnswer) []QuestionAnswer {
-	return compat.PublicAnswers(items, answers)
+	return harness.PublicAnswers(items, answers)
 }
 
 func FormatAsyncReply(items []QuestionItem, answers []QuestionAnswer) string {
-	return compat.FormatAsyncReply(items, answers)
+	return harness.FormatAsyncReply(items, answers)
 }
 
 // ParsePermissionMode maps legacy UI permission aliases onto semantic modes.

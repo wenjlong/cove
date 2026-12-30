@@ -14,7 +14,12 @@ import (
 	"testing"
 )
 
-const forbiddenAgentImport = "cove/internal/" + "agent"
+const (
+	forbiddenAgentImport     = "cove/internal/" + "agent"
+	harnessRootImport        = "cove/internal/harness"
+	forbiddenHarnessCompat   = harnessRootImport + "/compat"
+	allowedHarnessTestHelper = harnessRootImport + "/harnesstest"
+)
 
 var forbiddenHarnessIDs = map[string]bool{
 	"claude":      true,
@@ -66,6 +71,7 @@ func scanCoreBoundary(coreDir string) ([]boundaryViolation, error) {
 			rel = path
 		}
 		rel = filepath.ToSlash(rel)
+		isTest := strings.HasSuffix(path, "_test.go")
 		for _, imp := range file.Imports {
 			importPath, unquoteErr := strconv.Unquote(imp.Path.Value)
 			if unquoteErr != nil {
@@ -77,9 +83,28 @@ func scanCoreBoundary(coreDir string) ([]boundaryViolation, error) {
 					Line:   fset.Position(imp.Pos()).Line,
 					Reason: "imports forbidden old agent implementation " + importPath,
 				})
+				continue
+			}
+			if importPath == forbiddenHarnessCompat || strings.HasPrefix(importPath, forbiddenHarnessCompat+"/") {
+				violations = append(violations, boundaryViolation{
+					File:   rel,
+					Line:   fset.Position(imp.Pos()).Line,
+					Reason: "imports removed legacy harness compat package " + importPath,
+				})
+				continue
+			}
+			if strings.HasPrefix(importPath, harnessRootImport+"/") {
+				if isTest && (importPath == allowedHarnessTestHelper || strings.HasPrefix(importPath, allowedHarnessTestHelper+"/")) {
+					continue
+				}
+				violations = append(violations, boundaryViolation{
+					File:   rel,
+					Line:   fset.Position(imp.Pos()).Line,
+					Reason: "imports non-root harness subpackage " + importPath + " (core talks only to " + harnessRootImport + ")",
+				})
 			}
 		}
-		if strings.HasSuffix(path, "_test.go") {
+		if isTest {
 			return nil
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
@@ -190,6 +215,11 @@ func label(id string) string {
 
 var providerFixture = "claude"
 `)
+	write(root, "harness_compat.go", fmt.Sprintf("package core\n\nimport %q\n\nvar _ = compat.Event{}\n", forbiddenHarnessCompat))
+	write(root, "harness_subpkg.go", fmt.Sprintf("package core\n\nimport %q\n\nvar _ = harnesstest.TurnScript{}\n", allowedHarnessTestHelper))
+	write(root, "harness_compat_test.go", fmt.Sprintf("package core\n\nimport %q\n\nvar _ = compat.Event{}\n", forbiddenHarnessCompat))
+	write(root, "harness_helper_test.go", fmt.Sprintf("package core\n\nimport %q\n\nvar _ = harnesstest.TurnScript{}\n", allowedHarnessTestHelper))
+	write(root, "harness_unknown_subpkg_test.go", fmt.Sprintf("package core\n\nimport %q\n\nvar _ = future.X\n", harnessRootImport+"/future"))
 
 	violations, err := scanCoreBoundary(root)
 	if err != nil {
@@ -207,12 +237,18 @@ var providerFixture = "claude"
 		"import_bad_test.go",
 		"branch_bad.go",
 		"switch_bad.go",
+		"harness_compat.go",
+		"harness_subpkg.go",
+		"harness_compat_test.go",
+		"harness_unknown_subpkg_test.go",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected violation for %s, got:\n%s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "clean.go") || strings.Contains(joined, "test_fixture_literal_test.go") {
-		t.Errorf("unexpected violation for clean files:\n%s", joined)
+	for _, wantClean := range []string{"clean.go", "test_fixture_literal_test.go", "harness_helper_test.go"} {
+		if strings.Contains(joined, wantClean) {
+			t.Errorf("unexpected violation for clean file %s:\n%s", wantClean, joined)
+		}
 	}
 }

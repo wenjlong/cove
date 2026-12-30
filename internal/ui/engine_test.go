@@ -2,7 +2,6 @@ package coveui
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
@@ -68,17 +67,12 @@ func TestEnableLiveRuntimeEnsuresHostHookTransport(t *testing.T) {
 		t.Fatal("ensureEngine returned nil")
 	}
 	app.EnableLiveRuntime()
-	hs := app.hookServer()
-	if hs == nil {
-		t.Fatal("EnableLiveRuntime must start the host/registry hook transport")
+	hs := testHookTransport(app)
+	if hs == nil || hs.HookTransportURL() == "" {
+		t.Fatal("EnableLiveRuntime must ensure the registry-owned hook transport")
 	}
-	resp, err := http.Get(hs.BaseURL() + "/health")
-	if err != nil {
-		t.Fatalf("host hook transport health failed: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("host hook transport health status = %d", resp.StatusCode)
+	if got := app.hookThreadURLFor("claude", "th-hook"); got == "" {
+		t.Fatal("registry hook transport did not supply a per-thread hook URL")
 	}
 }
 

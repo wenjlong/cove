@@ -827,7 +827,20 @@ func slashCommandPrompt(t *Thread, prompt string) string {
 	if t == nil {
 		return prompt
 	}
-	return agent.ExpandSlashCommandPrompt(agent.Provider(t.Provider), t.AvailableCommands, prompt)
+	name, args := agent.SplitSlashCommand(prompt)
+	if name != "review" || t.Provider == ProviderCodex {
+		return prompt
+	}
+	for _, command := range t.AvailableCommands {
+		if command.Name == name && command.Builtin != "review" {
+			return prompt
+		}
+	}
+	const reviewPrompt = "Review the changes on the current branch. Report actionable findings with file and line references where available. Do not edit files."
+	if args != "" {
+		return reviewPrompt + "\n\n" + args
+	}
+	return reviewPrompt
 }
 
 // applyStreamFixtureEventForTest is a UI-only stream fixture helper that feeds

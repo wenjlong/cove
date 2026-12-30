@@ -1,4 +1,4 @@
-package compat
+package harness
 
 import "strings"
 
@@ -28,7 +28,7 @@ func (s *TurnStream) UsedBlocks() bool {
 	return s.usedBlocks
 }
 
-// ApplyText applies an EventText to current and updates Activity Text Anchors.
+// ApplyText applies an LegacyEventText to current and updates Activity Text Anchors.
 //
 // On an unkeyed ReplaceBlock (ev.BlockID == "" && ev.ReplaceBlock), keyed state
 // is cleared, current is replaced verbatim with ev.Text, and offsets past
@@ -45,21 +45,21 @@ func (s *TurnStream) ApplyTextDelta(
 	count int,
 	activity func(i int) (kind string, anchor string, offset *int),
 ) string {
-	return s.ApplyText(current, Event{
-		Kind: EventText, TextID: textID, BlockID: blockID, Text: text, ReplaceBlock: replace,
+	return s.ApplyText(current, LegacyEvent{
+		Kind: LegacyEventText, TextID: textID, BlockID: blockID, Text: text, ReplaceBlock: replace,
 	}, count, activity)
 }
 
 // ApplyReasoningDelta applies a neutral harness reasoning delta.
 func (s *TurnStream) ApplyReasoningDelta(textLen int, blockID, text string, replace bool, ops ReasoningOps) bool {
-	return s.ApplyReasoning(textLen, Event{
-		Kind: EventThinking, BlockID: blockID, Text: text, ReplaceBlock: replace,
+	return s.ApplyReasoning(textLen, LegacyEvent{
+		Kind: LegacyEventThinking, BlockID: blockID, Text: text, ReplaceBlock: replace,
 	}, ops)
 }
 
 func (s *TurnStream) ApplyText(
 	current string,
-	ev Event,
+	ev LegacyEvent,
 	count int,
 	activity func(i int) (kind string, anchor string, offset *int),
 ) string {
@@ -149,7 +149,7 @@ type ReasoningOps struct {
 	Insert func(insertAt int, blockID, afterBlock string, textOffset int, text string)
 }
 
-// ApplyReasoning reduces an EventThinking into a consumer's Activity slice and
+// ApplyReasoning reduces an LegacyEventThinking into a consumer's Activity slice and
 // reports whether the slice changed.
 //
 // Rules:
@@ -162,7 +162,7 @@ type ReasoningOps struct {
 //   - Unkeyed deltas coalesce into the trailing Activity only when it is an
 //     unkeyed Reasoning Block at the current textLen; blank new blocks are
 //     ignored.
-func (s *TurnStream) ApplyReasoning(textLen int, ev Event, ops ReasoningOps) bool {
+func (s *TurnStream) ApplyReasoning(textLen int, ev LegacyEvent, ops ReasoningOps) bool {
 	if ev.Text == "" && !ev.ReplaceBlock {
 		return false
 	}

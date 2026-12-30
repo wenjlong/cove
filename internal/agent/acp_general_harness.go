@@ -445,7 +445,10 @@ func (a *acpGeneralAdapter) BeginTurn(ctx context.Context, req harness.TurnReque
 	if err != nil {
 		return nil, err
 	}
-	legacyReq := a.buildLegacyRunRequest(ctx, normalized)
+	legacyReq, err := a.buildLegacyRunRequest(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
 	if wslStatus != nil && wslStatus.wsl != nil {
 		legacyReq, err = wslStatus.wsl.linuxRequest(ctx, legacyReq)
 		if err != nil {
@@ -681,8 +684,11 @@ func (a *acpGeneralAdapter) normalizeServiceTier(ctx context.Context, raw harnes
 	return "", harness.ErrInvalidOption
 }
 
-func (a *acpGeneralAdapter) buildLegacyRunRequest(ctx context.Context, normalized harness.TurnRequest) RunRequest {
-	commands, _ := a.DiscoverCommands(ctx, harness.CommandScope{WorkspaceDir: normalized.WorkspaceDir})
+func (a *acpGeneralAdapter) buildLegacyRunRequest(ctx context.Context, normalized harness.TurnRequest) (RunRequest, error) {
+	commands, err := turnReviewCommands(ctx, a, normalized.WorkspaceDir, normalized.Prompt)
+	if err != nil {
+		return RunRequest{}, err
+	}
 	prompt := expandClaudeSlashPrompt(normalized.Prompt, commands)
 
 	var images, files, lines []string
@@ -740,7 +746,7 @@ func (a *acpGeneralAdapter) buildLegacyRunRequest(ctx context.Context, normalize
 		}
 		a.mu.Unlock()
 	}
-	return req
+	return req, nil
 }
 
 func (a *acpGeneralAdapter) legacyModelEffort(ctx context.Context, normalized harness.TurnRequest) (string, string) {

@@ -24,26 +24,7 @@ func resolveHarnessFromRegistry(reg harness.Registry, raw string) (harness.Adapt
 	if reg == nil {
 		return nil, ErrHarnessRegistryRequired
 	}
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, fmt.Errorf("%w: %q", harness.ErrUnknownHarness, raw)
-	}
-	adapter, err := reg.Resolve(trimmed)
-	if err != nil && strings.ToLower(trimmed) != trimmed {
-		if lower, lowerErr := reg.Resolve(strings.ToLower(trimmed)); lowerErr == nil {
-			adapter, err = lower, nil
-		}
-	}
-	if err != nil {
-		if errors.Is(err, harness.ErrUnknownHarness) {
-			return nil, fmt.Errorf("%w: %q", harness.ErrUnknownHarness, trimmed)
-		}
-		return nil, err
-	}
-	if adapter == nil {
-		return nil, fmt.Errorf("%w: %q", harness.ErrUnknownHarness, trimmed)
-	}
-	return adapter, nil
+	return harness.ResolveAdapter(reg, raw)
 }
 
 func (e *Engine) resolveHarness(raw string) (harness.Adapter, error) {

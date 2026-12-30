@@ -472,9 +472,9 @@ func (a *acpCLIAdapter) permissionModes(ctx context.Context, workspaceDir string
 		addOption(canonical, label, choice.LabelKey, description, choice.DescKey, choice.Danger, string(choice.ID))
 	}
 	if UsesWorkspaceModes(a.provider) {
-		addOption(WorkspaceMode(a.provider, string(ModePlan), false), "Plan", "perm.cli.plan", "Read-only planning & analysis without modifying files.", "", false, string(ModePlan))
+		addOption(WorkspaceMode(a.provider, string(ModePlan), false), "Plan", "perm.cli.plan", "Read-only planning & analysis without modifying files.", "perm.cli.planDesc", false, string(ModePlan))
 		if a.provider == ProviderCline {
-			addOption(WorkspaceMode(a.provider, "act", false), "Act", "", "Apply changes directly.", "", false, "act")
+			addOption(WorkspaceMode(a.provider, "act", false), "Act", "perm.cli.act", "Apply changes directly.", "perm.cli.actDesc", false, "act")
 		}
 		if a.fetchModes != nil {
 			if probed, err := a.fetchModes(ctx, workspaceDir); err == nil {
@@ -483,7 +483,11 @@ func (a *acpCLIAdapter) permissionModes(ctx context.Context, workspaceDir string
 					canonical := WorkspaceMode(a.provider, raw, false)
 					label := firstNonEmpty(mode.Label, raw, string(canonical))
 					description := firstNonEmpty(mode.Description, "Use this workspace mode.")
-					addOption(canonical, label, mode.LabelKey, description, mode.DescKey, mode.Danger, raw)
+					descKey := mode.DescKey
+					if descKey == "" && strings.TrimSpace(mode.Description) == "" {
+						descKey = "perm.cli.workspaceModeDesc"
+					}
+					addOption(canonical, label, mode.LabelKey, description, descKey, mode.Danger, raw)
 				}
 			}
 		}
@@ -908,7 +912,7 @@ func (a *acpCLIAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, 
 	}
 	normalizeEvent := func(ev harness.Event) harness.Event {
 		if config, ok := ev.(harness.SessionConfigChanged); ok {
-			return a.normalizeSessionConfigEvent(config)
+			return a.normalizeSessionConfigEvent(ctx, config)
 		}
 		return ev
 	}
@@ -936,7 +940,10 @@ func (a *acpCLIAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, 
 	if err != nil {
 		return nil, err
 	}
-	legacyReq := a.buildLegacyRunRequest(normalized)
+	legacyReq, err := a.buildLegacyRunRequest(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
 	var cleanup func()
 	if strings.TrimSpace(legacyReq.HandoffSnapshot) != "" {
 		cleanup, err = legacyReq.attachHandoffSnapshot()
@@ -968,7 +975,7 @@ func (a *acpCLIAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, 
 // normalizeSessionConfigEvent maps raw ACP workspace mode IDs in legacy
 // SessionConfigChanged events to the adapter's opaque catalog IDs so neutral
 // consumers never persist raw server IDs.
-func (a *acpCLIAdapter) normalizeSessionConfigEvent(config harness.SessionConfigChanged) harness.SessionConfigChanged {
+func (a *acpCLIAdapter) normalizeSessionConfigEvent(ctx context.Context, config harness.SessionConfigChanged) harness.SessionConfigChanged {
 	if len(config.PermissionModes) > 0 {
 		modes := make([]harness.PermissionModeOption, len(config.PermissionModes))
 		copy(modes, config.PermissionModes)
@@ -1002,9 +1009,12 @@ func (a *acpCLIAdapter) normalizeSessionConfigEvent(config harness.SessionConfig
 			} else {
 				canonical = string(WorkspaceMode(a.provider, current, false))
 			}
-		} else if id, err := a.normalizePermissionMode(harness.PermissionModeID(current), a.catalog(context.Background(), "")); err == nil {
+		} else if id, err := a.normalizePermissionMode(harness.PermissionModeID(current), a.catalog(ctx, "")); err == nil {
 			canonical = string(id)
 		}
+		// Unknown server-reported modes preserve the raw ID rather than dropping
+		// the session configuration event; catalog normalization only maps known
+		// aliases to canonical catalog IDs.
 		config.CurrentPermissionMode = harness.PermissionModeID(canonical)
 	}
 	return config
@@ -1068,8 +1078,11 @@ func expandACPCLISlashPrompt(prompt string, commands []harness.Command) string {
 	return acpCLIReviewPrompt
 }
 
-func (a *acpCLIAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) RunRequest {
-	commands, _ := a.DiscoverCommands(context.Background(), harness.CommandScope{WorkspaceDir: normalized.WorkspaceDir})
+func (a *acpCLIAdapter) buildLegacyRunRequest(ctx context.Context, normalized harness.TurnRequest) (RunRequest, error) {
+	commands, err := turnReviewCommands(ctx, a, normalized.WorkspaceDir, normalized.Prompt)
+	if err != nil {
+		return RunRequest{}, err
+	}
 	prompt := expandACPCLISlashPrompt(normalized.Prompt, commands)
 
 	var images, files, lines []string
@@ -1133,7 +1146,7 @@ func (a *acpCLIAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) Ru
 	if a.runtime != nil && a.runtime.hook != nil {
 		req.HookURL = a.runtime.hook.threadURL(normalized.ThreadID)
 	}
-	return req
+	return req, nil
 }
 
 func (a *acpCLIAdapter) ListNativeSessions(ctx context.Context, q harness.NativeSessionQuery) ([]harness.NativeSessionSummary, error) {

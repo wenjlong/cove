@@ -14,7 +14,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/core"
-	"cove/internal/harnessfixture"
 )
 
 // Simulate a core that stopped accepting writes just after the final save.
@@ -212,7 +211,7 @@ func TestResidentMobileEventStreamAcrossHandoff(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("headless stream did not terminate on attach")
 	}
-	desktop, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{})})
+	desktop, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(nil)})
 	if err != nil {
 		t.Fatal(err)
 	}

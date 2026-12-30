@@ -242,7 +242,10 @@ func (a *zcodeAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, e
 	if err != nil {
 		return nil, err
 	}
-	legacyReq := a.buildLegacyRunRequest(normalized)
+	legacyReq, err := a.buildLegacyRunRequest(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
 	var cleanup func()
 	if strings.TrimSpace(legacyReq.HandoffSnapshot) != "" {
 		cleanup, err = legacyReq.attachHandoffSnapshot()
@@ -453,8 +456,11 @@ func (a *zcodeAdapter) sessionExists(ctx context.Context, sessionID string) bool
 	return false
 }
 
-func (a *zcodeAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) RunRequest {
-	commands, _ := a.DiscoverCommands(context.Background(), harness.CommandScope{WorkspaceDir: normalized.WorkspaceDir})
+func (a *zcodeAdapter) buildLegacyRunRequest(ctx context.Context, normalized harness.TurnRequest) (RunRequest, error) {
+	commands, err := turnReviewCommands(ctx, a, normalized.WorkspaceDir, normalized.Prompt)
+	if err != nil {
+		return RunRequest{}, err
+	}
 	prompt := expandProviderReviewPrompt(normalized.Prompt, commands)
 
 	var images, files, lines []string
@@ -512,7 +518,7 @@ func (a *zcodeAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) Run
 		}
 		a.mu.Unlock()
 	}
-	return req
+	return req, nil
 }
 
 func legacyProviderModel(model harness.ModelID) string {

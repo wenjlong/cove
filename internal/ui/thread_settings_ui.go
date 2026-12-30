@@ -148,6 +148,7 @@ func (a *App) resetThreadAgentSession(th *Thread) bool {
 		return false
 	}
 	applyThreadSessionView(th, updated)
+	a.refreshThreadGoalSupport(th)
 	a.discardGoalControls(th, true)
 	th.resetAgentSessionEphemeral()
 	return true

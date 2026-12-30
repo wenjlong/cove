@@ -10,20 +10,19 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
-	"cove/internal/harnessfixture"
 )
 
 func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (*Engine, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
 	var starts atomic.Int64
-	runner := &fakeRunner{OnStart: func(context.Context, harnessfixture.Request, func(compat.Event)) (*harnessfixture.RunHandle, error) {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
 		starts.Add(1)
-		done := make(chan struct{})
-		close(done)
-		return harnessfixture.NewRunHandle(func() {}, done), nil
-	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+		run := newCoreRun(emit)
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		DisableStartupRefresh: true,
 		CreatePRFunc: func(context.Context, string, string, string, string) (PRResult, error) {

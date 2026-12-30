@@ -11,8 +11,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
-	"cove/internal/harnessfixture"
 )
 
 type syntheticJournal struct {
@@ -126,16 +124,16 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 	questionRelease := make(chan struct{})
 	steerRelease := make(chan struct{})
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "working"}})
-		emit(JournalEvent{Agent: &compat.Event{
-			Kind: compat.EventApproval, ApprovalID: "replay-approval", ApprovalHeadline: "Run replay check",
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "working"}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{
+			Kind: harness.LegacyEventApproval, ApprovalID: "replay-approval", ApprovalHeadline: "Run replay check",
 			ToolID: "tool-1", ToolLabel: "Bash", ToolCommand: "echo replay",
 		}})
 		<-approvalRelease
-		emit(JournalEvent{ApprovalID: "replay-approval", Decision: compat.ApprovalAllowOnce})
+		emit(JournalEvent{ApprovalID: "replay-approval", Decision: harness.LegacyApprovalAllowOnce})
 		emit(JournalEvent{
-			Agent: &compat.Event{
-				Kind: compat.EventQuestions, QuestionID: "replay-question", Questions: []harness.QuestionItem{{
+			Agent: &harness.LegacyEvent{
+				Kind: harness.LegacyEventQuestions, QuestionID: "replay-question", Questions: []harness.QuestionItem{{
 					Prompt: "Which shape?", Required: true,
 					Options: []harness.QuestionOption{{Number: 1, Label: "Circle"}, {Number: 2, Label: "Square"}},
 				}},
@@ -148,13 +146,13 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 			Answers:       []harness.QuestionAnswer{{Selected: []int{1}}},
 			QuestionReply: true,
 		})
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: " done"}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventText, Text: " done"}})
 		emit(JournalEvent{Steered: &JournalSteer{ID: "steer-ack", Text: "steer ack"}})
 		<-steerRelease
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventDone}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventDone}})
 	}
 
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
 		DisableStartupRefresh: true,
@@ -242,13 +240,13 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 func TestJournalSteerActionAndLocalTranscriptMatchForegroundSteer(t *testing.T) {
 	journal := newSyntheticJournal()
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "first"}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "first"}})
 		action := <-journal.steerGate
 		emit(JournalEvent{Steered: &JournalSteer{ID: action.Steer.ID, Text: action.Steer.Text}})
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "after steer"}})
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventDone}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "after steer"}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventDone}})
 	}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
 		DisableStartupRefresh: true,
@@ -291,10 +289,10 @@ func TestJournalCancelSendsCancelActionAndKeepsTranscriptReady(t *testing.T) {
 	journal := newSyntheticJournal()
 	release := make(chan struct{})
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "working"}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "working"}})
 		<-release
 	}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
 		DisableStartupRefresh: true,
@@ -350,20 +348,20 @@ func TestJournalNewTurnsRequirePreferenceWhileRecoveryStillUsesJournal(t *testin
 		t.Fatal(err)
 	}
 	journal := &gatedSyntheticJournal{syntheticJournal: newSyntheticJournal()}
-	runner := &fakeRunner{OnStart: func(_ context.Context, _ harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
-		done := make(chan struct{})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
 		go func() {
-			defer close(done)
-			emit(compat.Event{Kind: compat.EventText, Text: "local reply"})
-			emit(compat.Event{Kind: compat.EventDone})
+			run.Emit(harness.TextDelta{Text: "local reply"})
+			run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 		}()
-		return harnessfixture.NewRunHandle(func() {}, done), nil
-	}}
+		return run, nil
+	})
 	journal.frames = func(emit func(JournalEvent)) {
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventText, Text: "recovered"}})
-		emit(JournalEvent{Agent: &compat.Event{Kind: compat.EventDone}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "recovered"}})
+		emit(JournalEvent{Agent: &harness.LegacyEvent{Kind: harness.LegacyEventDone}})
 	}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:             prefsPath,
 		Journal:               journal,
 		DisableStartupRefresh: true,

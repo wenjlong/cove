@@ -17,7 +17,6 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
-	"cove/internal/harness"
 	"cove/internal/hostmaint"
 )
 
@@ -194,9 +193,11 @@ func RunServeCLI(args []string, version string) error {
 	settings := SyncSettings{Enabled: !auto || prefs.MobileSyncOn(), RelayURL: cleanRelayURL, RelaySecret: cleanRelaySecret, RelayHostID: cleanRelayHostID}
 	runner := agent.NewExecRunner()
 	runner.SetPreventSleep(prefs.PreventSleep)
-	return withServeRegistry(func() harness.Registry {
-		return agent.NewHarnessRegistry(agent.RegistryOptions{Runner: runner})
-	}, func(registry harness.Registry) error {
+	registry := agent.NewHarnessRegistry(agent.RegistryOptions{Runner: runner})
+	if registry == nil {
+		return errors.New("harness registry unavailable")
+	}
+	runErr := func() error {
 		host, err := startResident(core.Options{
 			PrefsPath:       prefsPath,
 			HostName:        *hostName,
@@ -250,20 +251,13 @@ func RunServeCLI(args []string, version string) error {
 
 		wait()
 		return nil
-	})
-}
-
-func withServeRegistry(open func() harness.Registry, run func(harness.Registry) error) (err error) {
-	registry := open()
-	if registry == nil {
-		return errors.New("harness registry unavailable")
-	}
-	defer func() {
-		if closeErr := registry.Close(context.Background()); err == nil && closeErr != nil {
-			err = closeErr
-		}
 	}()
-	return run(registry)
+	// The host owns the production registry lifecycle: close it only after the
+	// resident (and its Engine) has fully shut down.
+	if closeErr := registry.Close(context.Background()); runErr == nil && closeErr != nil {
+		return closeErr
+	}
+	return runErr
 }
 
 // RenderLaunchdPlist outputs a macOS LaunchAgent plist so `cove serve` runs

@@ -10,16 +10,16 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
-func ensureEngineOwnedHookServer(t *testing.T, a *App) *agent.HookServer {
+func ensureEngineOwnedHookServer(t *testing.T, a *App) *syntheticHookTransport {
 	t.Helper()
 	a.HookPort = "0"
 	eng := a.ensureEngineWithHooks(true)
 	if eng == nil {
 		t.Fatal("ensureEngineWithHooks returned nil")
 	}
-	hs := a.hookServer()
-	if hs == nil {
-		t.Fatal("expected host/registry-owned loopback hook transport")
+	hs := testHookTransport(a)
+	if hs == nil || hs.HookTransportURL() == "" {
+		t.Fatal("expected registry-owned hook transport capability")
 	}
 	return hs
 }
@@ -34,16 +34,17 @@ func TestDesktopSurfacesShareHostHookURL(t *testing.T) {
 	}
 	app.EnableLiveRuntime()
 
-	hs := app.hookServer()
-	if hs == nil {
-		t.Fatal("expected host/registry-owned hook transport after EnableLiveRuntime")
+	hs := testHookTransport(app)
+	if hs == nil || hs.HookTransportURL() == "" {
+		t.Fatal("expected registry-owned hook transport after EnableLiveRuntime")
 	}
+	baseURL := hs.HookTransportURL()
 	if app.ensureEngine() == nil {
 		t.Fatal("expected Engine")
 	}
-	// Repeated live-runtime setup keeps the single host/registry transport.
+	// Repeated live-runtime setup keeps the single registry transport.
 	app.EnableLiveRuntime()
-	if app.hookServer() != hs {
+	if testHookTransport(app) != hs || hs.HookTransportURL() != baseURL {
 		t.Fatal("EnableLiveRuntime replaced or duplicated the hook transport")
 	}
 

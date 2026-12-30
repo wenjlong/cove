@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
 var (
@@ -35,7 +34,7 @@ type Questionnaire struct {
 
 	// Optional responder lets host-owned live questions unblock through Engine.AnswerQuestion.
 	runnerID  string
-	response  compat.QuestionResponder
+	response  harness.QuestionResponder
 	sourceEnd int
 
 	interactionRef     *harness.InteractionRef
@@ -45,7 +44,7 @@ type Questionnaire struct {
 
 // NewQuestionnaire builds a pending Questionnaire backed by an existing
 // interactive QuestionResponder (for example, a desktop-owned turn).
-func NewQuestionnaire(id string, items []harness.QuestionItem, responder compat.QuestionResponder) Questionnaire {
+func NewQuestionnaire(id string, items []harness.QuestionItem, responder harness.QuestionResponder) Questionnaire {
 	q := Questionnaire{
 		ID:        id,
 		Items:     items,
@@ -60,7 +59,7 @@ func NewQuestionnaire(id string, items []harness.QuestionItem, responder compat.
 
 // PresentTextQuestion adds presentation metadata without hiding the original
 // Markdown questionnaire from older remote clients.
-func (m *Message) PresentTextQuestion(prompt compat.QuestionPrompt) {
+func (m *Message) PresentTextQuestion(prompt harness.QuestionPrompt) {
 	m.Questions = []Questionnaire{{
 		ID: m.ID + "-text", Items: prompt.Questions, BeforeText: &prompt.BeforeText,
 		AfterText: prompt.AfterText, sourceEnd: prompt.EndOffset, SourceEnd: prompt.EndOffset,
@@ -75,7 +74,7 @@ func textQuestionMessage(thread *Thread) (Message, bool) {
 	if message.Role != "assistant" || message.IsStreaming {
 		return Message{}, false
 	}
-	prompt, ok := compat.ExtractQuestionPrompt(message.Text)
+	prompt, ok := harness.ExtractQuestionPrompt(message.Text)
 	if !ok {
 		return Message{}, false
 	}
@@ -273,14 +272,14 @@ func (e *Engine) questionMessageID(threadID, questionID string) string {
 func questionHistoryEntry(q Questionnaire, answers []harness.QuestionAnswer, cancel bool) QuestionHistoryEntry {
 	entry := QuestionHistoryEntry{
 		ID:        q.ID,
-		Items:     compat.PublicQuestions(q.Items),
+		Items:     harness.PublicQuestions(q.Items),
 		Echo:      q.Echo,
 		Async:     q.Async,
 		Submitted: !cancel,
 		Skipped:   cancel,
 	}
 	if !cancel {
-		entry.Answers = compat.PublicAnswers(q.Items, answers)
+		entry.Answers = harness.PublicAnswers(q.Items, answers)
 	}
 	return entry
 }
@@ -389,7 +388,7 @@ func resolveQuestionInteraction(q *Questionnaire, in AnswerQuestionInput) {
 	})
 }
 
-func (e *Engine) applyQuestionRequestLocked(thread *Thread, message *Message, req *harness.QuestionRequest, ref *harness.InteractionRef, adapter harness.Adapter, responder compat.QuestionResponder, echo string, end int) (Questionnaire, bool) {
+func (e *Engine) applyQuestionRequestLocked(thread *Thread, message *Message, req *harness.QuestionRequest, ref *harness.InteractionRef, adapter harness.Adapter, responder harness.QuestionResponder, echo string, end int) (Questionnaire, bool) {
 	if req == nil || len(req.Items) == 0 || message == nil {
 		return Questionnaire{}, false
 	}
@@ -447,7 +446,7 @@ func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, Qu
 		if !in.Validate(q.Items, true) {
 			return "", Questionnaire{}, ErrQuestionAnswer
 		}
-		text := compat.FormatAsyncReply(q.Items, in.Answers)
+		text := formatAsyncReply(q.Items, in.Answers)
 		if !in.Cancel && strings.TrimSpace(text) == "" {
 			return "", Questionnaire{}, ErrQuestionAnswer
 		}
@@ -470,4 +469,53 @@ func (m *Message) AddAsyncQuestion(id string, items []harness.QuestionItem, echo
 		q.AfterText = strings.TrimLeft(m.Text[end:], "\r\n")
 	}
 	m.Questions = append(m.Questions, q)
+}
+
+// formatQuestionReply renders a resolved questionnaire answer into the
+// canonical follow-up transcript/prompt text owned by Engine. Adapters receive
+// structured QuestionResponse values through ResolveInteraction; this is host
+// presentation, not provider protocol formatting.
+func formatQuestionReply(items []harness.QuestionItem, answers []harness.QuestionAnswer, otherLabel string) string {
+	var blocks []string
+	for i, item := range items {
+		var chosen []string
+		for _, index := range answers[i].Selected {
+			if index < 0 || index >= len(item.Options) {
+				continue
+			}
+			option := item.Options[index]
+			chosen = append(chosen, fmt.Sprintf("[%d] %s", option.Number, option.Label))
+		}
+		if other := strings.TrimSpace(answers[i].Other); other != "" {
+			chosen = append(chosen, fmt.Sprintf("%s: %s", otherLabel, other))
+		}
+		if len(chosen) == 0 {
+			continue
+		}
+		if len(items) > 1 {
+			chosen = append([]string{fmt.Sprintf("%d. %s", i+1, item.Prompt)}, chosen...)
+		}
+		blocks = append(blocks, strings.Join(chosen, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+// formatAsyncReply renders a non-blocking follow-up answer without exposing
+// secret prompts or values.
+func formatAsyncReply(items []harness.QuestionItem, answers []harness.QuestionAnswer) string {
+	var blocks []string
+	for i, answer := range answers {
+		if i >= len(items) || items[i].IsSecret {
+			continue
+		}
+		q := items[i]
+		text := answer.Other
+		if len(answer.Selected) > 0 && answer.Selected[0] >= 0 && answer.Selected[0] < len(q.Options) {
+			text = q.Options[answer.Selected[0]].Label
+		}
+		if text != "" {
+			blocks = append(blocks, "> "+strings.Join(strings.Fields(q.Prompt), " ")+"\n\n"+text)
+		}
+	}
+	return strings.Join(blocks, "\n\n")
 }

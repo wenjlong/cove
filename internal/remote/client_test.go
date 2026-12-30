@@ -16,7 +16,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/core"
-	"cove/internal/harnessfixture"
 )
 
 func TestWorkspaceClient(t *testing.T) {
@@ -208,7 +207,7 @@ func TestWorkspaceClientWrites(t *testing.T) {
 
 func TestWorkspaceClientWithHeadlessHost(t *testing.T) {
 	dir := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{}), PrefsPath: filepath.Join(dir, "prefs.json"), HostName: "Example"})
+	eng, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(nil), PrefsPath: filepath.Join(dir, "prefs.json"), HostName: "Example"})
 	if err != nil {
 		t.Fatal(err)
 	}

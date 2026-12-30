@@ -1,80 +1,19 @@
-package compat
+package harness
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode/utf8"
 )
-
-func yesNoOptions() []QuestionOption {
-	return []QuestionOption{
-		{Number: 1, Label: "Yes", LabelKey: "chat.questionYes"},
-		{Number: 2, Label: "No", LabelKey: "chat.questionNo"},
-	}
-}
-
-func questionPrompt(parts ...string) string {
-	var lines []string
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" && !slices.Contains(lines, part) {
-			lines = append(lines, part)
-		}
-	}
-	return strings.Join(lines, "\n")
-}
 
 // QuestionResponder belongs to the agent turn that emitted it. A nil answer
 // declines the request without granting any tool permission.
 type QuestionResponder interface {
 	Pending() bool
 	Reply([]QuestionAnswer) bool
-}
-
-type questionRequest struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	closed  atomic.Bool
-	prepare func([]QuestionAnswer) (any, bool)
-	out     chan any
-}
-
-func newQuestionRequest(ctx context.Context, prepare func([]QuestionAnswer) (any, bool), send func(any)) *questionRequest {
-	ctx, cancel := context.WithCancel(ctx)
-	q := &questionRequest{ctx: ctx, cancel: cancel, prepare: prepare, out: make(chan any, 1)}
-	go func() {
-		defer cancel()
-		select {
-		case response := <-q.out:
-			send(response)
-		case <-ctx.Done():
-		}
-	}()
-	return q
-}
-
-func (q *questionRequest) Pending() bool {
-	return q != nil && !q.closed.Load() && q.ctx.Err() == nil
-}
-
-func (q *questionRequest) Reply(answers []QuestionAnswer) bool {
-	if !q.Pending() {
-		return false
-	}
-	response, ok := q.prepare(answers)
-	return ok && q.offer(response)
-}
-
-func (q *questionRequest) offer(response any) bool {
-	if !q.Pending() || !q.closed.CompareAndSwap(false, true) {
-		return false
-	}
-	q.out <- response
-	return true
 }
 
 // QuestionPrompt holds a structured questionnaire extracted from an assistant

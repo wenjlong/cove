@@ -12,8 +12,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
-	"cove/internal/harnessfixture"
 )
 
 func TestDeltaCoalescerBatchesAndFlushes(t *testing.T) {
@@ -43,7 +41,7 @@ func TestEngineOptionalPorts(t *testing.T) {
 		mu       sync.Mutex
 		observed []string
 	)
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		HostName: "Default",
 		HostInfoFunc: func() HostInfo {
 			return HostInfo{ID: "dyn-1", Name: "Dynamic Host", Version: "9.9.9", Online: true}
@@ -120,7 +118,7 @@ func TestEngineOptionalPorts(t *testing.T) {
 }
 
 func TestEngineOutOfBandRoutingQueueSteerAndCanonicalApprovalID(t *testing.T) {
-	fake, registry := harnessfixture.NewRegistryWithFake("claude")
+	fake, registry := newCoreFixtureWithFake("claude")
 	type routed struct {
 		req     harness.InteractionRequest
 		resolve OutOfBandInteractionResolver
@@ -218,16 +216,16 @@ func TestEngineOutOfBandRoutingQueueSteerAndCanonicalApprovalID(t *testing.T) {
 }
 
 func TestEngineTextQuestionResolutionEmitsQuestionResolvedOnce(t *testing.T) {
-	runner := &fakeRunner{OnStart: func(_ context.Context, req harnessfixture.Request, emit func(compat.Event)) (*harnessfixture.RunHandle, error) {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
 		if req.Prompt == "ask" {
-			emit(compat.Event{Kind: compat.EventText, Text: "Which color?\n- [1] Red\n- [2] Blue"})
+			run.Emit(harness.TextDelta{Text: "Which color?\n- [1] Red\n- [2] Blue"})
 		}
-		emit(compat.Event{Kind: compat.EventDone})
-		done := make(chan struct{})
-		close(done)
-		return harnessfixture.NewRunHandle(func() {}, done), nil
-	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -342,7 +340,7 @@ func TestEnginePersistsPromotedDomainMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -371,19 +369,18 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		observed []string
-		lastReq  harnessfixture.Request
 	)
-	runner := &captureRunner{OnStart: func(req harnessfixture.Request, onEvent func(compat.Event)) {
-		mu.Lock()
-		lastReq = req
-		mu.Unlock()
-		onEvent(compat.Event{Kind: compat.EventUsage, Usage: &harness.Usage{InputTokens: 120, OutputTokens: 30, ContextUsed: 150, ContextWindow: 1000}})
-		onEvent(compat.Event{Kind: compat.EventSuggestions, Suggestions: []string{"next step"}})
-		onEvent(compat.Event{Kind: compat.EventBackgroundTasks, Tasks: []harness.BackgroundTask{{ID: "bg-1", Label: "watch"}}})
-		onEvent(compat.Event{Kind: compat.EventLog, Text: "log line"})
-		onEvent(compat.Event{Kind: compat.EventDone})
-	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.UsageUpdated{Usage: harness.Usage{InputTokens: 120, OutputTokens: 30, ContextUsed: 150, ContextWindow: 1000}})
+		run.Emit(harness.SuggestionsUpdated{Suggestions: []string{"next step"}})
+		run.Emit(harness.BackgroundTasksChanged{Tasks: []harness.BackgroundTask{{ID: "bg-1", Label: "watch"}}})
+		run.Emit(harness.LogEntry{Name: "codex", Level: "info", Text: "log line"})
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		DisableStartupRefresh: true,
 		EventObserver: func(_, _ string, ev harness.Event) {
 			mu.Lock()
@@ -421,11 +418,11 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	mu.Lock()
-	req := lastReq
 	obs := append([]string(nil), observed...)
 	mu.Unlock()
-	if !req.MonitorTasks || !req.ForkSession || !req.RequireResume || req.ContextWindow != "200k" {
-		t.Fatalf("RunRequest missing desktop fields: %+v", req)
+	req := fixture.turnRequest("claude")
+	if req.Session.Mode != harness.SessionFork || req.Session.Ref.ID != "sess-1" || !req.Session.RequireExisting || req.ContextWindow != "200k" {
+		t.Fatalf("TurnRequest missing session fields: %+v", req)
 	}
 	th, err := eng.ThreadByID("th-u")
 	if err != nil {
@@ -445,10 +442,8 @@ func TestEngineUsageSuggestionsTasksAndEventObserver(t *testing.T) {
 	}
 }
 
-type captureRunner = harnessfixture.CaptureRunner
-
 func TestEngineUpdateQueueSendGuards(t *testing.T) {
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

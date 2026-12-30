@@ -4,10 +4,10 @@ import (
 	"context"
 	"strings"
 
-	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/harness"
 	"cove/internal/remote"
 )
 
@@ -101,56 +101,43 @@ func (a *App) updateEngineHostSettings(in core.HostSettingsUpdate) bool {
 	return err == nil
 }
 
-type registryHookTransport interface {
-	HookServer() *agent.HookServer
-	HookURL(threadID string) string
-	HookURLFor(provider, threadID string) string
-	EnsureHookTransport(port string, handler func(agent.HookEvent)) error
-}
-
 // ensureHostHookTransport starts the registry-owned hook transport when the
-// injected registry supports one; deterministic fixture registries fall back to
-// a host-owned loopback server for legacy Bot/TUI direct-runner paths.
-func (a *App) ensureHostHookTransport() {
+// injected registry implements the documented harness.HookTransport capability.
+// Production `agent.HarnessRegistry` owns the loopback server; deterministic
+// test registries supply a synthetic transport without opening sockets.
+func (a *App) ensureHostHookTransport(registry harness.Registry) {
 	if a == nil {
 		return
 	}
-	if transport, ok := a.Harnesses.(registryHookTransport); ok {
+	if transport, ok := registry.(harness.HookTransport); ok {
 		_ = transport.EnsureHookTransport(a.HookPort, a.handleHostHookEvent)
-		a.hostHookMu.Lock()
-		if hs := transport.HookServer(); hs != nil {
-			a.hostHooks = nil
-			a.hostHookMu.Unlock()
-			return
-		}
-		a.hostHookMu.Unlock()
-	}
-	a.hostHookMu.Lock()
-	defer a.hostHookMu.Unlock()
-	if a.hostHooks != nil {
-		return
-	}
-	hs, err := agent.StartHookServer(a.HookPort, a.handleHostHookEvent)
-	if err == nil {
-		a.hostHooks = hs
 	}
 }
 
-// hookServer returns the host/registry-owned loopback hook server, if running.
-func (a *App) hookServer() *agent.HookServer {
+func (a *App) hookTransport() harness.HookTransport {
 	if a == nil {
 		return nil
 	}
-	if transport, ok := a.Harnesses.(interface {
-		HookServer() *agent.HookServer
-	}); ok {
-		if hs := transport.HookServer(); hs != nil {
-			return hs
-		}
+	if transport, ok := a.Harnesses.(harness.HookTransport); ok {
+		return transport
 	}
-	a.hostHookMu.Lock()
-	defer a.hostHookMu.Unlock()
-	return a.hostHooks
+	return nil
+}
+
+// hookTransportURL returns the registry-owned loopback hook base URL, if any.
+func (a *App) hookTransportURL() string {
+	if transport := a.hookTransport(); transport != nil {
+		return transport.HookTransportURL()
+	}
+	return ""
+}
+
+// resolveHostHookApproval resolves a blocking host-owned hook approval.
+func (a *App) resolveHostHookApproval(approvalID string, approved bool) bool {
+	if transport := a.hookTransport(); transport != nil {
+		return transport.ResolveHookApproval(approvalID, approved)
+	}
+	return false
 }
 
 // hookThreadURL resolves the shared per-thread hook URL used by TUI sessions,
@@ -163,20 +150,13 @@ func (a *App) hookThreadURLFor(provider, threadID string) string {
 	if a == nil {
 		return ""
 	}
-	if transport, ok := a.Harnesses.(interface {
-		HookURLFor(provider, threadID string) string
-	}); ok {
-		if u := transport.HookURLFor(provider, threadID); u != "" {
-			return u
-		}
-	}
-	if hs := a.hookServer(); hs != nil {
-		return hs.ThreadURLFor(provider, threadID)
+	if transport := a.hookTransport(); transport != nil {
+		return transport.HookURLFor(provider, threadID)
 	}
 	return ""
 }
 
-func (a *App) handleHostHookEvent(ev agent.HookEvent) {
+func (a *App) handleHostHookEvent(ev harness.HookEvent) {
 	if a == nil {
 		return
 	}

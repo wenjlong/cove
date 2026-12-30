@@ -134,9 +134,9 @@ func (a *App) handleBotOutOfBandApproval(req harness.InteractionRequest, resolve
 	}
 	if headline == "" {
 		if tool := approvalRequestTool(*approval); tool != "" {
-			headline = "Tool · " + tool
+			headline = a.tf("bots.hook.toolCall", map[string]any{"tool": tool})
 		} else {
-			headline = "Tool approval"
+			headline = a.t("bots.hook.toolApproval")
 		}
 	}
 	detail := command

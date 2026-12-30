@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/agent/agenttest"
 	"cove/internal/bots"
 	"cove/internal/core"
-	"cove/internal/harnessfixture"
 )
 
 func TestImageSymlinkRootResolution(t *testing.T) {
@@ -141,7 +141,7 @@ func TestCapabilitiesAndAttachedEventSeqAndControlChanged(t *testing.T) {
 	}
 
 	// /api/v1/snapshot also exposes the same capabilities in host.
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), DisableStartupRefresh: true})
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(), PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}

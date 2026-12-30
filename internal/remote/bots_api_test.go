@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/bots"
 	"cove/internal/core"
-	"cove/internal/harnessfixture"
 	"cove/internal/i18n"
 )
 
@@ -1000,7 +1000,7 @@ func TestParseResidentBotProvider(t *testing.T) {
 func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Remote Auth Host",
 		Version:   "v0.99.0",
@@ -1401,7 +1401,7 @@ func TestRemoteBotsSnapshotIncludesAgents(t *testing.T) {
 func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "preferences.json"),
 		HostName:  "Remote Distill Host",
 		Version:   "v0.99.0",
@@ -1507,7 +1507,7 @@ func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
 func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Remote MCP Host",
 		Version:   "v0.99.0",
@@ -1580,7 +1580,7 @@ func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 func TestRemoteBotsConnectorStatusKeyedByKey(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Remote Status Host",
 		Version:   "v0.99.0",

@@ -21,7 +21,6 @@ import (
 	"cove/internal/config"
 	"cove/internal/git"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 	"cove/internal/i18n"
 )
 
@@ -106,7 +105,7 @@ type activeRun struct {
 	journal          *config.SavedAgentRun
 	journalRunner    RunJournal
 	journalHandle    *journalRunHandle
-	journalQuestions map[string]compat.QuestionResponder
+	journalQuestions map[string]harness.QuestionResponder
 	messageID        string
 	cancel           context.CancelFunc
 	adapter          harness.Adapter
@@ -115,7 +114,7 @@ type activeRun struct {
 	errText          string
 	reason           string
 	startedAt        time.Time
-	stream           compat.TurnStream
+	stream           harness.TurnStream
 	afterTurn        func()
 	input            SendMessageInput
 	userMsg          Message
@@ -189,8 +188,8 @@ type Engine struct {
 	approvals              []*Approval
 	activeRuns             map[string]*activeRun
 	removingWorktrees      map[string]bool
-	commandsByWorktree     map[string][]compat.SlashCommand
-	commandsByProvider     map[string][]compat.SlashCommand
+	commandsByWorktree     map[string][]harness.SlashCommand
+	commandsByProvider     map[string][]harness.SlashCommand
 	harnesses              harness.Registry
 	hostMaintenance        HostMaintenance
 	attachmentCacheDir     string
@@ -1089,7 +1088,7 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 
 	e.mu.Lock()
 	if len(discoveredCommands) > 0 {
-		th.AvailableCommands = append([]compat.SlashCommand{}, discoveredCommands...)
+		th.AvailableCommands = append([]harness.SlashCommand{}, discoveredCommands...)
 		e.recordCachedCommandsLocked(string(provider), worktreePath, discoveredCommands)
 	}
 	persistSnap := e.snapshotPersistLocked()
@@ -1237,7 +1236,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.mu.Unlock()
 			return Message{}, ErrQuestionAnswer
 		}
-		text = compat.FormatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
+		text = formatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
 		realLast := &th.Messages[len(th.Messages)-1]
 		realLast.QuestionHistory = append(realLast.QuestionHistory,
 			questionHistoryEntry(question, answer.Answers, false))
@@ -1929,15 +1928,15 @@ func (e *Engine) ReleaseThread(threadID string) {
 // approvals deliver through their legacy control handle.
 func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
 	norm := normalizeDecision(decision)
-	journalDec := compat.ApprovalAllowOnce
+	journalDec := harness.LegacyApprovalAllowOnce
 	harnessDec := harness.ApprovalAllowOnce
 	approvedBool := true
 	switch norm {
 	case "always_allowed":
-		journalDec = compat.ApprovalAllowAlways
+		journalDec = harness.LegacyApprovalAllowAlways
 		harnessDec = harness.ApprovalAllowAlways
 	case "denied":
-		journalDec = compat.ApprovalDeny
+		journalDec = harness.LegacyApprovalDeny
 		harnessDec = harness.ApprovalDeny
 		approvedBool = false
 	}
@@ -2543,7 +2542,7 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 		}
 	case harness.CommandsChanged:
 		commands := slashCommandsFromHarness(typed.Commands)
-		th.AvailableCommands = append([]compat.SlashCommand{}, commands...)
+		th.AvailableCommands = append([]harness.SlashCommand{}, commands...)
 		e.recordCachedCommandsLocked(th.Provider, th.WorktreePath, commands)
 		persistIndex = true
 		pubKind = "thread.updated"
@@ -2633,7 +2632,7 @@ func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event
 					adapter = resolved
 				}
 			}
-			var journalResponder compat.QuestionResponder
+			var journalResponder harness.QuestionResponder
 			if adapter == nil && ref != nil && run.journalQuestions != nil {
 				journalResponder = run.journalQuestions[ref.ID]
 				if journalResponder == nil {
@@ -2951,7 +2950,7 @@ func (e *Engine) applyCompletion(threadID, assistantID string, run *activeRun, c
 		}
 		th.Snippet = "执行失败: " + truncate(errText, 48)
 		publishKind = "thread.error"
-		publishPayload = map[string]any{"thread_id": threadID, "error": errText}
+		publishPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "error": errText}
 	case harness.OutcomeCancelled:
 		if run.outcome == "" {
 			run.outcome = harness.OutcomeCancelled
@@ -3115,7 +3114,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 			if notifier != nil {
 				var n ThreadNotification
 				if run.outcome == "" {
-					if parsed, ok := compat.ExtractQuestionPrompt(message.Text); ok &&
+					if parsed, ok := harness.ExtractQuestionPrompt(message.Text); ok &&
 						message.Role == "assistant" {
 						q := Questionnaire{ID: message.ID + "-text", Items: parsed.Questions}
 						n = ThreadNotification{

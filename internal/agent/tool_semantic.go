@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"cove/internal/harness/compat"
+	"cove/internal/harness"
 )
 
 // SemanticTool holds the normalized semantic metadata for one tool invocation.
@@ -23,7 +23,7 @@ type SemanticTool struct {
 
 // KindForAction returns the canonical UI icon kind for a ToolAction.
 func KindForAction(action ToolAction, fallback string) string {
-	return compat.KindForAction(action, fallback)
+	return harness.KindForAction(action, fallback)
 }
 
 var shellWrapperRe = regexp.MustCompile(`^(?:(?:/[^\s'"]*/)?(?:sh|bash|zsh))(?:\s+-[a-zA-Z]+)*\s+-(?:[a-zA-Z]*c)\s+`)

@@ -192,6 +192,7 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 		return nil
 	}
 	th := applyEngineThreadHeader(cached, header)
+	a.refreshThreadGoalSupport(th)
 	sc.syncFromView(th)
 	a.syncThreadMessages(id, sc, th, force)
 	sc.syncFromView(th)

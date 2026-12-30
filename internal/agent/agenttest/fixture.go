@@ -1,9 +1,13 @@
-// Package harnessfixture builds deterministic in-memory Harness registries for
-// Engine, host, and UI tests. Production code uses agent.NewHarnessRegistry.
-package harnessfixture
+// Package agenttest provides deterministic test fixtures for Harness adapters.
+// It is test support only: production code never imports it. Fixtures are built
+// on harnesstest.Fake using production adapter metadata and catalog helpers so
+// tests need no duplicated provider table or real CLIs.
+package agenttest
 
 import (
+	"context"
 	"strings"
+	"sync"
 
 	"cove/internal/agent"
 	"cove/internal/harness"
@@ -18,26 +22,26 @@ type providerSpec struct {
 	aliases []string
 }
 
-var providerSpecs = []providerSpec{
-	{"claude", "Claude", "Claude Code", []string{"claude code", "claude-code"}},
-	{"codex", "Codex", "Codex CLI", []string{"codex cli", "codex-cli"}},
-	{"antigravity", "Antigravity", "Antigravity", []string{"agy"}},
-	{"opencode", "OpenCode", "OpenCode", []string{"open-code"}},
-	{"hermes", "Hermes", "Hermes", []string{"hermes-agent"}},
-	{"zcode", "ZCode", "ZCode", []string{"z-code", "z code"}},
-	{"pi", "Pi", "Pi", []string{"pi-coding-agent", "pi coding agent"}},
-	{"grok", "Grok Build", "Grok Build", []string{"grok build"}},
-	{"mimocode", "MiMo Code", "MiMo Code", []string{"mimo", "mimo code", "mimo-code"}},
-	{"kimi", "Kimi", "Kimi Code", []string{"kimi code", "kimi-code", "kimicode"}},
-	{"dsh", "DSH", "DeepSeek Harness", []string{"deepseek", "deepseek harness", "deepseek-harness"}},
-	{"droid", "Droid", "Factory Droid", []string{"factory", "factory droid", "factory-droid", "factorydroid"}},
-	{"ohmypi", "Oh My Pi", "Oh My Pi", []string{"oh-my-pi", "oh my pi", "omp"}},
-	{"codebuddy", "CodeBuddy", "CodeBuddy", []string{"codebuddy-code", "cbc"}},
-	{"cursor", "Cursor Agent", "Cursor Agent", []string{"cursor-agent", "cursor agent"}},
-	{"copilot", "GitHub Copilot CLI", "GitHub Copilot CLI", []string{"github copilot", "github copilot cli", "github-copilot"}},
-	{"qwen", "Qwen Code", "Qwen Code", []string{"qwen code", "qwen-code", "qwencode"}},
-	{"kiro", "Kiro", "Kiro", []string{"kiro-cli", "kiro cli"}},
-	{"cline", "Cline", "Cline", []string{"cline-cli", "cline cli"}},
+var (
+	specsOnce sync.Once
+	specs     []providerSpec
+)
+
+func fixtureProviderSpecs() []providerSpec {
+	specsOnce.Do(func() {
+		registry := agent.NewHarnessRegistry(agent.RegistryOptions{DisableWSLProbe: true})
+		for _, adapter := range registry.All() {
+			display := adapter.Display()
+			specs = append(specs, providerSpec{
+				id:      string(adapter.ID()),
+				name:    display.Name,
+				label:   display.Label,
+				aliases: append([]string(nil), adapter.Aliases()...),
+			})
+		}
+		_ = registry.Close(context.Background())
+	})
+	return specs
 }
 
 var extraModelIDs = []string{
@@ -50,10 +54,11 @@ var extraModelIDs = []string{
 
 // NewRegistry returns a deterministic registry with one fake adapter per
 // production Harness ID, mirroring production display metadata and catalogs so
-// existing host tests keep exercising canonical identity and options.
+// host tests keep exercising canonical identity and options.
 func NewRegistry() harness.Registry {
-	adapters := make([]harness.Adapter, 0, len(providerSpecs))
-	for _, spec := range providerSpecs {
+	specs := fixtureProviderSpecs()
+	adapters := make([]harness.Adapter, 0, len(specs))
+	for _, spec := range specs {
 		adapters = append(adapters, newProviderFake(spec))
 	}
 	return harnesstest.NewRegistry(adapters...)
@@ -62,7 +67,7 @@ func NewRegistry() harness.Registry {
 // NewFakeFor returns a standalone fake adapter configured with the production
 // fixture metadata and catalogs for one canonical Harness ID.
 func NewFakeFor(id string) *harnesstest.Fake {
-	for _, spec := range providerSpecs {
+	for _, spec := range fixtureProviderSpecs() {
 		if spec.id == id {
 			return newProviderFake(spec)
 		}
@@ -70,22 +75,14 @@ func NewFakeFor(id string) *harnesstest.Fake {
 	return nil
 }
 
-// NewRegistryWithRunner keeps the deterministic fixture identity/catalogs while
-// routing Engine turns through a legacy agent.Runner. Characterization tests
-// exercise the Engine's Harness contract boundary end to end.
-func NewRegistryWithRunner(runner agent.Runner) harness.Registry {
-	return agent.OverlayLegacyRunnerRegistry(NewRegistry(), agent.LegacyOverlayOptions{
-		Runner: func() agent.Runner { return runner },
-	})
-}
-
 // NewRegistryWithFake returns the scripted fake adapter for id together with a
 // deterministic fixture registry so tests can script sealed Harness events and
 // inspect neutral TurnRequests directly.
 func NewRegistryWithFake(id string) (*harnesstest.Fake, harness.Registry) {
 	var target *harnesstest.Fake
-	adapters := make([]harness.Adapter, 0, len(providerSpecs))
-	for _, spec := range providerSpecs {
+	specs := fixtureProviderSpecs()
+	adapters := make([]harness.Adapter, 0, len(specs))
+	for _, spec := range specs {
 		fake := newProviderFake(spec)
 		if spec.id == id {
 			target = fake
@@ -93,6 +90,31 @@ func NewRegistryWithFake(id string) (*harnesstest.Fake, harness.Registry) {
 		adapters = append(adapters, fake)
 	}
 	return target, harnesstest.NewRegistry(adapters...)
+}
+
+// NewScriptedRegistry returns the fixture registry with every adapter's turns
+// driven by script and observed through record (test-only remote/UI fixtures).
+func NewScriptedRegistry(script harnesstest.TurnScript, record func(harness.TurnRequest)) harness.Registry {
+	specs := fixtureProviderSpecs()
+	adapters := make([]harness.Adapter, 0, len(specs))
+	for _, spec := range specs {
+		adapters = append(adapters, &scriptedAdapter{Fake: newProviderFake(spec), script: script, record: record})
+	}
+	return harnesstest.NewRegistry(adapters...)
+}
+
+type scriptedAdapter struct {
+	*harnesstest.Fake
+	script harnesstest.TurnScript
+	record func(harness.TurnRequest)
+}
+
+func (a *scriptedAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+	if a.record != nil {
+		a.record(req)
+	}
+	a.Fake.QueueTurn(a.script)
+	return a.Fake.BeginTurn(ctx, req, emit)
 }
 
 func newProviderFake(spec providerSpec) *harnesstest.Fake {
@@ -114,6 +136,7 @@ func newProviderFake(spec providerSpec) *harnesstest.Fake {
 		ContextWindows:  windows,
 		Goal:            fixtureGoalSupport(provider),
 	}
+	fake.CommandList = fixtureCommands(provider)
 	fake.LegacyPermissionModes = fixtureLegacyPermissions(provider, permissions)
 	fake.LegacyModels = fixtureLegacyModels(models)
 	fake.LegacyEfforts = fixtureLegacyEfforts(models)
@@ -128,6 +151,21 @@ func newProviderFake(spec providerSpec) *harnesstest.Fake {
 		"128k": "128k",
 	}
 	return fake
+}
+
+// fixtureCommands mirrors each production adapter's builtin slash commands so
+// UI/remote fixtures see the same per-provider menu defaults.
+func fixtureCommands(provider agent.Provider) []harness.Command {
+	out := make([]harness.Command, 0, 3)
+	if provider == agent.ProviderCodex {
+		out = append(out, harness.Command{Name: "goal", Trigger: "/", Builtin: "goal"})
+	}
+	switch provider {
+	case agent.ProviderClaude, agent.ProviderCodex, agent.ProviderPi:
+		out = append(out, harness.Command{Name: "compact", Trigger: "/", Builtin: "compact"})
+	}
+	out = append(out, harness.Command{Name: "review", Trigger: "/", Builtin: "review"})
+	return out
 }
 
 func fixturePermissionModes(provider agent.Provider) []harness.PermissionModeOption {
@@ -253,11 +291,17 @@ func fixtureContextWindows() []harness.ContextWindowOption {
 }
 
 func fixtureGoalSupport(provider agent.Provider) harness.GoalSupport {
-	controls := agent.GoalControls(provider)
-	if len(controls) == 0 {
+	command := "goal"
+	switch provider {
+	case agent.ProviderAntigravity:
 		return harness.GoalSupport{}
+	case agent.ProviderCopilot:
+		command = "autopilot"
+	case agent.ProviderDroid:
+		command = "missions"
 	}
-	out := harness.GoalSupport{Command: "goal"}
+	controls := agent.GoalControls(provider)
+	out := harness.GoalSupport{Command: command}
 	for _, control := range controls {
 		action := "status"
 		if _, args := agent.SplitSlashCommand(control.Prompt); args != "" {

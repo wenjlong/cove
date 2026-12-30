@@ -1026,6 +1026,7 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 				return ws.SetThreadModel(context.Background(), th.ID, selection)
 			}); ok {
 				applyThreadModelView(th, updated)
+				a.refreshThreadGoalSupport(th)
 				a.rememberModelSelection(prov, modelID, effort, false)
 				if a.engineBackedThread(th) {
 					a.savePreferences()

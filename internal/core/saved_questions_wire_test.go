@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"cove/internal/harness"
-	"cove/internal/harnessfixture"
 )
 
 func TestMessageSavedQuestionsWireProjection(t *testing.T) {
@@ -68,7 +67,7 @@ func TestMessageSavedQuestionsWireProjection(t *testing.T) {
 }
 
 func TestSnapshotWireProjectionPreservesSavedQuestions(t *testing.T) {
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

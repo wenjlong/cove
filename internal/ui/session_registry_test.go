@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/core"
 	"cove/internal/harness"
 	"cove/internal/harness/harnesstest"
-	"cove/internal/harnessfixture"
 )
 
 // useProductionSessionRegistry injects a registry backed by the real adapter
@@ -43,7 +43,7 @@ func TestTUISyncUsesInjectedRegistryExportSession(t *testing.T) {
 	app.PrefsPath = t.TempDir() + "/preferences.json"
 	app.clearDemoData()
 
-	fake := harnessfixture.NewFakeFor("claude")
+	fake := agenttest.NewFakeFor("claude")
 	ref := harness.SessionRef{Harness: "claude", ID: "sess-registry-tui"}
 	fake.Sessions = []harness.NativeSessionSummary{{
 		Ref: ref, Title: "Registry TUI", WorkspaceDir: "/synthetic/worktree",
@@ -82,7 +82,7 @@ func TestTUISyncUsesInjectedRegistryExportSession(t *testing.T) {
 
 func TestAppCloseClosesHostOwnedRegistry(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
-	spy := &closeSpyRegistry{Registry: harnessfixture.NewRegistry()}
+	spy := &closeSpyRegistry{Registry: agenttest.NewRegistry()}
 	app.engineMu.Lock()
 	app.Harnesses = spy
 	app.engineMu.Unlock()

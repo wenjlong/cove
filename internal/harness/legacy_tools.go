@@ -1,4 +1,4 @@
-package compat
+package harness
 
 // KindForAction returns the canonical UI icon kind for a ToolAction.
 func KindForAction(action ToolAction, fallback string) string {

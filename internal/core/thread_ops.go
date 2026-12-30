@@ -10,7 +10,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
 // ThreadModelInput is the typed semantic model/effort/tier selection applied
@@ -406,7 +405,7 @@ func (e *Engine) SetThreadPinned(ctx context.Context, threadID string, pinned bo
 	})
 }
 
-func cloneContextWindowConfig(in *compat.ContextWindowConfig) *compat.ContextWindowConfig {
+func cloneContextWindowConfig(in *harness.ContextWindowConfig) *harness.ContextWindowConfig {
 	if in == nil {
 		return nil
 	}
@@ -415,7 +414,7 @@ func cloneContextWindowConfig(in *compat.ContextWindowConfig) *compat.ContextWin
 	return &cp
 }
 
-func contextWindowConfigEqual(a, b *compat.ContextWindowConfig) bool {
+func contextWindowConfigEqual(a, b *harness.ContextWindowConfig) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
@@ -449,13 +448,13 @@ func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionCon
 			changed = true
 		}
 	}
-	tiers := make([]compat.ServiceTier, 0, len(in.ServiceTiers))
+	tiers := make([]harness.ServiceTier, 0, len(in.ServiceTiers))
 	for _, tier := range in.ServiceTiers {
 		label := strings.TrimSpace(tier.Label)
 		if label == "" {
 			label = string(tier.ID)
 		}
-		tiers = append(tiers, compat.ServiceTier{ID: string(tier.ID), Name: label})
+		tiers = append(tiers, harness.ServiceTier{ID: string(tier.ID), Name: label})
 	}
 	current := strings.TrimSpace(string(in.CurrentServiceTier))
 	if len(tiers) > 0 || current != "" {
@@ -474,7 +473,7 @@ func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionCon
 		window := strings.TrimSpace(string(in.ContextWindow.ID))
 		if window != "" {
 			if th.ContextOptions == nil || th.ContextOptions.Current != window {
-				th.ContextOptions = &compat.ContextWindowConfig{Current: window}
+				th.ContextOptions = &harness.ContextWindowConfig{Current: window}
 				changed = true
 			}
 			if size, err := strconv.Atoi(window); err == nil && size > 0 && th.ContextWindow != size {
@@ -486,7 +485,7 @@ func applyThreadSessionConfigLocked(e *Engine, th *Thread, in harness.SessionCon
 	return changed
 }
 
-func serviceTierListed(tiers []compat.ServiceTier, id string) bool {
+func serviceTierListed(tiers []harness.ServiceTier, id string) bool {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return false
@@ -502,7 +501,7 @@ func serviceTierListed(tiers []compat.ServiceTier, id string) bool {
 // ApplyThreadSessionConfig applies legacy session-reported capability metadata
 // through the neutral session config shape. Retained as a UI compatibility
 // method until #68 migrates callers to Harness session events.
-func (e *Engine) ApplyThreadSessionConfig(ctx context.Context, threadID string, in compat.SessionConfig) (Thread, error) {
+func (e *Engine) ApplyThreadSessionConfig(ctx context.Context, threadID string, in harness.SessionConfig) (Thread, error) {
 	return e.mutateThread(ctx, threadID, true, false, func(th *Thread) (bool, error) {
 		modes := make([]harness.PermissionModeOption, 0, len(in.Modes))
 		for _, mode := range in.Modes {

@@ -61,6 +61,7 @@ func (a *App) prepareEngineTurn(ctx context.Context, threadID string, req *harne
 				}
 			}
 		}
+		a.openGoalSupport(th)
 		th.pendingGoal = th.goalControlKey(logPrompt)
 		wtPath = a.effectiveWorkDir(th)
 		baseBranch = th.BaseBranch
@@ -147,6 +148,7 @@ func (a *App) onEngineTurnStart(threadID, _ string, req harness.TurnRequest) {
 		}
 		th.touchActivity()
 		if th.pendingGoal == "" {
+			a.openGoalSupport(th)
 			th.pendingGoal = th.goalControlKey(req.Prompt)
 		}
 		a.markChat()

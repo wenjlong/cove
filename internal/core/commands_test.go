@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"slices"
@@ -9,15 +10,13 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
-	"cove/internal/harnessfixture"
 )
 
 func TestThreadJSONProjectsAdapterCommandsWithoutMutatingRawList(t *testing.T) {
 	th := Thread{
 		ID:                "th-json",
 		Provider:          "claude",
-		AvailableCommands: []compat.SlashCommand{{Name: "deploy", Description: "Deploy"}},
+		AvailableCommands: []harness.SlashCommand{{Name: "deploy", Description: "Deploy"}},
 	}
 	data, err := json.Marshal(th)
 	if err != nil {
@@ -48,18 +47,21 @@ func TestThreadJSONProjectsAdapterCommandsWithoutMutatingRawList(t *testing.T) {
 func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
-	runner := &captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) {
-		emit(compat.Event{Kind: compat.EventCommands, Commands: []compat.SlashCommand{
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.CommandsChanged{Commands: []harness.Command{
 			{Name: "skill:review-pr", Description: "Review a PR", Trigger: "@"},
 			{Name: "deploy", Description: "Deploy preview"},
 		}})
-		emit(compat.Event{Kind: compat.EventUsage, Usage: &harness.Usage{
+		run.Emit(harness.UsageUpdated{Usage: harness.Usage{
 			InputTokens: 80, OutputTokens: 20, TotalTokens: 100,
 			ContextUsed: 1200, ContextWindow: 64000, CostUSD: 0.01,
 		}})
-		emit(compat.Event{Kind: compat.EventDone})
-	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -81,7 +83,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
+	reloaded, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -130,7 +132,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	if err := config.SaveIndex(prefsPath, loaded); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
+	legacy, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -150,7 +152,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -184,7 +186,7 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) { emit(compat.Event{Kind: compat.EventDone}) }}),
+	reloaded, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -205,18 +207,22 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
 	sendEmpty := false
-	runner := &captureRunner{OnStart: func(_ harnessfixture.Request, emit func(compat.Event)) {
+	fixture := newCoreFixture()
+	fixture.adapter("codex").Caps.Commands.Discovery = false
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
 		if sendEmpty {
-			emit(compat.Event{Kind: compat.EventCommands})
+			run.Emit(harness.CommandsChanged{})
 		} else {
-			emit(compat.Event{Kind: compat.EventCommands, Commands: []compat.SlashCommand{
+			run.Emit(harness.CommandsChanged{Commands: []harness.Command{
 				{Name: "skill:release", Description: "Release notes", Trigger: "@"},
 				{Name: "deploy", Description: "Deploy preview"},
 			}})
 		}
-		emit(compat.Event{Kind: compat.EventDone})
-	}}
-	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})
@@ -305,7 +311,7 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	}
 
 	// Reload seeds the cache from persisted threads.
-	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
+	reloaded, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:             prefsPath,
 		DisableStartupRefresh: true,
 	})

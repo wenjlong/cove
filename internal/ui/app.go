@@ -40,8 +40,9 @@ const defaultSidebarWidth = 260
 
 // headlessHarnessRegistry is installed by test builds so DisableLiveTerminal
 // can supply a deterministic Harness registry without shipping test fixtures
-// in production binaries.
-var headlessHarnessRegistry func() harness.Registry
+// in production binaries. It receives the App so test fixtures can bridge
+// scripted legacy test runners through the adapter BeginTurn seam.
+var headlessHarnessRegistry func(*App) harness.Registry
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
@@ -89,6 +90,12 @@ type App struct {
 	closeOnce               sync.Once
 	engineMu                sync.Mutex
 	wsMu                    sync.Mutex
+	goalMu                  sync.Mutex
+	goalSupportCache        map[goalCatalogKey]harness.GoalSupport
+	goalSupportLoading      map[goalCatalogKey]bool
+	commandMu               sync.Mutex
+	commandCache            map[commandCatalogKey][]harness.SlashCommand
+	commandLoading          map[commandCatalogKey]bool
 	hydratePrefs            *config.Preferences
 	Engine                  *core.Engine
 	ws                      *compositeWorkspace
@@ -240,8 +247,6 @@ type App struct {
 	Runner                    agent.Runner
 	Harnesses                 harness.Registry
 	HostMaintenance           core.HostMaintenance
-	hostHooks                 *agent.HookServer
-	hostHookMu                sync.Mutex
 	oobApprovalMu             sync.Mutex
 	oobApprovalResolvers      map[string]core.OutOfBandInteractionResolver
 	engineDeltaCoalesceWindow time.Duration
@@ -898,7 +903,7 @@ func (a *App) DisableLiveTerminal() {
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
 	if a.Harnesses == nil && headlessHarnessRegistry != nil {
-		a.Harnesses = headlessHarnessRegistry()
+		a.Harnesses = headlessHarnessRegistry(a)
 	}
 	if a.probeConnectorCLIsFunc == nil {
 		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
@@ -1446,13 +1451,6 @@ func (a *App) closeLocked() {
 		// before the final workspace save. Keep the closed Engine available so
 		// presentation/TUI sync still writes through the single writer.
 		_ = eng.Close()
-	}
-	a.hostHookMu.Lock()
-	hostHooks := a.hostHooks
-	a.hostHooks = nil
-	a.hostHookMu.Unlock()
-	if hostHooks != nil {
-		_ = hostHooks.Close()
 	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
@@ -2331,7 +2329,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
-	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
+	goalCommand := a.isGoalCommandForThread(t, text)
 	if goalCommand {
 		if len(atts) > 0 || len(refs) > 0 {
 			a.toast(a.t("goal.textOnly"))
@@ -2396,7 +2394,7 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	t := a.threadByID(tab.ThreadID)
-	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && agent.IsGoalCommand(agent.Provider(t.Provider), tab.ComposerInput) {
+	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && a.isGoalCommandForThread(t, tab.ComposerInput) {
 		a.sendMessageInTab(pane, tab)
 		return
 	}
@@ -2442,7 +2440,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	a.setThreadUnread(t, false)
 	qm := t.Queue[idx]
 	busy, _ := threadActiveRun(t)
-	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
+	if busy && a.isGoalCommandForThread(t, qm.Text) {
 		return false
 	}
 	if a.engineSendQueuedMessage(t, qm.ID) {
@@ -2747,7 +2745,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	model := a.syncBlankAgent(tab)
-	if agent.IsGoalCommand(agent.Provider(model.Provider), prompt) && len(atts) > 0 {
+	if a.isGoalCommandForProvider(model.Provider, a.newTabCommandWorkDir(tab), prompt) && len(atts) > 0 {
 		a.toast(a.t("goal.textOnly"))
 		return
 	}

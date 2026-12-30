@@ -5,32 +5,33 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"cove/internal/agent"
 	"cove/internal/components"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// Cove uses the Codex goal API directly. Other sessions opt in through their
-// command list, which can vary by version, worktree, or installed plugins.
+// Goal capability is adapter metadata from Catalog.Goal (Command/Controls).
 func (t *Thread) supportsGoal() bool {
-	if t.Provider == ProviderCodex {
-		return !t.goalUnsupported
+	if t == nil || t.goalUnsupported {
+		return false
 	}
-	return agent.GoalCommand(agent.Provider(t.Provider), t.AvailableCommands) != ""
+	return goalCommandName(t.goalSupport) != ""
 }
 
-func goalPrefix(p Provider, t *Thread) string {
+func (a *App) goalPrefix(p Provider, t *Thread) string {
+	command := ""
 	if t != nil {
-		if cmd := agent.GoalCommand(agent.Provider(p), t.AvailableCommands); cmd != "" {
-			return "/" + cmd
-		}
+		a.openGoalSupport(t)
+		command = goalCommandName(t.goalSupport)
 	}
-	if p == ProviderDroid {
-		return "/missions"
+	if command == "" {
+		command = goalCommandName(a.goalSupportForProvider(p, ""))
 	}
-	return "/goal"
+	if command == "" {
+		command = "goal"
+	}
+	return "/" + command
 }
 
 func (a *App) canShowGoalToggle(tab *ChatTab, t *Thread) bool {
@@ -61,7 +62,13 @@ func (a *App) goalEditorText(tab *ChatTab, t *Thread, draft *ui.Signal[string]) 
 				return plain
 			}
 		}
-		if !agent.IsGoalCommand(agent.Provider(provider), text) {
+		isGoal := false
+		if t != nil {
+			isGoal = a.isGoalCommandForThread(t, text)
+		} else {
+			isGoal = a.isGoalCommandForProvider(provider, a.newTabCommandWorkDir(tab), text)
+		}
+		if !isGoal {
 			return plain
 		}
 		body := goalBody(text)
@@ -76,7 +83,7 @@ func (a *App) goalEditorText(tab *ChatTab, t *Thread, draft *ui.Signal[string]) 
 		}
 		prefix := current.prefix
 		if prefix != "" {
-			// A typed /goal has no separator yet. Consume the next space or
+			// A typed goal command has no separator yet. Consume the next space or
 			// supply one if the user starts entering the objective immediately.
 			last, _ := utf8.DecodeLastRuneInString(prefix)
 			first, _ := utf8.DecodeRuneInString(body)
@@ -90,7 +97,7 @@ func (a *App) goalEditorText(tab *ChatTab, t *Thread, draft *ui.Signal[string]) 
 }
 
 func goalBody(text string) string {
-	name, _ := agent.SplitSlashCommand(text)
+	name, _ := splitGoalPrompt(text)
 	text = strings.TrimPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/"+name)
 	// Drop one separator, retaining indentation, line breaks and trailing spaces.
 	if rest, ok := strings.CutPrefix(text, "\r\n"); ok {
@@ -102,7 +109,12 @@ func goalBody(text string) string {
 
 func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, provider Provider, draft *ui.Signal[string], area *ui.TextAreaElement, surface ui.Element) {
 	ui.Dynamic(func() {
-		active := agent.IsGoalCommand(agent.Provider(provider), draft.Get())
+		active := false
+		if t != nil {
+			active = a.isGoalCommandForThread(t, draft.Get())
+		} else {
+			active = a.isGoalCommandForProvider(provider, a.newTabCommandWorkDir(tab), draft.Get())
+		}
 		label := a.t("goal.mode")
 		if provider == ProviderDroid {
 			label = a.t("goal.missions")
@@ -117,7 +129,7 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 				text = goalBody(text)
 				draft.Set(text)
 			} else {
-				draft.Set(goalPrefix(provider, t) + " " + text)
+				draft.Set(a.goalPrefix(provider, t) + " " + text)
 			}
 			area.Focus()
 			end := len([]rune(text))
@@ -125,7 +137,7 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 		}
 		if !active {
 			// Keep an existing draft removable if a capability disappears mid-edit.
-			if t != nil && t.AvailableCommands != nil && !t.supportsGoal() {
+			if t != nil && t.goalSupportLoaded && !t.supportsGoal() {
 				return
 			}
 			components.IconButton(pal, label, icons.goal, false).Key(key).Tooltip(label).OnClick(toggle)
@@ -158,6 +170,7 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 }
 
 func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
+	a.openGoalSupport(t)
 	if t.Provider != ProviderCodex {
 		a.sendOrQueuePrompt(tab, t, text, nil, nil)
 		return
@@ -226,9 +239,4 @@ func (t *Thread) finishGoalControl(key string) {
 		t.pendingGoal = ""
 		bumpSig(t.goalRev)
 	}
-}
-
-func codexGoalCommand(t *Thread, text string) bool {
-	name, _ := agent.SplitSlashCommand(text)
-	return t.Provider == ProviderCodex && name == "goal"
 }

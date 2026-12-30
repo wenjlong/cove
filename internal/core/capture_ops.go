@@ -10,7 +10,6 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/harness"
-	"cove/internal/harness/compat"
 )
 
 // ErrSessionAlreadyImported reports that a local CLI session is already linked
@@ -297,7 +296,7 @@ func populateSyncedAssistantWork(msg *Message, turn harness.SessionTurn) {
 		}
 		kind := tc.Kind
 		if kind == "" {
-			kind = compat.KindForAction(tc.Action, "file")
+			kind = harness.KindForAction(tc.Action, "file")
 		}
 		tools = append(tools, ToolCall{
 			ID:      id,

@@ -279,7 +279,7 @@ func (a *App) engineContinueQueuedTasks(th *Thread) {
 		return
 	}
 	first := th.Queue[0]
-	if first.ID == "" || agent.IsGoalCommand(agent.Provider(th.Provider), first.Text) {
+	if first.ID == "" || a.isGoalCommandForThread(th, first.Text) {
 		return
 	}
 	if first.PermissionMode != "" && first.PermissionMode != th.Mode {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/harness/compat"
+	"cove/internal/harness"
 )
 
 // AddQueuedMessage appends one follow-up prompt to the thread's canonical
@@ -404,7 +404,7 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	th.Snippet = "工作中…"
 	th.UpdatedAt = now
 	active.messageID = assistantID
-	active.stream = compat.TurnStream{}
+	active.stream = harness.TurnStream{}
 	active.userMsg = item.message
 	active.input = item.input
 	active.attachments = item.attachments
@@ -534,7 +534,7 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 				th.UpdatedAt = now
 				if cur := e.activeRuns[threadID]; cur == active {
 					cur.messageID = assistantID
-					cur.stream = compat.TurnStream{}
+					cur.stream = harness.TurnStream{}
 					cur.userMsg = item.message
 					cur.input = item.input
 					cur.attachments = item.attachments

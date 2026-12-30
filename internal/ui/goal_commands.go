@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode"
 
-	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -68,6 +68,7 @@ func (a *App) renderGoalMenu(pal components.Palette, pane *ChatPane, tab *ChatTa
 	if t == nil {
 		return
 	}
+	a.openGoalSupport(t)
 	trackRev(&t.sessionRev)
 	key := "goal-menu-" + pane.ID + "-" + tab.ID
 	dismiss := func() { a.SimplePicker.Open = false; a.markOverlays() }
@@ -78,7 +79,8 @@ func (a *App) renderGoalMenu(pal components.Palette, pane *ChatPane, tab *ChatTa
 			controls := t.goalControls()
 			for _, control := range controls {
 				prompt := t.goalControlPrompt(control)
-				components.MenuItem(pal, key+control.LabelKey, goalControlIcon(control.LabelKey), a.t(control.LabelKey), prompt, nil).OnClick(func() {
+				labelKey := goalControlLabelKey(control)
+				components.MenuItem(pal, key+labelKey, goalControlIcon(labelKey), a.t(labelKey), prompt, nil).OnClick(func() {
 					dismiss()
 					if a.checkAgentCLI(t.Provider) && !a.isRemovingWorktree(t) {
 						a.sendGoalCommand(tab, t, prompt)
@@ -99,22 +101,32 @@ func (a *App) renderGoalMenu(pal components.Palette, pane *ChatPane, tab *ChatTa
 	})
 }
 
+func goalControlLabelKey(control harness.GoalControl) string {
+	if strings.TrimSpace(control.LabelKey) != "" {
+		return control.LabelKey
+	}
+	if strings.TrimSpace(control.Action) != "" {
+		return "goal." + strings.TrimPrefix(control.Action, "goal.")
+	}
+	return "goal.status"
+}
+
 // Insert only on an explicit click, once the terminal is ready. A multiline
 // paste may submit commands in a CLI without bracketed paste support.
 func (a *App) renderTerminalGoals(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
+	a.openGoalSupport(t)
 	key := "goal-terminal-" + pane.ID + "-" + tab.ID
-	provider := agent.Provider(t.Provider)
 	prompt := t.goalFallback
-	if agent.IsGoalCommand(provider, tab.ComposerInput) {
+	if a.isGoalCommandForThread(t, tab.ComposerInput) {
 		prompt = tab.ComposerInput
 	}
 	if prompt == "" {
-		prompt = goalPrefix(t.Provider, nil) + " "
+		prompt = a.goalPrefix(t.Provider, t) + " "
 	}
 	var objective string
 	if t.Provider == ProviderDroid {
-		_, objective = agent.SplitSlashCommand(prompt)
-		prompt = "/missions"
+		_, objective = splitGoalPrompt(prompt)
+		prompt = a.goalPrefix(t.Provider, t)
 	}
 	ui.Row().Key(key).Style(style.Width(style.Fill), style.Padding(4, 12), style.Align(style.Center), style.Gap(4), style.Wrap(true), style.Background(pal.SurfaceMuted)).Children(func() {
 		hint := a.goalHint(t.Provider, t.supportsGoal())
@@ -146,30 +158,51 @@ func (a *App) renderTerminalGoals(pal components.Palette, pane *ChatPane, tab *C
 		}
 		if t.AgentTerm != nil {
 			for _, c := range t.goalControls() {
-				insert(c.LabelKey, t.goalControlPrompt(c))
+				insert(goalControlLabelKey(c), t.goalControlPrompt(c))
 			}
 		}
 	})
 }
 
-func (t *Thread) goalControlPrompt(control agent.GoalControl) string {
-	return strings.Replace(control.Prompt, "/goal", goalPrefix(t.Provider, t), 1)
+func (t *Thread) goalControlPrompt(control harness.GoalControl) string {
+	command := strings.TrimSpace(control.Command)
+	if command == "" {
+		return ""
+	}
+	prefix := "/" + goalCommandName(t.goalSupport)
+	if goalCommandName(t.goalSupport) == "" {
+		prefix = "/goal"
+	}
+	if strings.HasPrefix(command, "/goal") {
+		return prefix + strings.TrimPrefix(command, "/goal")
+	}
+	return command
 }
 
-// Grok versions reporting structured goals also accept clear. Keep the
-// command-only fallback limited to the older command set.
-func (t *Thread) goalControls() []agent.GoalControl {
-	controls := agent.GoalControls(agent.Provider(t.Provider))
-	if t.Provider == ProviderGrok && t.goal != nil {
-		controls = append(controls, agent.GoalControl{LabelKey: "goal.clear", Prompt: "/goal clear"})
+func (t *Thread) goalControls() []harness.GoalControl {
+	if t == nil {
+		return nil
 	}
-	return controls
+	return slices.Clone(t.goalSupport.Controls)
 }
 
 // Only exact control arguments are actions. An objective like "pause the
 // mock job" must remain a regular draft, even when the old goal is cleared.
 func (t *Thread) goalControlKey(text string) string {
-	return agent.GoalControlKey(agent.Provider(t.Provider), t.goal != nil, text)
+	if t == nil {
+		return ""
+	}
+	name, args := splitGoalPrompt(text)
+	if !t.matchesGoalCommand(name) {
+		return ""
+	}
+	for _, control := range t.goalSupport.Controls {
+		_, controlArgs := splitGoalPrompt(control.Command)
+		if args == controlArgs {
+			return goalControlLabelKey(control)
+		}
+	}
+	return ""
 }
 
 func (t *Thread) goalActionPending(key string) bool {
@@ -182,6 +215,7 @@ func (a *App) discardGoalControls(t *Thread, all bool) {
 	if t == nil {
 		return
 	}
+	a.openGoalSupport(t)
 	var removeIDs []string
 	for _, m := range t.Queue {
 		key := t.goalControlKey(m.Text)

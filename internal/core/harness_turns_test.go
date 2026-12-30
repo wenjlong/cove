@@ -10,7 +10,6 @@ import (
 	"cove/internal/config"
 	"cove/internal/harness"
 	"cove/internal/harness/harnesstest"
-	"cove/internal/harnessfixture"
 	"cove/internal/i18n"
 )
 
@@ -32,7 +31,7 @@ func i18nGoalTUIOnly(eng *Engine) string {
 
 func newFakeEngine(t *testing.T, id string, mutate func(*Options)) (*Engine, *fakeAdapterHandle) {
 	t.Helper()
-	fake, registry := harnessfixture.NewRegistryWithFake(id)
+	fake, registry := newCoreFixtureWithFake(id)
 	opts := Options{
 		Harnesses:             registry,
 		DisableStartupRefresh: true,

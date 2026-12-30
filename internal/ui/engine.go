@@ -3,13 +3,12 @@ package coveui
 import (
 	"cove/internal/agent"
 	"cove/internal/core"
-	"cove/internal/harness"
 	"cove/internal/hostmaint"
 )
 
-// ensureEngine lazily constructs the desktop App's canonical *core.Engine,
-// sharing the EventBus and wiring desktop-specific capabilities as optional
-// ports so internal/core remains free of UI/remote/bots dependencies.
+// ensureEngine lazily constructs the desktop App's canonical *core.Engine and
+// wires desktop-specific capabilities as optional ports so internal/core
+// remains free of UI/remote/bots dependencies.
 func (a *App) ensureEngine() *core.Engine {
 	return a.ensureEngineWithHooks(false)
 }
@@ -28,18 +27,7 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	if a == nil {
 		return nil
 	}
-	if enableHookServer {
-		a.ensureHostHookTransport()
-	}
 	a.engineMu.Lock()
-	if a.Engine != nil {
-		eng := a.Engine
-		a.engineMu.Unlock()
-		return eng
-	}
-	initialPrefs := a.engineInitialPrefs()
-	a.hydratePrefs = nil
-	bus := a.ensureRemoteBus()
 	harnesses := a.Harnesses
 	hostMaintenance := a.HostMaintenance
 	if harnesses == nil {
@@ -54,45 +42,23 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 			a.HostMaintenance = hostMaintenance
 		}
 	}
-	var engineRef **core.Engine
-	engineRef = &a.Engine
-	engineHarnesses := agent.OverlayLegacyRunnerRegistry(harnesses, agent.LegacyOverlayOptions{
-		Runner: func() agent.Runner { return a.Runner },
-		HookURL: func(threadID string) string {
-			return a.hookThreadURL(threadID)
-		},
-		SessionCacheGeneration: func(threadID string) string {
-			eng := *engineRef
-			if eng == nil {
-				return ""
-			}
-			gen := eng.SessionCacheGeneration()
-			if th, err := eng.ThreadByID(threadID); err == nil && th.CacheGeneration != "" {
-				gen += th.CacheGeneration
-			}
-			return gen
-		},
-		ThreadCommands: func(threadID string) []agent.SlashCommand {
-			eng := *engineRef
-			if eng == nil {
-				return nil
-			}
-			if th, err := eng.ThreadByID(threadID); err == nil {
-				return th.AvailableCommands
-			}
-			return nil
-		},
-	})
-	if engineHarnesses == nil {
-		engineHarnesses = harnesses
+	if enableHookServer {
+		a.ensureHostHookTransport(harnesses)
 	}
-	var _ harness.Registry = engineHarnesses
+	if a.Engine != nil {
+		eng := a.Engine
+		a.engineMu.Unlock()
+		return eng
+	}
+	initialPrefs := a.engineInitialPrefs()
+	a.hydratePrefs = nil
+	bus := a.ensureRemoteBus()
 	eng, err := core.NewEngine(core.Options{
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
 		InitialPrefs:           initialPrefs,
 		DisableStartupRefresh:  true,
-		Harnesses:              engineHarnesses,
+		Harnesses:              harnesses,
 		HostMaintenance:        hostMaintenance,
 		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,

@@ -1,13 +1,17 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/config"
+	"cove/internal/harness"
+	"cove/internal/harness/harnesstest"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -112,7 +116,7 @@ func TestGoalDiscovery(t *testing.T) {
 	a := NewApp()
 	a.DisableLiveTerminal()
 	defer a.Close()
-	th := &Thread{Provider: ProviderClaude}
+	th := &Thread{Provider: ProviderClaude, AvailableCommands: []agent.SlashCommand{}}
 	options := func() []slashCommandOption {
 		return filterSlashCommands(a.slashCommandsForThread(nil, nil, th), "/goal")
 	}
@@ -133,9 +137,21 @@ func TestGoalSessionReplacement(t *testing.T) {
 	a := NewApp()
 	a.DisableLiveTerminal()
 	defer a.Close()
+	fake := agenttest.NewFakeFor("claude")
+	fake.CatalogFunc = func(_ context.Context, scope harness.CatalogScope) (harness.Catalog, error) {
+		catalog := harness.Catalog{PermissionModes: fake.CatalogData.PermissionModes}
+		if scope.Session != nil && scope.Session.ID == "old" {
+			catalog.Goal = harness.GoalSupport{Command: "goal"}
+		}
+		return catalog, nil
+	}
+	a.Harnesses = harnesstest.NewRegistry(fake)
 	th := &Thread{ID: "mock-thread", Provider: ProviderClaude, SessionID: "old", AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
 	setTestThreads(a, th)
 	th = a.threadByID(th.ID)
+	if !th.supportsGoal() {
+		t.Fatal("session-scoped goal catalog missing for original session")
+	}
 	a.setThreadSession(th, "replacement")
 	if th.supportsGoal() {
 		t.Error("inherited goal capability from a different session")
@@ -169,9 +185,6 @@ func TestAdvertisedGoalCommand(t *testing.T) {
 	tester := ui.NewTester(a.View, 1100, 740)
 	a.Sync()
 	tester.Frame()
-	if _, ok := tester.Find("Goal mode"); ok {
-		t.Fatal("control shown before discovery")
-	}
 	a.applyStreamFixtureEventForTest(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "goal", InputHint: "condition"}}}, nil, false)
 	tester.Frame()
 	tab := a.activeTab()
@@ -185,9 +198,6 @@ func TestAdvertisedGoalCommand(t *testing.T) {
 	tester.Frame()
 	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal Check mock data\nthen verify" {
 		t.Fatalf("wrong request %v", runner.reqs)
-	}
-	if _, ok := tester.Find("Goal mode"); ok {
-		t.Fatal("control shown after capability removed")
 	}
 }
 
@@ -431,6 +441,13 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	defer a.Close()
 	a.ShowOnboarding = false
 	a.LocaleOverride = "en"
+	fake := agenttest.NewFakeFor("claude")
+	fake.CatalogFunc = func(_ context.Context, _ harness.CatalogScope) (harness.Catalog, error) {
+		return harness.Catalog{PermissionModes: fake.CatalogData.PermissionModes}, nil
+	}
+	a.Harnesses = agenttest.OverlayLegacyRunnerRegistry(harnesstest.NewRegistry(fake), agenttest.RunnerOverlayOptions{
+		Runner: func() agent.Runner { return a.Runner },
+	})
 	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderClaude, SessionID: "mock-session", Status: StatusReady}
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}}
 	setTestThreads(a, th)
@@ -441,24 +458,18 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	tester := ui.NewTester(a.View, 1100, 740)
 	a.Sync()
 	tester.Frame()
-	a.applyStreamFixtureEventForTest(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
+	if _, ok := tester.Find("Goal mode"); ok {
+		t.Fatal("goal control shown for catalog without goal support")
+	}
 	tab := a.activeTab()
 	tab.ensureComposerSig().Set("/goal Check mock data")
 	tester.Frame()
 	a.sendMessageInTab(a.Panes[0], tab)
-	frameUntil(t, tester, "unavailable goal rejection to settle", func() bool {
-		return th.Status == StatusReady && (a.pendingToast == a.t("goal.tuiOnly") || tester.HasText(a.t("goal.tuiOnly")))
+	frameUntil(t, tester, "ordinary prompt dispatch", func() bool {
+		return len(runner.reqs) == 1 && th.Status == StatusReady
 	})
-	tester.Frame()
-	if len(runner.reqs) != 0 || tab.ComposerInput != "/goal Check mock data" {
-		t.Fatal("an unavailable goal was submitted")
-	}
-	if err := tester.Click("Goal actions"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Frame()
-	if _, ok := tester.Find("Open in TUI"); !ok {
-		t.Fatal("missing terminal option")
+	if runner.reqs[0].Prompt != "/goal Check mock data" {
+		t.Fatalf("raw prompt was rewritten: %q", runner.reqs[0].Prompt)
 	}
 }
 
@@ -835,7 +846,7 @@ func TestCodexGoalStatusEcho(t *testing.T) {
 }
 
 func TestGoalQueueIsolation(t *testing.T) {
-	for _, change := range []string{"replace", "clear", "session", "commands", "complete"} {
+	for _, change := range []string{"replace", "clear", "session", "complete"} {
 		t.Run(change, func(t *testing.T) {
 			a := NewApp()
 			a.DisableLiveTerminal()
@@ -865,8 +876,6 @@ func TestGoalQueueIsolation(t *testing.T) {
 				report(nil)
 			case "session":
 				a.setThreadSession(th, "new-session")
-			case "commands":
-				a.applyStreamFixtureEventForTest(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
 			case "complete":
 				report(&agent.Goal{ID: "a", Objective: "Example", Status: "complete"})
 			}

@@ -232,7 +232,10 @@ func (a *claudeAdapter) BeginTurn(ctx context.Context, req harness.TurnRequest, 
 	if err != nil {
 		return nil, err
 	}
-	legacyReq := a.buildLegacyRunRequest(normalized)
+	legacyReq, err := a.buildLegacyRunRequest(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
 	var cleanup func()
 	if strings.TrimSpace(legacyReq.HandoffSnapshot) != "" {
 		cleanup, err = legacyReq.attachHandoffSnapshot()
@@ -635,8 +638,11 @@ func cloneMCPServer(server harness.MCPServer) harness.MCPServer {
 	return out
 }
 
-func (a *claudeAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) RunRequest {
-	commands, _ := a.DiscoverCommands(context.Background(), harness.CommandScope{WorkspaceDir: normalized.WorkspaceDir})
+func (a *claudeAdapter) buildLegacyRunRequest(ctx context.Context, normalized harness.TurnRequest) (RunRequest, error) {
+	commands, err := turnReviewCommands(ctx, a, normalized.WorkspaceDir, normalized.Prompt)
+	if err != nil {
+		return RunRequest{}, err
+	}
 	prompt := expandClaudeSlashPrompt(normalized.Prompt, commands)
 
 	var images, files, lines []string
@@ -693,7 +699,7 @@ func (a *claudeAdapter) buildLegacyRunRequest(normalized harness.TurnRequest) Ru
 		}
 		a.mu.Unlock()
 	}
-	return req
+	return req, nil
 }
 
 func claudeLegacyModel(model harness.ModelID) string {

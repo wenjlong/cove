@@ -101,27 +101,97 @@ func (a *App) updateEngineHostSettings(in core.HostSettingsUpdate) bool {
 	return err == nil
 }
 
-// hookServer returns the single Engine-owned loopback hook server, if running.
+type registryHookTransport interface {
+	HookServer() *agent.HookServer
+	HookURL(threadID string) string
+	HookURLFor(provider, threadID string) string
+	EnsureHookTransport(port string, handler func(agent.HookEvent)) error
+}
+
+// ensureHostHookTransport starts the registry-owned hook transport when the
+// injected registry supports one; deterministic fixture registries fall back to
+// a host-owned loopback server for legacy Bot/TUI direct-runner paths.
+func (a *App) ensureHostHookTransport() {
+	if a == nil {
+		return
+	}
+	if transport, ok := a.Harnesses.(registryHookTransport); ok {
+		_ = transport.EnsureHookTransport(a.HookPort, a.handleHostHookEvent)
+		a.hostHookMu.Lock()
+		if hs := transport.HookServer(); hs != nil {
+			a.hostHooks = nil
+			a.hostHookMu.Unlock()
+			return
+		}
+		a.hostHookMu.Unlock()
+	}
+	a.hostHookMu.Lock()
+	defer a.hostHookMu.Unlock()
+	if a.hostHooks != nil {
+		return
+	}
+	hs, err := agent.StartHookServer(a.HookPort, a.handleHostHookEvent)
+	if err == nil {
+		a.hostHooks = hs
+	}
+}
+
+// hookServer returns the host/registry-owned loopback hook server, if running.
 func (a *App) hookServer() *agent.HookServer {
 	if a == nil {
 		return nil
 	}
-	a.engineMu.Lock()
-	eng := a.Engine
-	a.engineMu.Unlock()
-	if eng == nil {
-		return nil
+	if transport, ok := a.Harnesses.(interface {
+		HookServer() *agent.HookServer
+	}); ok {
+		if hs := transport.HookServer(); hs != nil {
+			return hs
+		}
 	}
-	return eng.HookServer()
+	a.hostHookMu.Lock()
+	defer a.hostHookMu.Unlock()
+	return a.hostHooks
 }
 
 // hookThreadURL resolves the shared per-thread hook URL used by TUI sessions,
 // Bot Turns, desktop approvals/questions, and remote views.
 func (a *App) hookThreadURL(threadID string) string {
+	return a.hookThreadURLFor("", threadID)
+}
+
+func (a *App) hookThreadURLFor(provider, threadID string) string {
+	if a == nil {
+		return ""
+	}
+	if transport, ok := a.Harnesses.(interface {
+		HookURLFor(provider, threadID string) string
+	}); ok {
+		if u := transport.HookURLFor(provider, threadID); u != "" {
+			return u
+		}
+	}
 	if hs := a.hookServer(); hs != nil {
-		return hs.ThreadURL(threadID)
+		return hs.ThreadURLFor(provider, threadID)
 	}
 	return ""
+}
+
+func (a *App) handleHostHookEvent(ev agent.HookEvent) {
+	if a == nil {
+		return
+	}
+	a.handleHookEvent(ev)
+}
+
+func appendHookQuery(rawURL, key, value string) string {
+	if rawURL == "" {
+		return ""
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + key + "=" + value
 }
 
 func (a *App) buildRemoteHostInfo() core.HostInfo {

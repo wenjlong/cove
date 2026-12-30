@@ -68,6 +68,7 @@ func newCodexHarnessAdapter(opts codexAdapterOptions) *codexAdapter {
 		a.start = startCodexHarnessTurn
 	}
 	attachSyntheticRuntime(a.synthetic, a.id, a.hub)
+	rt.addHookSink(a)
 	return a
 }
 
@@ -288,16 +289,16 @@ func (a *codexAdapter) SubscribeInteractions(observer func(harness.InteractionRe
 
 // HandleHookEvent maps blocking Codex PreToolUse hook callbacks onto the
 // neutral approval interaction model.
-func (a *codexAdapter) HandleHookEvent(ev HookEvent) {
-	if !ev.Blocking || !strings.EqualFold(ev.EventName, "PreToolUse") {
-		return
+func (a *codexAdapter) HandleHookEvent(ev HookEvent) bool {
+	if ev.SessionToken != "" || !ev.Blocking || !strings.EqualFold(ev.EventName, "PreToolUse") {
+		return false
 	}
 	if !a.caps.Interactions.Approvals || !a.caps.Interactions.OutOfBand {
-		return
+		return false
 	}
 	refID := strings.TrimSpace(ev.ApprovalID)
 	if refID == "" {
-		return
+		return false
 	}
 	var session *harness.SessionRef
 	if strings.TrimSpace(ev.SessionID) != "" {
@@ -347,7 +348,10 @@ func (a *codexAdapter) HandleHookEvent(ev HookEvent) {
 		}
 		return a.runtime.hook.resolveApproval(approvalID, approved)
 	}
-	_ = a.hub.publishOutOfBand(request, deliver)
+	if err := a.hub.publishOutOfBand(request, deliver); err != nil {
+		return false
+	}
+	return true
 }
 
 func (a *codexAdapter) ListNativeSessions(ctx context.Context, q harness.NativeSessionQuery) ([]harness.NativeSessionSummary, error) {

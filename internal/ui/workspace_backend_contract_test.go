@@ -111,6 +111,7 @@ type wbContractEnv struct {
 	prefsPath string
 	tester    *ui.Tester
 	closeFn   func()
+	hookURL   func(threadID string) string
 	// sessionPrefix is the host session-cache generation prefix used by the
 	// backend under test (captured from its canonical Engine read seam).
 	sessionPrefix string
@@ -235,16 +236,15 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		t.Fatal(err)
 	}
 	runner := newWBContractRunner()
+	hostHooks, err := agent.StartHookServer("0", func(agent.HookEvent) {})
+	if err != nil {
+		t.Fatalf("StartHookServer: %v", err)
+	}
 	var engineRef *core.Engine
 	registry := agent.OverlayLegacyRunnerRegistry(harnessfixture.NewRegistry(), agent.LegacyOverlayOptions{
 		Runner: func() agent.Runner { return runner },
 		HookURL: func(threadID string) string {
-			if engineRef != nil {
-				if hs := engineRef.HookServer(); hs != nil {
-					return hs.ThreadURL(threadID)
-				}
-			}
-			return ""
+			return hostHooks.ThreadURL(threadID)
 		},
 		SessionCacheGeneration: func(threadID string) string {
 			if engineRef == nil {
@@ -261,7 +261,6 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		PrefsPath:              prefsPath,
 		HostName:               "Contract Engine",
 		Version:                "0.0.1-test",
-		HookPort:               "0",
 		DeltaCoalesceWindow:    time.Hour,
 		SessionCacheGeneration: "contract-base-",
 		AgentUpdateCache: func(provider string) (string, bool) {
@@ -272,6 +271,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		},
 	})
 	if err != nil {
+		_ = hostHooks.Close()
 		t.Fatalf("core.NewEngine: %v", err)
 	}
 	engineRef = eng
@@ -283,10 +283,12 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		repoDir:       initContractGitRepo(t),
 		nonGitDir:     t.TempDir(),
 		prefsPath:     prefsPath,
+		hookURL:       hostHooks.ThreadURL,
 		sessionPrefix: eng.SessionCacheGeneration(),
 		closeFn: func() {
 			runner.release()
 			_ = eng.Close()
+			_ = hostHooks.Close()
 		},
 	}
 }
@@ -324,6 +326,7 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 		repoDir:       initContractGitRepo(t),
 		nonGitDir:     t.TempDir(),
 		prefsPath:     prefsPath,
+		hookURL:       app.hookThreadURL,
 		sessionPrefix: eng.SessionCacheGeneration(),
 		tester:        tt,
 		closeFn: func() {
@@ -480,8 +483,8 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				env.waitForEvent(t, events, "thread.finished")
 
 				hookURL := ""
-				if hs := env.engine.HookServer(); hs != nil {
-					hookURL = hs.ThreadURL(th.ID)
+				if env.hookURL != nil {
+					hookURL = env.hookURL(th.ID)
 				}
 				if hookURL == "" {
 					t.Fatalf("%s: expected a loopback hook URL to decorate the request", env.name)

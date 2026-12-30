@@ -90,7 +90,6 @@ func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 		HostName:      "Lab Mini",
 		TailscaleHost: "lab-mini.tail.ts.net",
 		Version:       "v0.4.0",
-		HookPort:      "0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +206,7 @@ func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 }
 
 func TestSSEReplayAndLiveEventDelivery(t *testing.T) {
-	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{}), HostName: "SSE Mini", HookPort: "0"})
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistryWithRunner(stubRunner{}), HostName: "SSE Mini"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -105,6 +105,7 @@ type startup struct {
 	threads         []config.SavedThread
 	addr            string
 	manual          bool
+	hookPort        string
 	repos           []string
 	settings        SyncSettings
 }
@@ -117,7 +118,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		return nil, err
 	}
 	runs := newDesktopRuns(filepath.Join(client.root, "runs"), runner)
-	runs.hooks, err = agent.StartHookServer(opts.HookPort, runs.hook)
+	runs.hooks, err = agent.StartHookServer(init.hookPort, runs.hook)
 	if err != nil {
 		ln.Close()
 		lock.Close()

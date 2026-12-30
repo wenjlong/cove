@@ -24,7 +24,6 @@ func savedMessagesForTest(t *testing.T, a *App, th *Thread) []config.SavedMessag
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

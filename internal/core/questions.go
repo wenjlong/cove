@@ -40,6 +40,7 @@ type Questionnaire struct {
 
 	interactionRef     *harness.InteractionRef
 	interactionAdapter harness.Adapter
+	runMessageID       string
 }
 
 // NewQuestionnaire builds a pending Questionnaire backed by an existing
@@ -166,9 +167,6 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 	otherLabel := e.localizeLocked("chat.questionOther")
 	for mi := len(thread.Messages) - 1; mi >= 0; mi-- {
 		message := &thread.Messages[mi]
-		if !message.IsStreaming {
-			continue
-		}
 		for _, question := range message.Questions {
 			if question.ID != questionID || question.Async || !question.pending() {
 				continue
@@ -202,7 +200,11 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 			message.Questions = append(append([]Questionnaire(nil), message.Questions[:idx]...), message.Questions[idx+1:]...)
 			message.QuestionHistory = append(message.QuestionHistory, questionHistoryEntry(question, in.Answers, in.Cancel))
 			if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
-				thread.Status = "running"
+				if e.activeRuns[threadID] != nil {
+					thread.Status = "running"
+				} else {
+					thread.Status = "ready"
+				}
 			}
 			thread.UpdatedAt = time.Now().UTC()
 			if err := e.commitThreadLocked(thread, threadSnap, true); err != nil {
@@ -211,11 +213,17 @@ func (e *Engine) ResolveQuestion(ctx context.Context, threadID, questionID strin
 			}
 			e.bumpMessageRevision(threadID, message.ID)
 			messageID := message.ID
+			if hasAdapter {
+				e.resolvingRefs[ref] = true
+			}
 			e.mu.Unlock()
 			if hasAdapter {
 				status, err := adapter.ResolveInteraction(contextOrBackground(ctx), ref, harness.InteractionResponse{
 					Question: &harness.QuestionResponse{Answers: in.Answers, Cancel: in.Cancel},
 				})
+				e.mu.Lock()
+				delete(e.resolvingRefs, ref)
+				e.mu.Unlock()
 				if err != nil {
 					return Message{}, err
 				}
@@ -305,9 +313,6 @@ func (q Questionnaire) pending() bool {
 }
 
 func (m Message) hasPendingQuestion() bool {
-	if !m.IsStreaming {
-		return false
-	}
 	for _, question := range m.Questions {
 		if !question.Async && question.pending() {
 			return true
@@ -316,9 +321,9 @@ func (m Message) hasPendingQuestion() bool {
 	return false
 }
 
-// HasPendingQuestion reports whether a streaming assistant message still has a
-// blocking questionnaire awaiting an answer. It lets adapters mirror Engine
-// queue validation without accessing internal question state.
+// HasPendingQuestion reports whether an assistant message still has a blocking
+// questionnaire awaiting an answer. It lets adapters mirror Engine queue
+// validation without accessing internal question state.
 func (m Message) HasPendingQuestion() bool {
 	return m.hasPendingQuestion()
 }
@@ -369,45 +374,69 @@ func cancelQuestionInteractions(questions []Questionnaire) {
 	}
 }
 
+// resolveQuestionInteraction delivers an async question answer/cancel through
+// the adapter that owns the opaque InteractionRef.
+func resolveQuestionInteraction(q *Questionnaire, in AnswerQuestionInput) {
+	if q == nil || q.interactionAdapter == nil || q.interactionRef == nil {
+		return
+	}
+	response := harness.QuestionResponse{Cancel: in.Cancel}
+	if !in.Cancel {
+		response.Answers = in.Answers
+	}
+	_, _ = q.interactionAdapter.ResolveInteraction(context.Background(), *q.interactionRef, harness.InteractionResponse{
+		Question: &response,
+	})
+}
+
 func (e *Engine) applyQuestionRequestLocked(thread *Thread, message *Message, req *harness.QuestionRequest, ref *harness.InteractionRef, adapter harness.Adapter, responder agent.QuestionResponder, echo string, end int) (Questionnaire, bool) {
-	if req == nil || len(req.Items) == 0 {
+	if req == nil || len(req.Items) == 0 || message == nil {
 		return Questionnaire{}, false
 	}
-	if req.Async && message.IsStreaming {
+	runMessageID := ""
+	if run := e.activeRuns[thread.ID]; run != nil {
+		runMessageID = run.messageID
+	}
+	runnerID := ""
+	var refCopy *harness.InteractionRef
+	if ref != nil {
+		runnerID = ref.ID
+		copied := *ref
+		refCopy = &copied
+	}
+	if req.Async {
 		id := fmt.Sprintf("%s-%s-async", message.ID, randomHex(8))
 		message.AddAsyncQuestion(id, req.Items, echo, end)
 		for i := len(message.Questions) - 1; i >= 0; i-- {
 			if message.Questions[i].ID == id {
+				message.Questions[i].runnerID = runnerID
+				message.Questions[i].RunnerID = runnerID
+				message.Questions[i].interactionRef = refCopy
+				message.Questions[i].interactionAdapter = adapter
+				message.Questions[i].runMessageID = runMessageID
 				return cloneNotificationQuestion(message.Questions[i]), true
 			}
 		}
 		return Questionnaire{}, false
 	}
-	if message.IsStreaming {
-		runnerID := ""
-		var refCopy *harness.InteractionRef
-		if ref != nil {
-			runnerID = ref.ID
-			copied := *ref
-			refCopy = &copied
-		}
-		canCancel := req.CanCancel || responder != nil
-		question := Questionnaire{
-			ID:                 fmt.Sprintf("%s-%s", message.ID, randomHex(8)),
-			Items:              req.Items,
-			CanCancel:          canCancel,
-			runnerID:           runnerID,
-			RunnerID:           runnerID,
-			response:           responder,
-			interactionRef:     refCopy,
-			interactionAdapter: adapter,
-			HasResponder:       responder != nil || req.CanCancel,
-		}
-		message.Questions = append(message.Questions, question)
-		thread.Status = "waiting"
-		return cloneNotificationQuestion(question), true
+	// In-turn questions attach to the streaming assistant message; out-of-band
+	// questions may attach to a dedicated non-streaming assistant message.
+	canCancel := req.CanCancel || responder != nil
+	question := Questionnaire{
+		ID:                 fmt.Sprintf("%s-%s", message.ID, randomHex(8)),
+		Items:              req.Items,
+		CanCancel:          canCancel,
+		runnerID:           runnerID,
+		RunnerID:           runnerID,
+		response:           responder,
+		interactionRef:     refCopy,
+		interactionAdapter: adapter,
+		HasResponder:       responder != nil || req.CanCancel,
+		runMessageID:       runMessageID,
 	}
-	return Questionnaire{}, false
+	message.Questions = append(message.Questions, question)
+	thread.Status = "waiting"
+	return cloneNotificationQuestion(question), true
 }
 
 func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, Questionnaire, error) {

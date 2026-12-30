@@ -156,7 +156,6 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 		Observer:              observer,
 	})
@@ -251,7 +250,6 @@ func TestJournalSteerActionAndLocalTranscriptMatchForegroundSteer(t *testing.T) 
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -298,7 +296,6 @@ func TestJournalCancelSendsCancelActionAndKeepsTranscriptReady(t *testing.T) {
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -368,7 +365,6 @@ func TestJournalNewTurnsRequirePreferenceWhileRecoveryStillUsesJournal(t *testin
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
 		Journal:               journal,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

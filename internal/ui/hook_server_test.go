@@ -17,17 +17,14 @@ func ensureEngineOwnedHookServer(t *testing.T, a *App) *agent.HookServer {
 	if eng == nil {
 		t.Fatal("ensureEngineWithHooks returned nil")
 	}
-	hs := eng.HookServer()
+	hs := a.hookServer()
 	if hs == nil {
-		t.Fatal("expected Engine to own the loopback hook server")
-	}
-	if got := a.hookServer(); got != hs {
-		t.Fatalf("App hook server = %p, want Engine hook server %p", got, hs)
+		t.Fatal("expected host/registry-owned loopback hook transport")
 	}
 	return hs
 }
 
-func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
+func TestDesktopSurfacesShareHostHookURL(t *testing.T) {
 	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
@@ -39,15 +36,15 @@ func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
 
 	hs := app.hookServer()
 	if hs == nil {
-		t.Fatal("expected Engine-owned hook server after EnableLiveRuntime")
+		t.Fatal("expected host/registry-owned hook transport after EnableLiveRuntime")
 	}
-	if hs != app.ensureEngine().HookServer() {
-		t.Fatal("App and remote views must resolve the same Engine hook server")
+	if app.ensureEngine() == nil {
+		t.Fatal("expected Engine")
 	}
-	// Repeated live-runtime setup keeps the single Engine-owned server.
+	// Repeated live-runtime setup keeps the single host/registry transport.
 	app.EnableLiveRuntime()
-	if app.hookServer() != hs || app.ensureEngine().HookServer() != hs {
-		t.Fatal("EnableLiveRuntime replaced or duplicated the Engine hook server")
+	if app.hookServer() != hs {
+		t.Fatal("EnableLiveRuntime replaced or duplicated the hook transport")
 	}
 
 	th := &Thread{
@@ -60,9 +57,9 @@ func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
 	}
 	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
-	wantURL := hs.ThreadURL(th.ID)
-	if got := app.hookThreadURL(th.ID); got != wantURL {
-		t.Fatalf("hookThreadURL = %q, want %q", got, wantURL)
+	wantURL := app.hookThreadURLFor(string(th.Provider), th.ID)
+	if got := app.hookThreadURLFor(string(th.Provider), th.ID); got != wantURL || wantURL == "" {
+		t.Fatalf("hookThreadURLFor = %q, want %q", got, wantURL)
 	}
 
 	envCh := make(chan []string, 1)

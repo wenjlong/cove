@@ -56,7 +56,7 @@ func TestAppEnsureEngineSharesBusAndPorts(t *testing.T) {
 	var _ *core.Engine = eng
 }
 
-func TestEnableLiveRuntimeEnsuresEngineOwnsLoopbackHookServer(t *testing.T) {
+func TestEnableLiveRuntimeEnsuresHostHookTransport(t *testing.T) {
 	mockCLIPath(t)
 	app := NewApp()
 	app.DisableLiveTerminal()
@@ -68,17 +68,17 @@ func TestEnableLiveRuntimeEnsuresEngineOwnsLoopbackHookServer(t *testing.T) {
 		t.Fatal("ensureEngine returned nil")
 	}
 	app.EnableLiveRuntime()
-	hs := eng.HookServer()
+	hs := app.hookServer()
 	if hs == nil {
-		t.Fatal("EnableLiveRuntime must start the Engine-owned loopback hook server")
+		t.Fatal("EnableLiveRuntime must start the host/registry hook transport")
 	}
 	resp, err := http.Get(hs.BaseURL() + "/health")
 	if err != nil {
-		t.Fatalf("Engine hook server health failed: %v", err)
+		t.Fatalf("host hook transport health failed: %v", err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("Engine hook server health status = %d", resp.StatusCode)
+		t.Fatalf("host hook transport health status = %d", resp.StatusCode)
 	}
 }
 

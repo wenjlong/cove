@@ -243,6 +243,10 @@ type Approval struct {
 	ToolID               string    `json:"-"`                  // Work-log tool row that requested approval.
 	interactionRef       *harness.InteractionRef
 	interactionAdapter   harness.Adapter
+	// runMessageID ties an in-turn/OOB approval to the active run whose
+	// message ID matched when the request arrived, so turn completion can
+	// clean only interactions owned by that run.
+	runMessageID string
 }
 
 // QuestionHistoryEntry is the canonical presentation record of a resolved,

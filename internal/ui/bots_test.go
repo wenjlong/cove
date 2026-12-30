@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/harness"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
@@ -2715,8 +2716,8 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 			if seenReq.HookURL == "" {
 				t.Fatal("expected group turn RunRequest.HookURL to be populated")
 			}
-			if want := hs.ThreadURL(wantThreadID); seenReq.HookURL != want {
-				t.Fatalf("group turn HookURL = %q, want Engine hook URL %q", seenReq.HookURL, want)
+			if want := hs.ThreadURLFor(string(agent.ProviderClaude), wantThreadID); seenReq.HookURL != want {
+				t.Fatalf("group turn HookURL = %q, want host/registry hook URL %q", seenReq.HookURL, want)
 			}
 
 			// Wait for the Needs-You approval item to be created instead of silently denied.
@@ -4453,4 +4454,87 @@ func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
 	if runnerCalled.Load() {
 		t.Fatal("Runner.Start must not be invoked after cancelling during MCP preparation")
 	}
+}
+
+func TestDesktopOutOfBandBotApprovalPolicyAndInteractiveCard(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	askBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "AskBot", Provider: "claude", PermissionMode: "Ask for approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "FullBot", Provider: "claude", PermissionMode: "Full access"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(refID, threadID, command string) chan harness.ApprovalDecision {
+		decisions := make(chan harness.ApprovalDecision, 1)
+		handled := a.handleOutOfBandInteraction(harness.InteractionRequest{
+			Ref:      harness.InteractionRef{Harness: "claude", ID: refID},
+			Kind:     harness.InteractionApproval,
+			ThreadID: threadID,
+			Approval: &harness.ApprovalRequest{
+				Headline: "Run " + command,
+				Params:   []harness.ApprovalParam{{Key: "tool", Value: "Bash"}, {Key: "command", Value: command}},
+			},
+		}, func(response harness.InteractionResponse) (harness.ResolutionStatus, error) {
+			if response.Approval != nil {
+				decisions <- response.Approval.Decision
+			}
+			return harness.ResolutionAccepted, nil
+		})
+		if !handled {
+			t.Fatalf("out-of-band request %s was not handled", refID)
+		}
+		return decisions
+	}
+	waitDecision := func(label string, ch chan harness.ApprovalDecision, want harness.ApprovalDecision) {
+		t.Helper()
+		var got harness.ApprovalDecision
+		frameUntil(t, tt, label, func() bool {
+			select {
+			case got = <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+		if got != want {
+			t.Fatalf("%s decision = %v, want %v", label, got, want)
+		}
+	}
+
+	// Unattended Bot Turns apply Engine/host policy without interactive cards.
+	waitDecision("unattended full access", request("oob-auto-full", "bot::"+fullBot.ID+"::auto", "rm -rf ./dist"), harness.ApprovalAllowOnce)
+	waitDecision("unattended self-management", request("oob-auto-safe", "bot::"+askBot.ID+"::auto", "cove automations list"), harness.ApprovalAllowOnce)
+	waitDecision("unattended ask external", request("oob-auto-deny", "bot::"+askBot.ID+"::auto", "rm -rf ./dist"), harness.ApprovalDeny)
+	if len(mgr.BotByID(askBot.ID).Items) != 0 || len(mgr.BotByID(fullBot.ID).Items) != 0 {
+		t.Fatal("unattended out-of-band approvals created interactive Bot items")
+	}
+
+	// Interactive Bot Turn creates a Needs-You card and resolves through the
+	// adapter resolver when the owner clicks Allow/Deny.
+	chatID := askBot.Chats[0].ID
+	decisionCh := request("hook-ap-oob-1", "bot::"+askBot.ID+"::"+chatID, "git push --dry-run")
+	frameUntil(t, tt, "interactive OOB approval card", func() bool {
+		cur := mgr.BotByID(askBot.ID)
+		if cur == nil {
+			return false
+		}
+		for _, item := range cur.Items {
+			if item.HookApprovalID == "hook-ap-oob-1" && strings.Contains(item.Detail, "git push --dry-run") {
+				return true
+			}
+		}
+		return false
+	})
+	if !a.resolveLocalBotApproval("hook-ap-oob-1", false) {
+		t.Fatal("resolveLocalBotApproval did not resolve the out-of-band interaction")
+	}
+	waitDecision("interactive OOB deny", decisionCh, harness.ApprovalDeny)
 }

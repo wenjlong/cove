@@ -240,6 +240,10 @@ type App struct {
 	Runner                    agent.Runner
 	Harnesses                 harness.Registry
 	HostMaintenance           core.HostMaintenance
+	hostHooks                 *agent.HookServer
+	hostHookMu                sync.Mutex
+	oobApprovalMu             sync.Mutex
+	oobApprovalResolvers      map[string]core.OutOfBandInteractionResolver
 	engineDeltaCoalesceWindow time.Duration
 	CLIStatus                 map[agent.Provider]agent.CLIStatus
 	CLIAuth                   map[agent.Provider]agent.AuthStatus
@@ -1428,9 +1432,15 @@ func (a *App) closeLocked() {
 	if eng != nil {
 		// Stop in-flight Engine runs and persist their finalized transcripts
 		// before the final workspace save. Keep the closed Engine available so
-		// presentation/TUI sync still writes through the single writer. The
-		// Engine closes its own loopback hook server.
+		// presentation/TUI sync still writes through the single writer.
 		_ = eng.Close()
+	}
+	a.hostHookMu.Lock()
+	hostHooks := a.hostHooks
+	a.hostHooks = nil
+	a.hostHookMu.Unlock()
+	if hostHooks != nil {
+		_ = hostHooks.Close()
 	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
@@ -2155,9 +2165,9 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 		return
 	}
 	var termEnv []string
-	if hs := a.hookServer(); hs != nil {
+	if hookURL := a.hookThreadURLFor(string(t.Provider), t.ID); hookURL != "" {
 		termEnv = append(termEnv,
-			"COVE_HOOK_URL="+hs.ThreadURL(t.ID),
+			"COVE_HOOK_URL="+hookURL,
 			"COVE_THREAD_ID="+t.ID,
 		)
 	}

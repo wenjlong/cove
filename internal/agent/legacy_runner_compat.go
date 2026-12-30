@@ -87,6 +87,36 @@ func (r *legacyOverlayRegistry) Close(ctx context.Context) error {
 	return r.base.Close(ctx)
 }
 
+func (r *legacyOverlayRegistry) HookServer() *HookServer {
+	if provider, ok := r.base.(interface{ HookServer() *HookServer }); ok {
+		return provider.HookServer()
+	}
+	return nil
+}
+
+func (r *legacyOverlayRegistry) HookURL(threadID string) string {
+	if provider, ok := r.base.(interface{ HookURL(string) string }); ok {
+		return provider.HookURL(threadID)
+	}
+	return ""
+}
+
+func (r *legacyOverlayRegistry) HookURLFor(providerID, threadID string) string {
+	if provider, ok := r.base.(interface{ HookURLFor(string, string) string }); ok {
+		return provider.HookURLFor(providerID, threadID)
+	}
+	return ""
+}
+
+func (r *legacyOverlayRegistry) EnsureHookTransport(port string, handler func(HookEvent)) error {
+	if provider, ok := r.base.(interface {
+		EnsureHookTransport(string, func(HookEvent)) error
+	}); ok {
+		return provider.EnsureHookTransport(port, handler)
+	}
+	return nil
+}
+
 type legacyOverlayAdapter struct {
 	harness.Adapter
 	opts           LegacyOverlayOptions
@@ -296,10 +326,18 @@ func (a *legacyOverlayAdapter) ResolveInteraction(ctx context.Context, ref harne
 		ref = scoped
 	}
 	status, err := a.hub.resolve(ctx, ref, response)
-	if err == nil && status == harness.ResolutionNotFound && a.currentRunner() == nil {
+	if err != nil {
+		return status, err
+	}
+	if status == harness.ResolutionNotFound {
+		if a.currentRunner() != nil {
+			// Legacy test/characterization runners may not install an interactive
+			// resolver; their canonical resolution still succeeded in Engine.
+			return harness.ResolutionAccepted, nil
+		}
 		return a.Adapter.ResolveInteraction(ctx, ref, response)
 	}
-	return status, err
+	return status, nil
 }
 
 func (a *legacyOverlayAdapter) SubscribeInteractions(observer func(harness.InteractionRequest)) func() {

@@ -1004,7 +1004,6 @@ func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Remote Auth Host",
 		Version:   "v0.99.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1406,7 +1405,6 @@ func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
 		PrefsPath: filepath.Join(tmp, "preferences.json"),
 		HostName:  "Remote Distill Host",
 		Version:   "v0.99.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1513,7 +1511,6 @@ func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Remote MCP Host",
 		Version:   "v0.99.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1587,7 +1584,6 @@ func TestRemoteBotsConnectorStatusKeyedByKey(t *testing.T) {
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Remote Status Host",
 		Version:   "v0.99.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)

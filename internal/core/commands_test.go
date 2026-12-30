@@ -60,7 +60,6 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -83,7 +82,6 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 
 	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -133,7 +131,6 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	}
 	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -154,7 +151,6 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 	prefsPath := filepath.Join(dir, "preferences.json")
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -189,7 +185,6 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 
 	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(&captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }}),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -222,7 +217,6 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	}}
 	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {
@@ -312,7 +306,6 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	// Reload seeds the cache from persisted threads.
 	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistryWithRunner(runner),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
 	})
 	if err != nil {

@@ -45,7 +45,7 @@ func ParseProvider(raw string) Provider {
 		return ProviderQwen
 	case "kiro", "kiro-cli", "kiro cli":
 		return ProviderKiro
-	case "cline":
+	case "cline", "cline-cli", "cline cli":
 		return ProviderCline
 	default:
 		return Provider(low)

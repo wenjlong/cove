@@ -31,7 +31,7 @@ func TestHarnessRegistryResolvesRegisteredClaudeAdapter(t *testing.T) {
 			t.Fatalf("Resolve(%q) = %v, %v; want Claude adapter", alias, found, err)
 		}
 	}
-	for _, unknown := range []string{"", "not-a-harness", "codex"} {
+	for _, unknown := range []string{"", "not-a-harness"} {
 		if _, err := reg.Resolve(unknown); !errors.Is(err, harness.ErrUnknownHarness) {
 			t.Fatalf("Resolve(%q) error = %v, want ErrUnknownHarness", unknown, err)
 		}

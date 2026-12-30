@@ -12,8 +12,17 @@ import (
 
 const defaultCommandTrigger = "/"
 
+func (e *Engine) commandCacheProviderKeyLocked(provider string) string {
+	if e != nil && e.harnesses != nil {
+		if adapter, err := resolveHarnessFromRegistry(e.harnesses, provider); err == nil {
+			return string(adapter.ID())
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(provider))
+}
+
 func commandCacheWorktreeKey(provider, worktreePath string) string {
-	p := string(NormalizeProvider(provider))
+	p := strings.ToLower(strings.TrimSpace(provider))
 	wt := strings.TrimSpace(worktreePath)
 	if wt == "" {
 		return ""
@@ -25,7 +34,7 @@ func (e *Engine) recordCachedCommandsLocked(provider, worktreePath string, comma
 	if len(commands) == 0 {
 		return
 	}
-	p := string(NormalizeProvider(provider))
+	p := e.commandCacheProviderKeyLocked(provider)
 	if e.commandsByProvider == nil {
 		e.commandsByProvider = map[string][]agent.SlashCommand{}
 	}
@@ -43,7 +52,7 @@ func (e *Engine) cachedCommandsLocked(provider, worktreePath string) []agent.Sla
 	if e == nil {
 		return nil
 	}
-	p := string(NormalizeProvider(provider))
+	p := e.commandCacheProviderKeyLocked(provider)
 	if key := commandCacheWorktreeKey(p, worktreePath); key != "" {
 		if cmds := e.commandsByWorktree[key]; len(cmds) > 0 {
 			return slices.Clone(cmds)
@@ -87,7 +96,7 @@ func NormalizeCommandTrigger(raw string) string {
 // dispatch. Both mobile clients and the desktop UI consume this list so the
 // catalog stays identical everywhere.
 func EffectiveCommands(provider string, advertised []agent.SlashCommand) []agent.SlashCommand {
-	p := NormalizeProvider(provider)
+	p := agent.ParseProvider(provider)
 	seen := map[string]bool{}
 	out := make([]agent.SlashCommand, 0, len(advertised)+3)
 	add := func(c agent.SlashCommand) {

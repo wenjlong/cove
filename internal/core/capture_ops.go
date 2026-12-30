@@ -10,6 +10,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // ErrSessionAlreadyImported reports that a local CLI session is already linked
@@ -632,10 +633,11 @@ func (e *Engine) ImportExternalThread(ctx context.Context, in ExternalThreadInpu
 	if worktreePath == "" {
 		return Thread{}, errors.New("worktree path is required")
 	}
-	if strings.TrimSpace(in.Provider) == "" {
-		return Thread{}, errors.New("provider is required")
+	adapter, err := e.resolveHarness(in.Provider)
+	if err != nil {
+		return Thread{}, err
 	}
-	provider := NormalizeProvider(in.Provider)
+	provider := adapter.ID()
 	workspace := strings.TrimSpace(in.Workspace)
 	if workspace == "" {
 		workspace = "worktree"
@@ -651,11 +653,17 @@ func (e *Engine) ImportExternalThread(ctx context.Context, in ExternalThreadInpu
 	if title == "" {
 		title = filepath.Base(worktreePath)
 	}
-	modelLabel := firstNonEmptyStr(in.ModelLabel, in.ModelID, agentDisplayLabel(provider))
-	permissionMode := agent.DefaultPermissionMode(provider)
-	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		permissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+	selection, err := e.normalizeThreadSelection(ctx, adapter, harness.CatalogScope{WorkspaceDir: worktreePath}, harness.OptionSelection{
+		Model:          harness.ModelID(strings.TrimSpace(in.ModelID)),
+		Effort:         harness.EffortID(strings.TrimSpace(in.Effort)),
+		PermissionMode: harness.PermissionModeID(strings.TrimSpace(in.PermissionMode)),
+		ServiceTier:    harness.ServiceTierID(strings.TrimSpace(in.ServiceTier)),
+	}, true)
+	if err != nil {
+		return Thread{}, err
 	}
+	modelLabel := firstNonEmptyStr(in.ModelLabel, string(selection.Model), adapter.Display().Label)
+	permissionMode := agent.PermissionMode(selection.PermissionMode)
 	updatedAt := in.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
@@ -676,10 +684,10 @@ func (e *Engine) ImportExternalThread(ctx context.Context, in ExternalThreadInpu
 		Workspace:         workspace,
 		Provider:          string(provider),
 		Model:             modelLabel,
-		ModelID:           strings.TrimSpace(in.ModelID),
-		Effort:            strings.TrimSpace(in.Effort),
-		ServiceTier:       strings.TrimSpace(in.ServiceTier),
-		serviceTier:       strings.TrimSpace(in.ServiceTier),
+		ModelID:           string(selection.Model),
+		Effort:            string(selection.Effort),
+		ServiceTier:       string(selection.ServiceTier),
+		serviceTier:       string(selection.ServiceTier),
 		SessionID:         strings.TrimSpace(in.SessionID),
 		PermissionMode:    permissionMode,
 		Pinned:            in.Pinned,
@@ -738,6 +746,31 @@ func (e *Engine) SyncExternalThread(ctx context.Context, threadID string, in Ext
 	if err := validateExternalIdentity(in.ExternalSource, in.ExternalID); err != nil {
 		return ExternalThreadSyncResult{}, err
 	}
+	e.mu.RLock()
+	pre := e.findThreadLocked(threadID)
+	preProvider, preWorktree := "", ""
+	if pre != nil {
+		preProvider, preWorktree = pre.Provider, pre.WorktreePath
+	}
+	e.mu.RUnlock()
+	if pre == nil {
+		return ExternalThreadSyncResult{}, ErrThreadNotFound
+	}
+	var externalSelection harness.OptionSelection
+	if strings.TrimSpace(in.ModelID) != "" || strings.TrimSpace(in.Effort) != "" || strings.TrimSpace(in.ServiceTier) != "" {
+		adapter, resolveErr := e.resolveHarness(preProvider)
+		if resolveErr != nil {
+			return ExternalThreadSyncResult{}, resolveErr
+		}
+		externalSelection, resolveErr = normalizeHarnessSelection(ctx, adapter, harness.CatalogScope{WorkspaceDir: preWorktree}, harness.OptionSelection{
+			Model:       harness.ModelID(strings.TrimSpace(in.ModelID)),
+			Effort:      harness.EffortID(strings.TrimSpace(in.Effort)),
+			ServiceTier: harness.ServiceTierID(strings.TrimSpace(in.ServiceTier)),
+		})
+		if resolveErr != nil {
+			return ExternalThreadSyncResult{}, resolveErr
+		}
+	}
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -774,18 +807,18 @@ func (e *Engine) SyncExternalThread(ctx context.Context, threadID string, in Ext
 		changed = true
 	}
 	if th.ModelID == "" && strings.TrimSpace(in.ModelID) != "" {
-		th.ModelID = strings.TrimSpace(in.ModelID)
+		th.ModelID = string(externalSelection.Model)
 		if th.Model == "" {
 			th.Model = firstNonEmptyStr(in.ModelLabel, th.ModelID)
 		}
 		changed = true
 	}
 	if th.Effort == "" && strings.TrimSpace(in.Effort) != "" {
-		th.Effort = strings.TrimSpace(in.Effort)
+		th.Effort = string(externalSelection.Effort)
 		changed = true
 	}
 	if th.ServiceTier == "" && strings.TrimSpace(in.ServiceTier) != "" {
-		th.ServiceTier = strings.TrimSpace(in.ServiceTier)
+		th.ServiceTier = string(externalSelection.ServiceTier)
 		th.serviceTier = th.ServiceTier
 		changed = true
 	}
@@ -854,10 +887,11 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 	if sessionID == "" {
 		return Thread{}, errors.New("session id is required")
 	}
-	if strings.TrimSpace(in.Provider) == "" {
-		return Thread{}, errors.New("provider is required")
+	adapter, err := e.resolveHarness(in.Provider)
+	if err != nil {
+		return Thread{}, err
 	}
-	provider := NormalizeProvider(in.Provider)
+	provider := adapter.ID()
 	msgs := MessagesFromSessionTurns(in.Turns)
 	if len(msgs) == 0 {
 		return Thread{}, errors.New("session transcript is empty")
@@ -878,11 +912,16 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 	if title == "" {
 		title = "Session"
 	}
-	modelLabel := firstNonEmptyStr(in.ModelLabel, in.ModelID, agentDisplayLabel(provider))
-	permissionMode := agent.DefaultPermissionMode(provider)
-	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		permissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+	selection, err := e.normalizeThreadSelection(ctx, adapter, harness.CatalogScope{}, harness.OptionSelection{
+		Model:          harness.ModelID(strings.TrimSpace(in.ModelID)),
+		Effort:         harness.EffortID(strings.TrimSpace(in.Effort)),
+		PermissionMode: harness.PermissionModeID(strings.TrimSpace(in.PermissionMode)),
+	}, true)
+	if err != nil {
+		return Thread{}, err
 	}
+	modelLabel := firstNonEmptyStr(in.ModelLabel, string(selection.Model), adapter.Display().Label)
+	permissionMode := agent.PermissionMode(selection.PermissionMode)
 	updatedAt := in.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
@@ -897,8 +936,8 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 		Workspace:      "quick",
 		Provider:       string(provider),
 		Model:          modelLabel,
-		ModelID:        strings.TrimSpace(in.ModelID),
-		Effort:         strings.TrimSpace(in.Effort),
+		ModelID:        string(selection.Model),
+		Effort:         string(selection.Effort),
 		SessionID:      sessionID,
 		ImportedDir:    importedDir,
 		PermissionMode: permissionMode,
@@ -917,7 +956,11 @@ func (e *Engine) ImportLocalSession(ctx context.Context, in LocalSessionImportIn
 		return Thread{}, errors.New("thread already exists")
 	}
 	for _, existing := range e.threads {
-		if NormalizeProvider(existing.Provider) == provider && strings.TrimSpace(existing.SessionID) == sessionID {
+		existingID := existing.Provider
+		if a, resolveErr := resolveHarnessFromRegistry(e.harnesses, existing.Provider); resolveErr == nil {
+			existingID = string(a.ID())
+		}
+		if existingID == string(provider) && strings.TrimSpace(existing.SessionID) == sessionID {
 			e.mu.Unlock()
 			return Thread{}, ErrSessionAlreadyImported
 		}

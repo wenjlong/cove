@@ -12,6 +12,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 )
 
 func TestCoreUpgradePolicy(t *testing.T) {
@@ -64,7 +65,7 @@ func TestOnlyIdleManagedCoreAcceptsUpgrade(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		host, err := startResident(core.Options{PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{manual: manual, addr: "127.0.0.1:0"})
+		host, err := startResident(core.Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{manual: manual, addr: "127.0.0.1:0"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +125,7 @@ func TestPrepareUpdateWaitsForManagedService(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, _ := NewAuthStore("")
-	host, err := startResident(core.Options{PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{})
+	host, err := startResident(core.Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestPrepareUpdateWaitsForDetachingDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, _ := NewAuthStore("")
-	host, err := startResident(core.Options{PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{})
+	host, err := startResident(core.Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +224,7 @@ func TestPrepareUpdateActiveRunsAndStopRuns(t *testing.T) {
 	}
 	auth, _ := NewAuthStore("")
 	runner := &approvalRunner{ready: make(chan struct{})}
-	host, err := startResident(core.Options{PrefsPath: path, Version: "v1.0.0"}, auth, runner, lock, startup{})
+	host, err := startResident(core.Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Version: "v1.0.0"}, auth, runner, lock, startup{})
 	if err != nil {
 		t.Fatal(err)
 	}

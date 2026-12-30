@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/bots"
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 )
 
 func TestBotsAdminScopeBoundaries(t *testing.T) {
@@ -172,7 +173,7 @@ func TestPairingRateLimit(t *testing.T) {
 }
 
 func TestQueryTokenRestrictedToStreams(t *testing.T) {
-	eng, err := core.NewEngine(core.Options{})
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry()})
 	if err != nil {
 		t.Fatal(err)
 	}

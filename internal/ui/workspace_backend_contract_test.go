@@ -20,6 +20,7 @@ import (
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
+	"cove/internal/harnessfixture"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -234,7 +235,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		t.Fatal(err)
 	}
 	runner := newWBContractRunner()
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:              prefsPath,
 		HostName:               "Contract Engine",
 		Version:                "0.0.1-test",

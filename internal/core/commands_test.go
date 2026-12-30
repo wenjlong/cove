@@ -9,6 +9,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harnessfixture"
 )
 
 func TestEffectiveCommandsBuiltinsSkillsTriggersAndDedupe(t *testing.T) {
@@ -105,7 +106,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 		}})
 		emit(agent.Event{Kind: agent.EventDone})
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                runner,
 		DisableHookServer:     true,
@@ -129,7 +130,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
@@ -180,7 +181,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 	if err := config.SaveIndex(prefsPath, loaded); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := NewEngine(Options{
+	legacy, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
@@ -202,7 +203,7 @@ func TestEnginePersistsCommandsAndContextUsageAcrossReload(t *testing.T) {
 func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, "preferences.json")
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
@@ -238,7 +239,7 @@ func TestEngineContextFallbackMergesPartialMessageUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewEngine(Options{
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                &captureRunner{onStart: func(_ agent.RunRequest, emit func(agent.Event)) { emit(agent.Event{Kind: agent.EventDone}) }},
 		DisableHookServer:     true,
@@ -272,7 +273,7 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 		}
 		emit(agent.Event{Kind: agent.EventDone})
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                runner,
 		DisableHookServer:     true,
@@ -359,7 +360,7 @@ func TestEngineCachesDiscoveredCommandsForNewThreadsWithoutMutatingRawList(t *te
 	}
 
 	// Reload seeds the cache from persisted threads.
-	reloaded, err := NewEngine(Options{
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Runner:                runner,
 		DisableHookServer:     true,

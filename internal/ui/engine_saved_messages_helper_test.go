@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/harnessfixture"
 )
 
 // savedMessagesForTest routes a UI thread through the real *core.Engine
@@ -21,7 +22,7 @@ func savedMessagesForTest(t *testing.T, a *App, th *Thread) []config.SavedMessag
 		th = &cp
 	}
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,

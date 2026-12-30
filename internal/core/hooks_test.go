@@ -9,6 +9,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harnessfixture"
 )
 
 func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
@@ -23,7 +24,7 @@ func TestEngineOwnsTurnRequestAndIsolatesHookMutations(t *testing.T) {
 		beforeSaw agent.RunRequest
 		startSaw  agent.RunRequest
 	)
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                 runner,
 		DisableHookServer:      true,
 		DisableStartupRefresh:  true,
@@ -142,7 +143,7 @@ func TestEngineDomainHooksObserveImmutableSnapshots(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -283,7 +284,7 @@ func TestEngineCodexGoalAndSlashCommandRequestRules(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +450,7 @@ func TestQueuedAutoDrainRunsAfterTurnAndFinishHookBeforeNextTurn(t *testing.T) {
 	recordLocked := func(step string) {
 		order = append(order, step)
 	}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -538,7 +539,7 @@ func TestEngineTurnFinishHookObservesCancelOnce(t *testing.T) {
 		var once sync.Once
 		return agent.NewRunHandle(func() { once.Do(func() { close(done) }) }, done), nil
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,
@@ -585,7 +586,7 @@ func TestEngineGoalEventUpdatesThreadGoalForMatchingSession(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		Runner:                runner,
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,

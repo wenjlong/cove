@@ -1,6 +1,10 @@
 package coveui
 
-import "cove/internal/core"
+import (
+	"cove/internal/agent"
+	"cove/internal/core"
+	"cove/internal/hostmaint"
+)
 
 // ensureEngine lazily constructs the desktop App's canonical *core.Engine,
 // sharing the EventBus and wiring desktop-specific capabilities as optional
@@ -38,6 +42,20 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 	initialPrefs := a.engineInitialPrefs()
 	a.hydratePrefs = nil
 	bus := a.ensureRemoteBus()
+	harnesses := a.Harnesses
+	hostMaintenance := a.HostMaintenance
+	if harnesses == nil {
+		registryOpts := agent.RegistryOptions{}
+		if runner, ok := a.Runner.(*agent.ExecRunner); ok {
+			registryOpts.Runner = runner
+		}
+		harnesses = agent.NewHarnessRegistry(registryOpts)
+		a.Harnesses = harnesses
+		if hostMaintenance == nil {
+			hostMaintenance = hostmaint.New()
+			a.HostMaintenance = hostMaintenance
+		}
+	}
 	eng, err := core.NewEngine(core.Options{
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
@@ -45,6 +63,8 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
 		DisableDefaultRunner:   a.Runner == nil,
+		Harnesses:              harnesses,
+		HostMaintenance:        hostMaintenance,
 		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,
 		HookPort:               a.HookPort,

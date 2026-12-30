@@ -243,6 +243,99 @@ func (f *Fake) Status(context.Context) harness.Status { return f.InstallStatus }
 
 func (f *Fake) Capabilities() harness.Capabilities { return f.Caps }
 
+// NormalizeOptions implements harness.OptionNormalizer using the fake
+// adapter's catalog and legacy alias maps.
+func (f *Fake) NormalizeOptions(ctx context.Context, scope harness.CatalogScope, in harness.OptionSelection) (harness.OptionSelection, error) {
+	if err := contextErr(ctx); err != nil {
+		return harness.OptionSelection{}, err
+	}
+	if f.CatalogErr != nil {
+		return harness.OptionSelection{}, f.CatalogErr
+	}
+	normalized := in
+	normalized.Model = harness.ModelID(strings.TrimSpace(string(in.Model)))
+	normalized.Effort = harness.EffortID(strings.TrimSpace(string(in.Effort)))
+	normalized.PermissionMode = harness.PermissionModeID(strings.TrimSpace(string(in.PermissionMode)))
+	normalized.ServiceTier = harness.ServiceTierID(strings.TrimSpace(string(in.ServiceTier)))
+	normalized.ContextWindow = harness.ContextWindowID(strings.TrimSpace(string(in.ContextWindow)))
+	normalized.LegacyMode = nil
+	if normalized.Model != "" {
+		id, ok := normalizeID(string(normalized.Model), f.LegacyModels, func(id harness.ModelID) bool {
+			return catalogHasModel(f.CatalogData, id)
+		})
+		if !ok {
+			return harness.OptionSelection{}, harness.ErrInvalidOption
+		}
+		normalized.Model = id
+	}
+	if normalized.Effort != "" {
+		id, ok := normalizeID(string(normalized.Effort), f.LegacyEfforts, func(id harness.EffortID) bool {
+			return catalogHasEffort(f.CatalogData, normalized.Model, id)
+		})
+		if !ok {
+			return harness.OptionSelection{}, harness.ErrInvalidOption
+		}
+		normalized.Effort = id
+	}
+	modeRaw := string(normalized.PermissionMode)
+	if modeRaw == "" && in.LegacyMode != nil {
+		modeRaw = f.legacyPermissionMode(*in.LegacyMode)
+	}
+	if modeRaw != "" {
+		id, ok := normalizeID(modeRaw, f.LegacyPermissionModes, func(id harness.PermissionModeID) bool {
+			return catalogHasPermissionMode(f.CatalogData, id)
+		})
+		if !ok {
+			return harness.OptionSelection{}, harness.ErrInvalidOption
+		}
+		normalized.PermissionMode = id
+	}
+	if normalized.ServiceTier != "" {
+		id, ok := normalizeID(string(normalized.ServiceTier), f.LegacyServiceTiers, func(id harness.ServiceTierID) bool {
+			return catalogHasServiceTier(f.CatalogData, id)
+		})
+		if !ok {
+			return harness.OptionSelection{}, harness.ErrInvalidOption
+		}
+		normalized.ServiceTier = id
+	}
+	if normalized.ContextWindow != "" {
+		id, ok := normalizeID(string(normalized.ContextWindow), f.LegacyContextWindows, func(id harness.ContextWindowID) bool {
+			return catalogHasContextWindow(f.CatalogData, id)
+		})
+		if !ok {
+			return harness.OptionSelection{}, harness.ErrInvalidOption
+		}
+		normalized.ContextWindow = id
+	}
+	return normalized, nil
+}
+
+func (f *Fake) legacyPermissionMode(legacy int) string {
+	if legacy == 0 {
+		for _, option := range f.CatalogData.PermissionModes {
+			if option.Default {
+				return string(option.ID)
+			}
+		}
+		if len(f.CatalogData.PermissionModes) > 0 {
+			return string(f.CatalogData.PermissionModes[0].ID)
+		}
+		return ""
+	}
+	if legacy == 2 {
+		for _, option := range f.CatalogData.PermissionModes {
+			if option.ReadOnly || option.ID == "plan" {
+				return string(option.ID)
+			}
+		}
+	}
+	if len(f.CatalogData.PermissionModes) > 0 {
+		return string(f.CatalogData.PermissionModes[0].ID)
+	}
+	return ""
+}
+
 func (f *Fake) Catalog(ctx context.Context, scope harness.CatalogScope) (harness.Catalog, error) {
 	if err := contextErr(ctx); err != nil {
 		return harness.Catalog{}, err
@@ -752,6 +845,15 @@ func normalizeID[T ~string](raw string, legacy map[string]T, valid func(T) bool)
 		}
 		var zero T
 		return zero, false
+	}
+	for alias, canonical := range legacy {
+		if strings.EqualFold(alias, raw) {
+			if valid(canonical) {
+				return canonical, true
+			}
+			var zero T
+			return zero, false
+		}
 	}
 	id := T(raw)
 	if !valid(id) {

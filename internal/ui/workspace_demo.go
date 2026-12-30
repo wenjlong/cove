@@ -661,9 +661,9 @@ func demoModelLabel(provider agent.Provider, modelID, label, fallback string) st
 
 func applyDemoThreadModel(th *core.Thread, in threadModelSelection) bool {
 	changed := false
-	provider := core.NormalizeProvider(th.Provider)
+	provider := agent.ParseProvider(th.Provider)
 	if raw := strings.TrimSpace(in.Provider); raw != "" {
-		next := core.NormalizeProvider(raw)
+		next := agent.ParseProvider(raw)
 		if next != provider {
 			provider = next
 			th.Provider = string(provider)
@@ -785,7 +785,7 @@ func (w *demoWorkspaceAdapter) SetThreadPermission(_ context.Context, threadID, 
 	if !ok {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
-	next := agent.NormalizePermissionMode(core.NormalizeProvider(th.Provider), core.ParsePermissionMode(mode))
+	next := agent.NormalizePermissionMode(agent.ParseProvider(th.Provider), core.ParsePermissionMode(mode))
 	if th.PermissionMode != next {
 		th.PermissionMode = next
 		w.threads[threadID] = th
@@ -802,7 +802,7 @@ func applyDemoThreadSessionLocked(th *core.Thread, sessionID string, forkPending
 	changed := false
 	if th.SessionID != sessionID {
 		prev := th.SessionID
-		provider := core.NormalizeProvider(th.Provider)
+		provider := agent.ParseProvider(th.Provider)
 		th.SessionID = sessionID
 		if prev != "" && provider != agent.ProviderPi && provider != agent.ProviderZCode {
 			th.AvailableCommands = nil
@@ -885,7 +885,7 @@ func (w *demoWorkspaceAdapter) SetThreadGoal(_ context.Context, threadID string,
 		cp.ID = strings.TrimSpace(cp.ID)
 		cp.Objective = strings.TrimSpace(cp.Objective)
 		cp.Status = strings.TrimSpace(cp.Status)
-		provider := core.NormalizeProvider(th.Provider)
+		provider := agent.ParseProvider(th.Provider)
 		if prev := th.Goal; prev != nil && prev.ID == cp.ID && prev.Objective == cp.Objective &&
 			cp.TimeUsedSeconds == 0 && (provider == agent.ProviderClaude || provider == agent.ProviderOpenCode) {
 			cp.TimeUsedSeconds = prev.TimeUsedSeconds
@@ -964,7 +964,7 @@ func contextWindowConfigEqual(a, b *agent.ContextWindowConfig) bool {
 
 func applyDemoThreadSessionConfig(th *core.Thread, in agent.SessionConfig) bool {
 	changed := false
-	provider := core.NormalizeProvider(th.Provider)
+	provider := agent.ParseProvider(th.Provider)
 	if choices := agent.WorkspacePermissions(provider, in.Modes); len(choices) > 0 {
 		perms := core.ConvertPermissions(choices, func(key string) string { return key })
 		if len(th.Permissions) != len(perms) {
@@ -2408,7 +2408,7 @@ func (w *demoWorkspaceAdapter) SyncTUISession(ctx context.Context, threadID stri
 
 func demoExternalThreadFromInput(in core.ExternalThreadInput, id string) core.Thread {
 	worktreePath := strings.TrimSpace(in.WorktreePath)
-	provider := core.NormalizeProvider(in.Provider)
+	provider := agent.ParseProvider(in.Provider)
 	workspace := strings.TrimSpace(in.Workspace)
 	if workspace == "" {
 		workspace = "worktree"
@@ -2602,7 +2602,7 @@ func (w *demoWorkspaceAdapter) ImportLocalSession(ctx context.Context, in core.L
 	if strings.TrimSpace(in.Provider) == "" {
 		return core.Thread{}, errors.New("provider is required")
 	}
-	provider := core.NormalizeProvider(in.Provider)
+	provider := agent.ParseProvider(in.Provider)
 	msgs := core.MessagesFromSessionTurns(in.Turns)
 	if len(msgs) == 0 {
 		return core.Thread{}, errors.New("session transcript is empty")
@@ -2667,7 +2667,7 @@ func (w *demoWorkspaceAdapter) ImportLocalSession(ctx context.Context, in core.L
 		return core.Thread{}, errors.New("thread already exists")
 	}
 	for _, existing := range w.threads {
-		if core.NormalizeProvider(existing.Provider) == provider && strings.TrimSpace(existing.SessionID) == sessionID {
+		if agent.ParseProvider(existing.Provider) == provider && strings.TrimSpace(existing.SessionID) == sessionID {
 			return core.Thread{}, core.ErrSessionAlreadyImported
 		}
 	}

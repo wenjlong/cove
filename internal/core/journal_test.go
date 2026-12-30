@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harnessfixture"
 )
 
 type syntheticJournal struct {
@@ -152,7 +153,7 @@ func TestJournalRefreshesApprovalQuestionAndSteerFramesFromReplay(t *testing.T) 
 		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventDone}})
 	}
 
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
 		DisableDefaultRunner:  true,
@@ -248,7 +249,7 @@ func TestJournalSteerActionAndLocalTranscriptMatchForegroundSteer(t *testing.T) 
 		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "after steer"}})
 		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventDone}})
 	}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
 		DisableDefaultRunner:  true,
@@ -296,7 +297,7 @@ func TestJournalCancelSendsCancelActionAndKeepsTranscriptReady(t *testing.T) {
 		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "working"}})
 		<-release
 	}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		Journal:               journal,
 		DisableDefaultRunner:  true,
@@ -367,7 +368,7 @@ func TestJournalNewTurnsRequirePreferenceWhileRecoveryStillUsesJournal(t *testin
 		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "recovered"}})
 		emit(JournalEvent{Agent: &agent.Event{Kind: agent.EventDone}})
 	}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             prefsPath,
 		Journal:               journal,
 		Runner:                runner,

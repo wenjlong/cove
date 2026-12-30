@@ -74,7 +74,7 @@ func (e *Engine) buildTurnRequest(th *Thread, userMsg Message, in SendMessageInp
 		prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), prompt)
 	}
 	prompt, images, files := AttachmentPrompt(prompt, attachments)
-	provider := NormalizeProvider(th.Provider)
+	provider := agent.Provider(th.Provider)
 	pendingGoal := GoalControlKey(provider, th.Goal != nil, prompt)
 	prompt = ExpandSlashCommandPrompt(provider, th.AvailableCommands, prompt)
 	if in.Handoff != nil {
@@ -94,7 +94,7 @@ func (e *Engine) buildTurnRequest(th *Thread, userMsg Message, in SendMessageInp
 		Model:                  th.ModelID,
 		Effort:                 th.Effort,
 		ServiceTier:            firstNonEmptyStr(th.serviceTier, th.ServiceTier),
-		Mode:                   agent.NormalizePermissionMode(provider, th.PermissionMode),
+		Mode:                   agent.PermissionMode(th.PermissionMode),
 		ThreadID:               th.ID,
 		SessionCacheGeneration: e.sessionCacheGeneration + th.CacheGeneration,
 		ContextWindow:          th.ContextWindowID,

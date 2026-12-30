@@ -13,6 +13,7 @@ import (
 	"cove/internal/core"
 	"cove/internal/remote"
 
+	"cove/internal/harnessfixture"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -252,7 +253,7 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 			app, tt := newHeadlessApp(tc.dark, tc.locale)
 
 			tmp := t.TempDir()
-			eng, err := core.NewEngine(core.Options{
+			eng, err := core.NewEngine(core.Options{Harnesses: harnessfixture.NewRegistry(),
 				PrefsPath: filepath.Join(tmp, "prefs.json"),
 				HostName:  "Remote Auth Studio",
 				Version:   "v0.99.0",

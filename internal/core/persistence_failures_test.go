@@ -10,6 +10,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harnessfixture"
 )
 
 func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (*Engine, *atomic.Int64, *atomic.Int64) {
@@ -21,7 +22,7 @@ func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
 		DisableHookServer:     true,
 		DisableStartupRefresh: true,

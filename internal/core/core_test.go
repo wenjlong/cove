@@ -17,6 +17,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/harnessfixture"
 	"cove/internal/i18n"
 )
 
@@ -189,7 +190,7 @@ func TestHeadlessPreservesSpeed(t *testing.T) {
 func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
 	strPtr := func(v string) *string { return &v }
 	runner := &fakeRunner{}
-	e, err := NewEngine(Options{
+	e, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
 		HookPort:  "0",
 		Runner:    runner,
@@ -462,7 +463,7 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 	}
 
 	prefsPath := filepath.Join(tmp, "cove", "preferences.json")
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:     prefsPath,
 		HostName:      "Test Mini",
 		TailscaleHost: "test-mini.tail.ts.net",
@@ -546,7 +547,7 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 
 func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
 	runner := &fakeRunner{}
-	eng, err := NewEngine(Options{PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0", Runner: runner})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0", Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +587,7 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	}
 	initTempGitRepo(t, repoDir)
 
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "cove", "preferences.json"),
 		HostName:  "Test Host",
 		Version:   "v0.5.0",
@@ -609,22 +610,26 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 			t.Fatalf("agent[%d] = %q, want %q", i, snap.Agents[i].ID, id)
 		}
 	}
-	if got := NormalizeProvider(" MiMoCode "); got != "mimocode" {
-		t.Fatalf("NormalizeProvider(MiMoCode) = %q", got)
-	}
+	registry := harnessfixture.NewRegistry()
 	for raw, want := range map[string]string{
-		" factory-droid ":    "droid",
-		" OMP ":              "ohmypi",
+		"MiMoCode":           "mimocode",
+		"factory-droid":      "droid",
+		"OMP":                "ohmypi",
 		"ohmypi":             "ohmypi",
-		" CodeBuddy ":        "codebuddy",
+		"CodeBuddy":          "codebuddy",
 		"GitHub Copilot CLI": "copilot",
 		"Qwen Code":          "qwen",
 		"kiro-cli":           "kiro",
 		"Cline":              "cline",
-		" Cursor-Agent ":     "cursor",
+		"Cursor-Agent":       "cursor",
 	} {
-		if got := string(NormalizeProvider(raw)); got != want {
-			t.Errorf("NormalizeProvider(%q) = %q, want %q", raw, got, want)
+		adapter, err := registry.Resolve(strings.ToLower(strings.TrimSpace(raw)))
+		if err != nil {
+			t.Errorf("Resolve(%q): %v", raw, err)
+			continue
+		}
+		if got := string(adapter.ID()); got != want {
+			t.Errorf("Resolve(%q) = %q, want %q", raw, got, want)
 		}
 	}
 
@@ -695,7 +700,7 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	if err := config.Save(prefsPath, prefs); err != nil {
 		t.Fatal(err)
 	}
-	e, err := NewEngine(Options{PrefsPath: prefsPath})
+	e, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: prefsPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,7 +781,7 @@ func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
 			return true
 		}), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +820,7 @@ func TestRemoteQuestionDisappearsOnStop(t *testing.T) {
 		emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-question", Questions: []agent.QuestionItem{{Prompt: "Which color?"}}})
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +860,7 @@ func TestStoppedTurnCannotTakeOverNewTurnWhileStarting(t *testing.T) {
 		emit(agent.Event{Kind: agent.EventSession, SessionID: "current-session"})
 		return agent.NewRunHandle(closeNew, newFinished), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -909,7 +914,7 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -950,7 +955,7 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{PrefsPath: path, Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,7 +975,7 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := NewEngine(Options{PrefsPath: path, Runner: runner})
+	reloaded, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: path, Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,7 +1007,7 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 		started <- turn{req, ctx, finish}
 		return agent.NewRunHandle(finish, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1077,7 +1082,7 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 
 func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 	runner := &fakeRunner{}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1102,7 +1107,7 @@ func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	ctx := context.Background()
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
-	eng, err := NewEngine(Options{PrefsPath: prefsPath, Runner: &fakeRunner{}})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: prefsPath, Runner: &fakeRunner{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1196,7 +1201,7 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		started <- runControl{emit: emit, finish: finish}
 		return agent.NewRunHandle(finish, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1298,7 +1303,7 @@ func TestAsyncQuestionQueuesWithoutBlocking(t *testing.T) {
 		emit(agent.Event{Kind: agent.EventQuestions, AsyncQuestionID: "mock-async", Questions: []agent.QuestionItem{{Prompt: "Mock color?", Options: []agent.QuestionOption{{Label: "Blue"}}}}})
 		return agent.NewRunHandle(func() {}, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1335,7 +1340,7 @@ func TestAsyncQuestionExpiresOnNextTurn(t *testing.T) {
 		close(done)
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1448,7 +1453,7 @@ func TestEnginePreservesExternalSyncMetadataOnPersist(t *testing.T) {
 		t.Fatalf("SaveIndex: %v", err)
 	}
 
-	eng, err := NewEngine(Options{PrefsPath: prefsPath})
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), PrefsPath: prefsPath})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -1538,7 +1543,7 @@ func TestEngineEventApprovalExtractsToolNameFromProducerFields(t *testing.T) {
 
 func TestEngineHookPreToolUseCaseInsensitiveAndNoDeadlock(t *testing.T) {
 	tmp := t.TempDir()
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "preferences.json"),
 		HookPort:  "0",
 	})
@@ -1670,7 +1675,7 @@ func TestEngineEventErrorCancelsPendingAndLateQuestionResponders(t *testing.T) {
 		}()
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1709,7 +1714,7 @@ func TestEngineEmptyQuestionRequestDeclined(t *testing.T) {
 		}()
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1744,7 +1749,7 @@ func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
 		}()
 		return agent.NewRunHandle(nil, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(), Runner: runner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1798,7 +1803,7 @@ func TestDeleteThreadRemovesSiblingViaSymlinkedWorktreePath(t *testing.T) {
 	run("config", "user.name", "Test")
 	run("commit", "--allow-empty", "-m", "initial")
 
-	engine, err := NewEngine(Options{
+	engine, err := NewEngine(Options{Harnesses: harnessfixture.NewRegistry(),
 		PrefsPath:            filepath.Join(t.TempDir(), "prefs.json"),
 		DisableDefaultRunner: true,
 	})

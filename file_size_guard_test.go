@@ -63,7 +63,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/bots/control_cli_test.go":                       1149,
 	"internal/bots/control_server.go":                         823,
 	"internal/bots/observability_test.go":                     901,
-	"internal/bots/runtime.go":                                4193,
 	"internal/bots/turn.go":                                   1015,
 	"internal/bots/turn_test.go":                              1293,
 	"internal/bots/types.go":                                  2438,
@@ -131,7 +130,17 @@ var fileLineAllowlist = map[string]int{
 // lands so parallel branches avoid merge conflicts.
 var splitTargetByteFiles = map[string][]string{
 	// Ticket #79: internal/bots/runtime.go split outputs.
-	"internal/bots/runtime.go": {},
+	"internal/bots/runtime.go": {
+		"internal/bots/runtime.go",
+		"internal/bots/runtime_automations.go",
+		"internal/bots/runtime_bot.go",
+		"internal/bots/runtime_connectors.go",
+		"internal/bots/runtime_groups.go",
+		"internal/bots/runtime_inbound.go",
+		"internal/bots/runtime_mcp.go",
+		"internal/bots/runtime_memory.go",
+		"internal/bots/runtime_messages.go",
+	},
 
 	// Ticket #80: internal/core/engine.go split outputs.
 	"internal/core/engine.go": {},

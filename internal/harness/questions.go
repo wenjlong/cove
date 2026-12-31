@@ -625,3 +625,12 @@ func updateFenceState(line string, fenceChar *byte, fenceLen *int) {
 		*fenceLen = 0
 	}
 }
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}

@@ -22,9 +22,7 @@ const harnessPackageImport = "cove/internal/harness"
 // repository. This is a strict one-way set: never add new entries; remove each
 // entry as soon as the corresponding file is deleted or renamed.
 var legacySourceFileAllowlist = map[string]bool{
-	"internal/harness/legacy_questions.go":   true,
 	"internal/harness/legacy_text_blocks.go": true,
-	"internal/harness/legacy_tools.go":       true,
 	"internal/harness/legacy_turn_stream.go": true,
 	"internal/harness/legacy_types.go":       true,
 	"internal/remote/legacy_runs.go":         true,

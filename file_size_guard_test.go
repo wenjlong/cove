@@ -81,7 +81,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/remote/bots_attachments.go":                     1076,
 	"internal/remote/server.go":                               884,
 	"internal/ui/agent_update.go":                             1066,
-	"internal/ui/app.go":                                      3859,
 	"internal/ui/app_test.go":                                 5847,
 	"internal/ui/bots.go":                                     3941,
 	"internal/ui/bots_host_contract_test.go":                  938,
@@ -137,7 +136,16 @@ var splitTargetByteFiles = map[string][]string{
 	"internal/core/engine.go": {},
 
 	// Ticket #81: internal/ui/app.go split outputs.
-	"internal/ui/app.go": {},
+	"internal/ui/app.go": {
+		"internal/ui/app.go",
+		"internal/ui/app_actions.go",
+		"internal/ui/app_cleanup.go",
+		"internal/ui/app_messages.go",
+		"internal/ui/app_persistence.go",
+		"internal/ui/app_thread_create.go",
+		"internal/ui/app_view.go",
+		"internal/ui/app_worktree_modals.go",
+	},
 
 	// Ticket #82: internal/ui/bots.go split outputs.
 	"internal/ui/bots.go": {},

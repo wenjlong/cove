@@ -18,20 +18,15 @@ import (
 
 const harnessPackageImport = "cove/internal/harness"
 
-// legacySourceFileAllowlist locks the remaining legacy_*.go files across the
-// repository. This is a strict one-way set: never add new entries; remove each
-// entry as soon as the corresponding file is deleted or renamed.
-var legacySourceFileAllowlist = map[string]bool{
-	"internal/harness/legacy_text_blocks.go": true,
-	"internal/harness/legacy_turn_stream.go": true,
-	"internal/harness/legacy_types.go":       true,
-}
+// legacySourceFileAllowlist locks any legacy_*.go files across the repository.
+// It is empty by design; do not add new legacy_*.go files.
+var legacySourceFileAllowlist = map[string]bool{}
 
 // harnessLegacyRefAllowlist is a strict one-way ratchet of per-file references
 // to harness.Legacy* symbols (LegacyEvent, LegacyEventKind,
 // LegacyApprovalDecision, and their constants) across production code, tests,
-// and type-alias re-exports. Counts may only decrease: tighten or delete
-// entries whenever references are removed; never add files or raise counts.
+// and type-alias re-exports. It is empty by design; do not reference
+// harness.Legacy* symbols.
 var harnessLegacyRefAllowlist = map[string]int{}
 
 func TestLegacyCompatGuard(t *testing.T) {

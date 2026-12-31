@@ -12,6 +12,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/core"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo/ui"
@@ -51,8 +52,8 @@ func (s *scriptedJournal) Watch(ctx context.Context, id string, emit func(remote
 	if s.watchFn != nil {
 		return s.watchFn(ctx, id, emit)
 	}
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "journal reply"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "journal reply"}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 	return nil
 }
 
@@ -108,17 +109,17 @@ func TestBackgroundJournalSteerUsesEngineLifecycle(t *testing.T) {
 			finish := make(chan struct{})
 			client := &scriptedJournal{
 				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "first"}})
 					select {
 					case action := <-steerActions:
 						emit(remote.DesktopEvent{Steered: &remote.DesktopSteer{ID: action.Steer.ID, Text: action.Steer.Text}})
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "after steer"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "after steer"}})
 					select {
 					case <-finish:
-						emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+						emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 						return nil
 					case <-ctx.Done():
 						return ctx.Err()
@@ -200,10 +201,10 @@ func TestBackgroundJournalStructuredQuestionUsesEngineLifecycle(t *testing.T) {
 			finish := make(chan struct{})
 			client := &scriptedJournal{
 				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Pick one."}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "Pick one."}})
 					emit(remote.DesktopEvent{
-						Agent: &agent.Event{
-							Kind:       agent.EventQuestions,
+						Agent: &core.JournalAgentEvent{
+							Kind:       core.JournalEventQuestions,
 							QuestionID: "journal-question",
 							Questions: []agent.QuestionItem{{
 								Prompt: "Which shape?", Required: true,
@@ -220,10 +221,10 @@ func TestBackgroundJournalStructuredQuestionUsesEngineLifecycle(t *testing.T) {
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " follow-up"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: " follow-up"}})
 					select {
 					case <-finish:
-						emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+						emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 						return nil
 					case <-ctx.Done():
 						return ctx.Err()
@@ -315,18 +316,21 @@ func TestBackgroundJournalAsyncQuestionFollowsEngineQueue(t *testing.T) {
 				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
 					watchCalls++
 					if watchCalls == 1 {
-						emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text}})
-						emit(remote.DesktopEvent{Agent: &ev})
+						emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "Preview ready.\n\n" + ev.Text}})
+						emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{
+							Kind: core.JournalEventQuestions, AsyncQuestionID: ev.AsyncQuestionID, Text: ev.Text,
+							Questions: ev.Questions,
+						}})
 						select {
 						case <-finish:
-							emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+							emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 							return nil
 						case <-ctx.Done():
 							return ctx.Err()
 						}
 					}
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "follow-up done"}})
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "follow-up done"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 					return nil
 				},
 			}
@@ -386,7 +390,7 @@ func TestBackgroundJournalCancellationUsesEngineCancel(t *testing.T) {
 			started := make(chan struct{})
 			client := &scriptedJournal{
 				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "working"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "working"}})
 					close(started)
 					<-ctx.Done()
 					return ctx.Err()
@@ -444,8 +448,8 @@ func TestBackgroundJournalRecoveryAndResubmission(t *testing.T) {
 			prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 			first := &scriptedJournal{
 				watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
-					emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "recover-approval", ApprovalHeadline: "Run recovery check"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "first"}})
+					emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventApproval, ApprovalID: "recover-approval", ApprovalHeadline: "Run recovery check"}})
 					<-ctx.Done()
 					return ctx.Err()
 				},
@@ -503,16 +507,16 @@ func TestBackgroundJournalRecoveryAndResubmission(t *testing.T) {
 				if tc.missing && watchCalls == 1 {
 					return remote.ErrDesktopRunMissing
 				}
-				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "first"}})
-				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "recover-approval", ApprovalHeadline: "Run recovery check"}})
+				emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "first"}})
+				emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventApproval, ApprovalID: "recover-approval", ApprovalHeadline: "Run recovery check"}})
 				select {
 				case action := <-approvalAction:
 					emit(remote.DesktopEvent{ApprovalID: "recover-approval", Decision: action.Decision})
 				case <-ctx.Done():
 					return ctx.Err()
 				}
-				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " second"}})
-				emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+				emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: " second"}})
+				emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 				return nil
 			}
 
@@ -551,7 +555,7 @@ func TestBackgroundJournalRecoveryAndResubmission(t *testing.T) {
 			if tc.wantStart > 0 && (startIDs[0] != savedRun.ID || starts[0].Prompt != "survive restart" || starts[0].ThreadID != threadID) {
 				t.Fatalf("resubmitted request = id %q req %+v, want id %q", startIDs[0], starts[0], savedRun.ID)
 			}
-			if len(actions) == 0 || actions[0].ApprovalID != "recover-approval" || actions[0].Decision != agent.ApprovalAllowOnce {
+			if len(actions) == 0 || actions[0].ApprovalID != "recover-approval" || actions[0].Decision != core.JournalApprovalAllowOnce {
 				t.Fatalf("resumed approval action = %+v", actions)
 			}
 			if acks[0] != savedRun.ID {

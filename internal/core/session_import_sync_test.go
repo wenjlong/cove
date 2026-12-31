@@ -323,7 +323,7 @@ func TestJournalRunRequestWireShapeCompatibility(t *testing.T) {
 	if err := json.Unmarshal(frameFields["agent"], &agentFields); err != nil {
 		t.Fatalf("decode nested agent event JSON: %v", err)
 	}
-	if agentFields["Kind"] != float64(harness.LegacyEventText) || agentFields["Text"] != "wire" {
+	if agentFields["Kind"] != float64(JournalEventText) || agentFields["Text"] != "wire" {
 		t.Fatalf("nested agent event wire shape changed: %s", frameFields["agent"])
 	}
 	actionJSON, err := json.Marshal(JournalAction{
@@ -345,4 +345,4 @@ func TestJournalRunRequestWireShapeCompatibility(t *testing.T) {
 	}
 }
 
-var compatEventForWire = harness.LegacyEvent{Kind: harness.LegacyEventText, Text: "wire"}
+var compatEventForWire = JournalAgentEvent{Kind: JournalEventText, Text: "wire"}

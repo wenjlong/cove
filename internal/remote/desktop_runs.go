@@ -236,13 +236,13 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		if ev.Kind == agent.EventApproval && ev.ApprovalID != "" {
 			run.approvals[ev.ApprovalID] = false
 		}
-		run.emit(DesktopEvent{Agent: &ev, StructuredQuestion: structured})
+		run.emit(DesktopEvent{Agent: agentEventToJournal(&ev), StructuredQuestion: structured})
 	})
 	run.mu.Lock()
 	run.handle = handle
 	close(run.ready)
 	if err != nil {
-		run.append(DesktopEvent{Agent: &agent.Event{Kind: agent.EventError, Err: err.Error()}})
+		run.append(DesktopEvent{Agent: agentEventToJournal(&agent.Event{Kind: agent.EventError, Err: err.Error()})})
 		last = agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed}
 	}
 	run.mu.Unlock()
@@ -261,7 +261,7 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		last.Outcome = agent.TurnCancelled
 	}
 	run.finished = true
-	run.append(DesktopEvent{Agent: &last})
+	run.append(DesktopEvent{Agent: agentEventToJournal(&last)})
 	_ = run.file.Close()
 	run.mu.Unlock()
 	s.mu.Unlock()
@@ -367,15 +367,15 @@ func (s *desktopRuns) events(w http.ResponseWriter, r *http.Request) {
 			}
 			sequence++
 			var ev DesktopEvent
-			if json.Unmarshal(line, &ev) != nil || ev.Agent != nil && ev.Agent.Kind == agent.EventDone {
+			if json.Unmarshal(line, &ev) != nil || ev.Agent != nil && ev.Agent.Kind == core.JournalEventDone {
 				return
 			}
 			continue
 		}
 		if !active || !errors.Is(err, io.EOF) {
 			// A prior service may have exited before it could record completion.
-			_ = json.NewEncoder(w).Encode(DesktopEvent{Agent: &agent.Event{
-				Kind: agent.EventDone, Outcome: agent.TurnInterrupted,
+			_ = json.NewEncoder(w).Encode(DesktopEvent{Agent: &core.JournalAgentEvent{
+				Kind: core.JournalEventDone, Outcome: agent.TurnInterrupted,
 			}})
 			return
 		}
@@ -443,20 +443,21 @@ func (s *desktopRuns) applyAction(run *desktopRun, action DesktopAction) bool {
 	switch {
 	case action.ApprovalID != "":
 		hook, pending := run.approvals[action.ApprovalID]
-		if !pending || action.Decision < agent.ApprovalAllowOnce || action.Decision > agent.ApprovalDeny {
+		decision, ok := approvalDecisionFromJournal(action.Decision)
+		if !pending || !ok {
 			return false
 		}
 		var accepted bool
 		if hook {
-			accepted = s.hooks.ResolveApproval(action.ApprovalID, action.Decision != agent.ApprovalDeny)
+			accepted = s.hooks.ResolveApproval(action.ApprovalID, decision != agent.ApprovalDeny)
 		} else {
-			accepted = run.handle.ResolveApproval(action.ApprovalID, action.Decision)
+			accepted = run.handle.ResolveApproval(action.ApprovalID, decision)
 		}
 		if !accepted {
 			return false
 		}
 		delete(run.approvals, action.ApprovalID)
-		run.emit(DesktopEvent{ApprovalID: action.ApprovalID, Decision: action.Decision})
+		run.emit(DesktopEvent{ApprovalID: action.ApprovalID, Decision: approvalDecisionToJournal(decision)})
 		return true
 	case action.QuestionID != "":
 		var answers []agent.QuestionAnswer
@@ -497,14 +498,14 @@ func (s *desktopRuns) hook(ev agent.HookEvent) {
 	switch {
 	case ev.Blocking:
 		run.approvals[ev.ApprovalID] = true
-		run.emit(DesktopEvent{Agent: &agent.Event{
-			Kind: agent.EventApproval, ApprovalID: ev.ApprovalID, ApprovalRisk: "high",
+		run.emit(DesktopEvent{Agent: &core.JournalAgentEvent{
+			Kind: core.JournalEventApproval, ApprovalID: ev.ApprovalID, ApprovalRisk: "high",
 			ApprovalHeadline: strings.TrimSpace(ev.ToolName + " " + ev.Command),
 		}})
 	case strings.EqualFold(ev.EventName, "Stop"):
 		// The streaming runner owns completion and the provider session ID.
 	default:
-		run.emit(DesktopEvent{Agent: &agent.Event{Kind: agent.EventLog, Text: ev.Message}})
+		run.emit(DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventLog, Text: ev.Message}})
 	}
 }
 

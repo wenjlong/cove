@@ -82,7 +82,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/remote/server.go":                               884,
 	"internal/ui/agent_update.go":                             1066,
 	"internal/ui/app.go":                                      3859,
-	"internal/ui/app_test.go":                                 5847,
 	"internal/ui/bots.go":                                     3941,
 	"internal/ui/bots_host_contract_test.go":                  938,
 	"internal/ui/bots_host_local.go":                          1100,

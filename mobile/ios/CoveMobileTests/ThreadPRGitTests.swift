@@ -167,9 +167,6 @@ private final class PRGitTestBackend: CoveBackendClient, @unchecked Sendable {
         }
         guard let idx = snapshot.threads.firstIndex(where: { $0.id == threadID }) else { return snapshot.threads[0] }
         snapshot.threads[idx].serviceTier = serviceTier
-        if !serviceTier.isEmpty {
-            snapshot.threads[idx].currentTier = serviceTier
-        }
         return snapshot.threads[idx]
     }
 
@@ -711,6 +708,7 @@ struct ThreadPRGitTests {
           "enabled": true,
           "installed": true,
           "defaultModel": "Codex",
+          "models": [],
           "availableCommands": [
             {"Name": "deploy", "Description": "Deploy preview"},
             {"Name": "skill:ship", "Description": "Ship it", "trigger": "@"}

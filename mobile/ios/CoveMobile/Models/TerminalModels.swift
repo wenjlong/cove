@@ -291,9 +291,9 @@ public enum TerminalWebSocketURL {
         }
         let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
         let escaped = sessionID.addingPercentEncoding(withAllowedCharacters: allowed) ?? sessionID
-        let basePath = (comps.path).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let basePath = comps.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let prefix = basePath.isEmpty ? "" : "/" + basePath
-        comps.path = prefix + "/api/v1/terminals/\(escaped)/ws"
+        comps.percentEncodedPath = prefix + "/api/v1/terminals/\(escaped)/ws"
         comps.query = nil
         comps.fragment = nil
         return comps.url

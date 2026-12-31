@@ -61,224 +61,7 @@ public struct BotDetailView: View {
     public var body: some View {
         Group {
             if let bot {
-                VStack(spacing: 0) {
-                    headerBar(bot)
-
-                    CoveConnectionBanner(state: store.connectionState) {
-                        Task { await store.reconnectNow() }
-                    }
-
-                    switch activeTab {
-                    case .chat:
-                        chatBody(bot)
-                    case .work:
-                        workBody(bot)
-                    case .config:
-                        configBody(bot)
-                    }
-                }
-                .background(activeTab == .chat ? pal.background.ignoresSafeArea() : pal.stage.ignoresSafeArea())
-                .onAppear {
-                    if activeChatID.isEmpty, let first = bot.chats.first?.id {
-                        activeChatID = first
-                    }
-                    soulDraft = bot.soul
-                    lastSyncedSoul = bot.soul
-                    heartbeatDraft = bot.heartbeat
-                    lastSyncedHeartbeat = bot.heartbeat
-                }
-                .onChange(of: bot.soul) { _, newVal in
-                    // Sync remote edits when local draft has not diverged from last synced snapshot.
-                    if soulDraft == lastSyncedSoul {
-                        soulDraft = newVal
-                    }
-                    lastSyncedSoul = newVal
-                }
-                .onChange(of: bot.heartbeat) { _, newVal in
-                    if heartbeatDraft == lastSyncedHeartbeat {
-                        heartbeatDraft = newVal
-                    }
-                    lastSyncedHeartbeat = newVal
-                }
-                .sheet(isPresented: $showDispatchWorkerSheet) {
-                    DispatchWorkerSheet(store: store, bot: bot, chatID: currentChat(for: bot)?.id ?? "")
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(isPresented: $showNewGoalSheet) {
-                    NewBotGoalSheet(store: store, bot: bot)
-                        .presentationDetents([.medium])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(isPresented: $showNewAutomationSheet) {
-                    NewBotAutomationSheet(store: store, bot: bot)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(isPresented: $showAddMemorySheet) {
-                    AddBotMemorySheet(store: store, bot: bot)
-                        .presentationDetents([.medium])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(item: $editingMemory) { entry in
-                    EditBotMemorySheet(store: store, bot: bot, entry: entry)
-                        .presentationDetents([.medium])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(isPresented: $showAddCallerSheet) {
-                    AddBotAllowedUserSheet(store: store, bot: bot)
-                        .presentationDetents([.medium])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(isPresented: $showEditProfileSheet) {
-                    EditBotProfileSheet(store: store, bot: bot)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(item: $editingAutomation) { auto in
-                    NewBotAutomationSheet(store: store, bot: bot, existing: auto)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(isPresented: $showAddConnectorSheet) {
-                    BotConnectorSheet(store: store, bot: bot)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .sheet(item: $editingConnector) { conn in
-                    BotConnectorSheet(store: store, bot: bot, existing: conn)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                }
-                .alert(l10n.tf("bots.deleteConfirmTitle", ["name": bot.name]), isPresented: $confirmDeleteBot) {
-                    Button(l10n.t("common.cancel"), role: .cancel) {}
-                    Button(l10n.t("bots.deleteBot"), role: .destructive) {
-                        Task { await store.deleteBot(id: bot.id) }
-                    }
-                } message: {
-                    Text(l10n.t("bots.deleteConfirmDesc"))
-                }
-                .alert(
-                    pendingDeleteAutomation.map { l10n.tf("bots.deleteAutoConfirmTitle", ["title": $0.title]) } ?? l10n.t("inbox.delete"),
-                    isPresented: Binding(
-                        get: { pendingDeleteAutomation != nil },
-                        set: { if !$0 { pendingDeleteAutomation = nil } }
-                    )
-                ) {
-                    Button(l10n.t("common.cancel"), role: .cancel) {
-                        pendingDeleteAutomation = nil
-                    }
-                    if let auto = pendingDeleteAutomation {
-                        Button(l10n.t("inbox.delete"), role: .destructive) {
-                            let autoID = auto.id
-                            pendingDeleteAutomation = nil
-                            Task { await store.deleteBotAutomation(botID: bot.id, autoID: autoID) }
-                        }
-                    }
-                } message: {
-                    Text(l10n.t("bots.deleteAutoConfirmDesc"))
-                }
-                .alert(
-                    pendingRemoveConnector.map { l10n.tf("bots.removeConnectorConfirmTitle", ["name": $0.displayName]) } ?? l10n.t("inbox.delete"),
-                    isPresented: Binding(
-                        get: { pendingRemoveConnector != nil },
-                        set: { if !$0 { pendingRemoveConnector = nil } }
-                    )
-                ) {
-                    Button(l10n.t("common.cancel"), role: .cancel) {
-                        pendingRemoveConnector = nil
-                    }
-                    if let conn = pendingRemoveConnector {
-                        Button(l10n.t("inbox.delete"), role: .destructive) {
-                            let kind = conn.kind
-                            let connID = conn.connectorID
-                            pendingRemoveConnector = nil
-                            Task { await store.removeBotConnector(botID: bot.id, kind: kind, connectorID: connID) }
-                        }
-                    }
-                } message: {
-                    Text(l10n.t("bots.removeConnectorConfirmDesc"))
-                }
-                .alert(
-                    l10n.t("bots.forgetMemoryConfirmTitle"),
-                    isPresented: Binding(
-                        get: { pendingForgetMemory != nil },
-                        set: { if !$0 { pendingForgetMemory = nil } }
-                    )
-                ) {
-                    Button(l10n.t("common.cancel"), role: .cancel) {
-                        pendingForgetMemory = nil
-                    }
-                    if let entry = pendingForgetMemory {
-                        Button(l10n.t("bots.forget"), role: .destructive) {
-                            let memID = entry.id
-                            pendingForgetMemory = nil
-                            Task { await store.forgetBotMemory(botID: bot.id, memID: memID) }
-                        }
-                    }
-                } message: {
-                    Text(l10n.t("bots.forgetMemoryConfirmDesc"))
-                }
-                .alert(
-                    l10n.t("bots.resetChatConfirmTitle"),
-                    isPresented: Binding(
-                        get: { pendingResetChat != nil },
-                        set: { if !$0 { pendingResetChat = nil } }
-                    )
-                ) {
-                    Button(l10n.t("common.cancel"), role: .cancel) {
-                        pendingResetChat = nil
-                    }
-                    if let chat = pendingResetChat {
-                        Button(l10n.t("bots.resetChat"), role: .destructive) {
-                            let chatID = chat.id
-                            pendingResetChat = nil
-                            Task { await store.resetBotChat(botID: bot.id, chatID: chatID) }
-                        }
-                    }
-                } message: {
-                    Text(l10n.tf("bots.resetChatConfirmDesc", ["title": pendingResetChat?.title ?? ""]))
-                }
-                .alert(
-                    pendingDeleteChat.map { l10n.tf("bots.deleteChatConfirmTitle", ["title": $0.title]) } ?? l10n.t("bots.deleteChat"),
-                    isPresented: Binding(
-                        get: { pendingDeleteChat != nil },
-                        set: { if !$0 { pendingDeleteChat = nil } }
-                    )
-                ) {
-                    Button(l10n.t("common.cancel"), role: .cancel) {
-                        pendingDeleteChat = nil
-                    }
-                    if let chat = pendingDeleteChat {
-                        Button(l10n.t("bots.deleteChat"), role: .destructive) {
-                            let chatID = chat.id
-                            pendingDeleteChat = nil
-                            Task {
-                                await store.deleteBotChat(botID: bot.id, chatID: chatID)
-                                if activeChatID == chatID {
-                                    activeChatID = bot.chats.first(where: { $0.id != chatID })?.id ?? ""
-                                }
-                            }
-                        }
-                    }
-                } message: {
-                    Text(l10n.t("bots.deleteChatConfirmDesc"))
-                }
-                .navigationDestination(item: $store.activeWorkerRoute) { route in
-                    if case let .worker(bID, wID, tab) = route {
-                        BotWorkerDetailView(store: store, botID: bID, workerID: wID, initialTab: tab)
-                    }
-                }
+                botNavigation(bot)
             } else {
                 ContentUnavailableView(l10n.t("bots.notFound"), systemImage: "cpu")
             }
@@ -305,6 +88,247 @@ public struct BotDetailView: View {
                     return try PickedAttachment.read(url)
                 }.value
             }
+        }
+    }
+
+    private func botNavigation(_ bot: BotModel) -> some View {
+        botAlertsB(bot)
+        .navigationDestination(item: $store.activeWorkerRoute) { route in
+            if case let .worker(bID, wID, tab) = route {
+                BotWorkerDetailView(store: store, botID: bID, workerID: wID, initialTab: tab)
+            }
+        }
+    }
+
+    private func botAlertsB(_ bot: BotModel) -> some View {
+        botAlertsA(bot)
+        .alert(
+            l10n.t("bots.forgetMemoryConfirmTitle"),
+            isPresented: Binding(
+                get: { pendingForgetMemory != nil },
+                set: { if !$0 { pendingForgetMemory = nil } }
+            )
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {
+                pendingForgetMemory = nil
+            }
+            if let entry = pendingForgetMemory {
+                Button(l10n.t("bots.forget"), role: .destructive) {
+                    let memID = entry.id
+                    pendingForgetMemory = nil
+                    Task { await store.forgetBotMemory(botID: bot.id, memID: memID) }
+                }
+            }
+        } message: {
+            Text(l10n.t("bots.forgetMemoryConfirmDesc"))
+        }
+        .alert(
+            l10n.t("bots.resetChatConfirmTitle"),
+            isPresented: Binding(
+                get: { pendingResetChat != nil },
+                set: { if !$0 { pendingResetChat = nil } }
+            )
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {
+                pendingResetChat = nil
+            }
+            if let chat = pendingResetChat {
+                Button(l10n.t("bots.resetChat"), role: .destructive) {
+                    let chatID = chat.id
+                    pendingResetChat = nil
+                    Task { await store.resetBotChat(botID: bot.id, chatID: chatID) }
+                }
+            }
+        } message: {
+            Text(l10n.tf("bots.resetChatConfirmDesc", ["title": pendingResetChat?.title ?? ""]))
+        }
+        .alert(
+            pendingDeleteChat.map { l10n.tf("bots.deleteChatConfirmTitle", ["title": $0.title]) } ?? l10n.t("bots.deleteChat"),
+            isPresented: Binding(
+                get: { pendingDeleteChat != nil },
+                set: { if !$0 { pendingDeleteChat = nil } }
+            )
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {
+                pendingDeleteChat = nil
+            }
+            if let chat = pendingDeleteChat {
+                Button(l10n.t("bots.deleteChat"), role: .destructive) {
+                    let chatID = chat.id
+                    pendingDeleteChat = nil
+                    Task {
+                        await store.deleteBotChat(botID: bot.id, chatID: chatID)
+                        if activeChatID == chatID {
+                            activeChatID = bot.chats.first(where: { $0.id != chatID })?.id ?? ""
+                        }
+                    }
+                }
+            }
+        } message: {
+            Text(l10n.t("bots.deleteChatConfirmDesc"))
+        }
+    }
+
+    private func botAlertsA(_ bot: BotModel) -> some View {
+        botSheetsB(bot)
+        .alert(l10n.tf("bots.deleteConfirmTitle", ["name": bot.name]), isPresented: $confirmDeleteBot) {
+            Button(l10n.t("common.cancel"), role: .cancel) {}
+            Button(l10n.t("bots.deleteBot"), role: .destructive) {
+                Task { await store.deleteBot(id: bot.id) }
+            }
+        } message: {
+            Text(l10n.t("bots.deleteConfirmDesc"))
+        }
+        .alert(
+            pendingDeleteAutomation.map { l10n.tf("bots.deleteAutoConfirmTitle", ["title": $0.title]) } ?? l10n.t("inbox.delete"),
+            isPresented: Binding(
+                get: { pendingDeleteAutomation != nil },
+                set: { if !$0 { pendingDeleteAutomation = nil } }
+            )
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {
+                pendingDeleteAutomation = nil
+            }
+            if let auto = pendingDeleteAutomation {
+                Button(l10n.t("inbox.delete"), role: .destructive) {
+                    let autoID = auto.id
+                    pendingDeleteAutomation = nil
+                    Task { await store.deleteBotAutomation(botID: bot.id, autoID: autoID) }
+                }
+            }
+        } message: {
+            Text(l10n.t("bots.deleteAutoConfirmDesc"))
+        }
+        .alert(
+            pendingRemoveConnector.map { l10n.tf("bots.removeConnectorConfirmTitle", ["name": $0.displayName]) } ?? l10n.t("inbox.delete"),
+            isPresented: Binding(
+                get: { pendingRemoveConnector != nil },
+                set: { if !$0 { pendingRemoveConnector = nil } }
+            )
+        ) {
+            Button(l10n.t("common.cancel"), role: .cancel) {
+                pendingRemoveConnector = nil
+            }
+            if let conn = pendingRemoveConnector {
+                Button(l10n.t("inbox.delete"), role: .destructive) {
+                    let kind = conn.kind
+                    let connID = conn.connectorID
+                    pendingRemoveConnector = nil
+                    Task { await store.removeBotConnector(botID: bot.id, kind: kind, connectorID: connID) }
+                }
+            }
+        } message: {
+            Text(l10n.t("bots.removeConnectorConfirmDesc"))
+        }
+    }
+
+    private func botSheetsB(_ bot: BotModel) -> some View {
+        botSheetsA(bot)
+        .sheet(isPresented: $showAddCallerSheet) {
+            AddBotAllowedUserSheet(store: store, bot: bot)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showEditProfileSheet) {
+            EditBotProfileSheet(store: store, bot: bot)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(item: $editingAutomation) { auto in
+            NewBotAutomationSheet(store: store, bot: bot, existing: auto)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showAddConnectorSheet) {
+            BotConnectorSheet(store: store, bot: bot)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(item: $editingConnector) { conn in
+            BotConnectorSheet(store: store, bot: bot, existing: conn)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+    }
+
+    private func botSheetsA(_ bot: BotModel) -> some View {
+        botBase(bot)
+        .sheet(isPresented: $showDispatchWorkerSheet) {
+            DispatchWorkerSheet(store: store, bot: bot, chatID: currentChat(for: bot)?.id ?? "")
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showNewGoalSheet) {
+            NewBotGoalSheet(store: store, bot: bot)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showNewAutomationSheet) {
+            NewBotAutomationSheet(store: store, bot: bot)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showAddMemorySheet) {
+            AddBotMemorySheet(store: store, bot: bot)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(item: $editingMemory) { entry in
+            EditBotMemorySheet(store: store, bot: bot, entry: entry)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+    }
+
+    private func botBase(_ bot: BotModel) -> some View {
+        VStack(spacing: 0) {
+            headerBar(bot)
+
+            CoveConnectionBanner(state: store.connectionState) {
+                Task { await store.reconnectNow() }
+            }
+
+            switch activeTab {
+            case .chat:
+                chatBody(bot)
+            case .work:
+                workBody(bot)
+            case .config:
+                configBody(bot)
+            }
+        }
+        .background(activeTab == .chat ? pal.background.ignoresSafeArea() : pal.stage.ignoresSafeArea())
+        .onAppear {
+            if activeChatID.isEmpty, let first = bot.chats.first?.id {
+                activeChatID = first
+            }
+            soulDraft = bot.soul
+            lastSyncedSoul = bot.soul
+            heartbeatDraft = bot.heartbeat
+            lastSyncedHeartbeat = bot.heartbeat
+        }
+        .onChange(of: bot.soul) { _, newVal in
+            // Sync remote edits when local draft has not diverged from last synced snapshot.
+            if soulDraft == lastSyncedSoul {
+                soulDraft = newVal
+            }
+            lastSyncedSoul = newVal
+        }
+        .onChange(of: bot.heartbeat) { _, newVal in
+            if heartbeatDraft == lastSyncedHeartbeat {
+                heartbeatDraft = newVal
+            }
+            lastSyncedHeartbeat = newVal
         }
     }
 

@@ -190,7 +190,7 @@ jobs:
     name: iOS Unit Tests
     needs: changes
     if: needs.changes.outputs.ios == 'true'
-    runs-on: xcode-27
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4

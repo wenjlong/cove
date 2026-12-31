@@ -219,3 +219,19 @@ func TestLegacyTurnOutcomeMapsUnknownNonEmptyToFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatHandoffTurnsUsesMiddleDotSeparator(t *testing.T) {
+	got := formatHandoffTurns(harness.HandoffContext{
+		Turns: []harness.SessionTurn{
+			{
+				Tools: []harness.SessionToolCall{
+					{Label: "Read", Target: "main.go"},
+				},
+			},
+		},
+	})
+	want := "## Assistant\n[tool] Read \u00b7 main.go"
+	if got != want {
+		t.Fatalf("formatHandoffTurns() = %q, want %q", got, want)
+	}
+}

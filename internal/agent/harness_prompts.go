@@ -35,7 +35,7 @@ func formatHandoffTurns(handoff harness.HandoffContext) string {
 			b.WriteString("[tool] ")
 			b.WriteString(label)
 			if target := strings.TrimSpace(tool.Target); target != "" {
-				b.WriteString(" 路 ")
+				b.WriteString(" · ")
 				b.WriteString(target)
 			}
 			b.WriteString("\n")
@@ -53,8 +53,7 @@ func formatHandoffTurns(handoff harness.HandoffContext) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// formatAttachmentPrompt mirrors the legacy attachment notice lines so
-// adapters move the decoration from Engine into the adapter boundary.
+// formatAttachmentPrompt appends attachment notice lines at the adapter boundary.
 func formatAttachmentPrompt(prompt string, lines []string) string {
 	if len(lines) == 0 {
 		return prompt

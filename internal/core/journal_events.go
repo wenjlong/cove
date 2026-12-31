@@ -7,11 +7,9 @@ import (
 	"cove/internal/harness"
 )
 
-// legacyJournalRunRequest converts the neutral Engine request into the legacy
-// runner wire shape persisted by desktop background runs. This temporary seam
-// keeps journal/background-run JSON and the detached desktop service compatible
-// until #67/#68 migrate the journal contract.
-func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.TurnRequest) JournalRunRequest {
+// journalRunRequest converts the neutral Engine request into the runner wire
+// shape persisted by desktop background runs.
+func (e *Engine) journalRunRequest(adapter harness.Adapter, req harness.TurnRequest) JournalRunRequest {
 	provider := string(req.Session.Ref.Harness)
 	if adapter != nil {
 		provider = string(adapter.ID())
@@ -266,7 +264,7 @@ func journalEventToHarness(adapterID harness.ID, ev JournalAgentEvent) harness.E
 	return nil
 }
 
-func legacySteerInputCompat(prompt string, attachments []harness.Attachment) (string, []string, bool) {
+func journalSteerInput(prompt string, attachments []harness.Attachment) (string, []string, bool) {
 	var images []string
 	var fileLines []string
 	for _, attachment := range attachments {

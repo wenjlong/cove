@@ -1,7 +1,7 @@
 package harness
 
-// SlashCommand describes a composer command available through a CLI agent.
-// It is the legacy wire/persistence shape; adapter-facing contracts use Command.
+// SlashCommand describes a slash command entry persisted or surfaced alongside
+// adapter-facing Command contracts.
 type SlashCommand struct {
 	Name        string
 	Description string

@@ -7,11 +7,10 @@ package core
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
@@ -70,8 +69,8 @@ type ToolCall struct {
 	Images       []string `json:"images,omitempty"`
 	ExitCode     *int     `json:"exit_code,omitempty"`
 
-	TextOffset int              `json:"-"`
-	Action     agent.ToolAction `json:"-"`
+	TextOffset int                `json:"-"`
+	Action     harness.ToolAction `json:"-"`
 	blockID    string
 	afterBlock string
 }
@@ -137,8 +136,8 @@ type Message struct {
 	QuestionHistory  []QuestionHistoryEntry `json:"-"` // Canonical resolved/dismissed questionnaire history.
 	activities       []ToolCall
 	timelineRecorded bool
-	tuiSynced        bool                 // Created or updated by TUI session capture.
-	PermissionMode   agent.PermissionMode `json:"-"` // Preserved on queued messages for UI projection.
+	tuiSynced        bool                     // Created or updated by TUI session capture.
+	PermissionMode   harness.PermissionModeID `json:"-"` // Preserved on queued messages for UI projection.
 }
 
 // TimelineRecorded reports whether timeline entries were recorded directly by
@@ -169,59 +168,59 @@ type DiffFile struct {
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
 	saved             *config.SavedThread
-	ID                string                     `json:"id"`
-	RepoID            string                     `json:"repo_id,omitempty"`
-	RepoName          string                     `json:"repo_name"`
-	Title             string                     `json:"title"`
-	CustomTitle       string                     `json:"custom_title,omitempty"`
-	Pinned            bool                       `json:"pinned,omitempty"`
-	Snippet           string                     `json:"snippet"`
-	Branch            string                     `json:"branch"`
-	BaseBranch        string                     `json:"base_branch"`
-	WorktreePath      string                     `json:"worktree_path,omitempty"`
-	Workspace         string                     `json:"workspace,omitempty"` // "worktree", "main", "quick"
-	Provider          string                     `json:"provider"`
-	Model             string                     `json:"model"`
-	ModelID           string                     `json:"model_id,omitempty"`
-	Effort            string                     `json:"effort,omitempty"`
-	ServiceTier       string                     `json:"service_tier,omitempty"`
-	ServiceTiers      []agent.ServiceTier        `json:"service_tiers,omitempty"`
-	CurrentTier       string                     `json:"current_tier,omitempty"`
-	ContextWindowID   string                     `json:"context_window_id,omitempty"`
-	ContextOptions    *agent.ContextWindowConfig `json:"-"`
-	ContextUsed       int                        `json:"context_used,omitempty"`
-	ContextWindow     int                        `json:"context_window,omitempty"`
-	Goal              *config.SavedGoal          `json:"goal,omitempty"`
-	CacheGeneration   string                     `json:"-"`
-	ForkPending       bool                       `json:"fork_pending,omitempty"`
-	Tasks             []agent.BackgroundTask     `json:"tasks,omitempty"`
-	HandoffSource     string                     `json:"handoff_source,omitempty"`
-	HandoffGoal       string                     `json:"handoff_goal,omitempty"`
-	ImportedDir       *string                    `json:"imported_dir,omitempty"`
-	ExternalSource    string                     `json:"external_source,omitempty"`
-	ExternalID        string                     `json:"external_id,omitempty"`
-	ExternalUpdatedAt string                     `json:"external_updated_at,omitempty"`
-	ExternalMsgCount  int                        `json:"external_msg_count,omitempty"`
-	SessionID         string                     `json:"session_id,omitempty"`
-	TUIStartedAt      string                     `json:"tui_started_at,omitempty"`
-	Unread            bool                       `json:"unread,omitempty"`
-	Status            string                     `json:"status"` // "waiting", "running", "ready"
-	UpdatedAt         time.Time                  `json:"updated_at"`
-	Added             int                        `json:"added"`
-	Deleted           int                        `json:"deleted"`
-	PRNumber          string                     `json:"pr_number,omitempty"`
-	PRURL             string                     `json:"pr_url,omitempty"`
-	Messages          []Message                  `json:"messages,omitempty"`
-	CanManageQueue    bool                       `json:"can_manage_queue,omitempty"`
-	QueuedMessages    []Message                  `json:"queued_messages"`
-	Diffs             []DiffFile                 `json:"diffs,omitempty"`
-	PermissionMode    agent.PermissionMode       `json:"permission_mode,omitempty"`
-	Permissions       []PermissionOption         `json:"permissions,omitempty"`
-	AvailableCommands []agent.SlashCommand       `json:"available_commands,omitempty"`
-	ReviewNotes       []config.SavedReviewNote   `json:"review_notes,omitempty"`
+	ID                string                       `json:"id"`
+	RepoID            string                       `json:"repo_id,omitempty"`
+	RepoName          string                       `json:"repo_name"`
+	Title             string                       `json:"title"`
+	CustomTitle       string                       `json:"custom_title,omitempty"`
+	Pinned            bool                         `json:"pinned,omitempty"`
+	Snippet           string                       `json:"snippet"`
+	Branch            string                       `json:"branch"`
+	BaseBranch        string                       `json:"base_branch"`
+	WorktreePath      string                       `json:"worktree_path,omitempty"`
+	Workspace         string                       `json:"workspace,omitempty"` // "worktree", "main", "quick"
+	Provider          string                       `json:"provider"`
+	Model             string                       `json:"model"`
+	ModelID           string                       `json:"model_id,omitempty"`
+	Effort            string                       `json:"effort,omitempty"`
+	ServiceTier       string                       `json:"service_tier,omitempty"`
+	ServiceTiers      []harness.ServiceTier        `json:"service_tiers,omitempty"`
+	CurrentTier       string                       `json:"current_tier,omitempty"`
+	ContextWindowID   string                       `json:"context_window_id,omitempty"`
+	ContextOptions    *harness.ContextWindowConfig `json:"-"`
+	ContextUsed       int                          `json:"context_used,omitempty"`
+	ContextWindow     int                          `json:"context_window,omitempty"`
+	Goal              *config.SavedGoal            `json:"goal,omitempty"`
+	CacheGeneration   string                       `json:"-"`
+	ForkPending       bool                         `json:"fork_pending,omitempty"`
+	Tasks             []harness.BackgroundTask     `json:"tasks,omitempty"`
+	HandoffSource     string                       `json:"handoff_source,omitempty"`
+	HandoffGoal       string                       `json:"handoff_goal,omitempty"`
+	ImportedDir       *string                      `json:"imported_dir,omitempty"`
+	ExternalSource    string                       `json:"external_source,omitempty"`
+	ExternalID        string                       `json:"external_id,omitempty"`
+	ExternalUpdatedAt string                       `json:"external_updated_at,omitempty"`
+	ExternalMsgCount  int                          `json:"external_msg_count,omitempty"`
+	SessionID         string                       `json:"session_id,omitempty"`
+	TUIStartedAt      string                       `json:"tui_started_at,omitempty"`
+	Unread            bool                         `json:"unread,omitempty"`
+	Status            string                       `json:"status"` // "waiting", "running", "ready"
+	UpdatedAt         time.Time                    `json:"updated_at"`
+	Added             int                          `json:"added"`
+	Deleted           int                          `json:"deleted"`
+	PRNumber          string                       `json:"pr_number,omitempty"`
+	PRURL             string                       `json:"pr_url,omitempty"`
+	Messages          []Message                    `json:"messages,omitempty"`
+	CanManageQueue    bool                         `json:"can_manage_queue,omitempty"`
+	QueuedMessages    []Message                    `json:"queued_messages"`
+	Diffs             []DiffFile                   `json:"diffs,omitempty"`
+	PermissionMode    harness.PermissionModeID     `json:"permission_mode,omitempty"`
+	Permissions       []PermissionOption           `json:"permissions,omitempty"`
+	AvailableCommands []harness.SlashCommand       `json:"available_commands,omitempty"`
+	ReviewNotes       []config.SavedReviewNote     `json:"review_notes,omitempty"`
 	customTitle       string
 	serviceTier       string
-	cachedCommands    []agent.SlashCommand
+	cachedCommands    []harness.SlashCommand
 	queue             []queuedMessage
 	reviewNotes       []config.SavedReviewNote
 }
@@ -241,31 +240,37 @@ type Approval struct {
 	Decision             string    `json:"decision,omitempty"` // "", "approved", "always_allowed", "denied"
 	MessageID            string    `json:"-"`                  // Transcript message that owns this approval gate.
 	ToolID               string    `json:"-"`                  // Work-log tool row that requested approval.
+	interactionRef       *harness.InteractionRef
+	interactionAdapter   harness.Adapter
+	// runMessageID ties an in-turn/OOB approval to the active run whose
+	// message ID matched when the request arrived, so turn completion can
+	// clean only interactions owned by that run.
+	runMessageID string
 }
 
 // QuestionHistoryEntry is the canonical presentation record of a resolved,
 // submitted, or dismissed questionnaire attached to a transcript message.
 type QuestionHistoryEntry struct {
-	ID        string                 `json:"id"`
-	Items     []agent.QuestionItem   `json:"items"`
-	Answers   []agent.QuestionAnswer `json:"answers,omitempty"`
-	Submitted bool                   `json:"submitted,omitempty"`
-	Skipped   bool                   `json:"skipped,omitempty"`
-	Async     bool                   `json:"async,omitempty"`
-	Echo      string                 `json:"echo,omitempty"`
-	Offset    int                    `json:"offset,omitempty"`
-	ToolIndex int                    `json:"tool_index,omitempty"`
+	ID        string                   `json:"id"`
+	Items     []harness.QuestionItem   `json:"items"`
+	Answers   []harness.QuestionAnswer `json:"answers,omitempty"`
+	Submitted bool                     `json:"submitted,omitempty"`
+	Skipped   bool                     `json:"skipped,omitempty"`
+	Async     bool                     `json:"async,omitempty"`
+	Echo      string                   `json:"echo,omitempty"`
+	Offset    int                      `json:"offset,omitempty"`
+	ToolIndex int                      `json:"tool_index,omitempty"`
 }
 
 func cloneQuestionHistoryEntry(in QuestionHistoryEntry) QuestionHistoryEntry {
 	cp := in
-	cp.Items = make([]agent.QuestionItem, len(in.Items))
+	cp.Items = make([]harness.QuestionItem, len(in.Items))
 	for i, item := range in.Items {
 		cp.Items[i] = cloneQuestionItem(item)
 	}
-	cp.Answers = make([]agent.QuestionAnswer, len(in.Answers))
+	cp.Answers = make([]harness.QuestionAnswer, len(in.Answers))
 	for i, ans := range in.Answers {
-		cp.Answers[i] = agent.QuestionAnswer{
+		cp.Answers[i] = harness.QuestionAnswer{
 			Selected: slices.Clone(ans.Selected),
 			Other:    ans.Other,
 		}
@@ -307,21 +312,21 @@ type ModelOption struct {
 
 // PermissionOption is a provider-native mode and its host-localized label.
 type PermissionOption struct {
-	ID    agent.PermissionMode `json:"id"`
-	Label string               `json:"label"`
+	ID    harness.PermissionModeID `json:"id"`
+	Label string                   `json:"label"`
 }
 
 // AgentInfo describes one CLI coding agent configured on the host.
 type AgentInfo struct {
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Label        string             `json:"label"`
-	Enabled      bool               `json:"enabled"`
-	Installed    bool               `json:"installed"`
-	DefaultModel string             `json:"default_model,omitempty"`
-	Models            []ModelOption        `json:"models,omitempty"`
-	Permissions       []PermissionOption   `json:"permissions,omitempty"`
-	AvailableCommands []agent.SlashCommand `json:"available_commands,omitempty"`
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	Label             string                 `json:"label"`
+	Enabled           bool                   `json:"enabled"`
+	Installed         bool                   `json:"installed"`
+	DefaultModel      string                 `json:"default_model,omitempty"`
+	Models            []ModelOption          `json:"models,omitempty"`
+	Permissions       []PermissionOption     `json:"permissions,omitempty"`
+	AvailableCommands []harness.SlashCommand `json:"available_commands,omitempty"`
 }
 
 // DirEntry describes one subdirectory returned by the host directory browser.
@@ -388,24 +393,13 @@ type UpdateThreadInput struct {
 }
 
 // Handoff carries host-generated hidden context for handoff or edited turns.
-// Engine applies it only to the outgoing RunRequest prompt/snapshot.
+// Engine converts it into neutral HandoffContext turns/note for adapters.
 type Handoff struct {
 	Context  string `json:"context,omitempty"`
 	Snapshot string `json:"snapshot,omitempty"`
 	AutoNote bool   `json:"auto_note,omitempty"`
 	From     string `json:"from,omitempty"`
 	To       string `json:"to,omitempty"`
-}
-
-// Prompt decorates text with the handoff context exactly as previewed.
-func (h *Handoff) Prompt(text string) string {
-	if h == nil {
-		return text
-	}
-	if h.AutoNote {
-		return strings.TrimSpace(h.Context)
-	}
-	return h.Context + text
 }
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.

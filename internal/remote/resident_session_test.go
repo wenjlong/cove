@@ -211,7 +211,7 @@ func TestResidentMobileEventStreamAcrossHandoff(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("headless stream did not terminate on attach")
 	}
-	desktop, err := core.NewEngine(core.Options{Runner: stubRunner{}, HookPort: "0"})
+	desktop, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(nil)})
 	if err != nil {
 		t.Fatal(err)
 	}

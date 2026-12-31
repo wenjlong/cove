@@ -26,7 +26,7 @@ var timeSleepAllowlist = map[string]int{
 	"internal/bots/feishu_test.go":             1,
 	"internal/bots/observability_test.go":      1,
 	"internal/core/commands_test.go":           1,
-	"internal/core/core_test.go":               4,
+	"internal/core/core_test.go":               3,
 	"internal/core/ports_test.go":              1,
 	"internal/remote/bots_api_test.go":         6,
 	"internal/remote/pty_test.go":              2,

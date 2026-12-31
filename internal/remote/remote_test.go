@@ -25,6 +25,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/harness"
 )
 
 type stubRunner struct {
@@ -84,13 +85,11 @@ func TestDeleteThreadIgnoredPathsConfirmation(t *testing.T) {
 
 func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 	tmp := t.TempDir()
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(nil),
 		PrefsPath:     filepath.Join(tmp, "prefs.json"),
 		HostName:      "Lab Mini",
 		TailscaleHost: "lab-mini.tail.ts.net",
 		Version:       "v0.4.0",
-		HookPort:      "0",
-		Runner:        stubRunner{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +206,7 @@ func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 }
 
 func TestSSEReplayAndLiveEventDelivery(t *testing.T) {
-	eng, err := core.NewEngine(core.Options{HostName: "SSE Mini", HookPort: "0", Runner: stubRunner{}})
+	eng, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(nil), HostName: "SSE Mini"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,10 +502,9 @@ func TestThreadMessageImages(t *testing.T) {
 
 func TestPhoneAttachmentMessage(t *testing.T) {
 	root := t.TempDir()
-	requests := make(chan agent.RunRequest, 1)
-	engine, err := core.NewEngine(core.Options{
+	requests := make(chan harness.TurnRequest, 1)
+	engine, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(requests),
 		PrefsPath: filepath.Join(root, "prefs.json"),
-		Runner:    stubRunner{requests: requests},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -561,14 +559,23 @@ func TestPhoneAttachmentMessage(t *testing.T) {
 
 	select {
 	case req := <-requests:
-		if len(req.Images) != 1 || len(req.Files) != 1 || !strings.Contains(req.Prompt, req.Files[0]) {
-			t.Fatalf("runner did not receive attachments: %+v", req)
+		var imagePath, filePath string
+		for _, attachment := range req.Attachments {
+			switch attachment.Kind {
+			case harness.AttachmentImage:
+				imagePath = attachment.Path
+			case harness.AttachmentFile:
+				filePath = attachment.Path
+			}
 		}
-		if data, err := os.ReadFile(req.Files[0]); err != nil || string(data) != "synthetic" {
-			t.Fatalf("runner attachment contents: %q, %v", data, err)
+		if imagePath == "" || filePath == "" {
+			t.Fatalf("adapter did not receive attachments: %+v", req.Attachments)
+		}
+		if data, err := os.ReadFile(filePath); err != nil || string(data) != "synthetic" {
+			t.Fatalf("adapter attachment contents: %q, %v", data, err)
 		}
 	default:
-		t.Fatal("runner did not receive a turn")
+		t.Fatal("adapter did not receive a turn")
 	}
 }
 

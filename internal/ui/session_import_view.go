@@ -3,6 +3,7 @@ package coveui
 import (
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/harness"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -60,24 +61,24 @@ func (a *App) renderHistoryImport(pal components.Palette) {
 // Update the checkbox and count without remounting the scrolled list.
 func (a *App) renderHistoryList(pal components.Palette, selection *ui.Signal[int]) {
 	h := &a.history
-	ui.List(func() []agent.LocalSession { return h.sessions }, func(it agent.LocalSession) string { return it.ID }, func(it agent.LocalSession, _ ui.ListRow) {
-		ui.ButtonBase().Key("history-item-"+it.ID).Label(it.Title).Style(
+	ui.List(func() []harness.NativeSessionSummary { return h.sessions }, func(it harness.NativeSessionSummary) string { return it.Ref.ID }, func(it harness.NativeSessionSummary, _ ui.ListRow) {
+		ui.ButtonBase().Key("history-item-"+it.Ref.ID).Label(it.Title).Style(
 			s.Width(s.Fill), s.Height(48), s.Padding(6, 8), s.Gap(12),
 			s.Align(s.Center), s.Radius(8), s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)),
 		).OnClick(func() {
-			if h.selected[it.ID] {
-				delete(h.selected, it.ID)
+			if h.selected[it.Ref.ID] {
+				delete(h.selected, it.Ref.ID)
 			} else {
-				h.selected[it.ID] = true
+				h.selected[it.Ref.ID] = true
 			}
 			selection.Set(len(h.selected))
 		}).Children(func() {
-			ui.Dynamic(func() { selection.Get(); components.SelectionIndicator(pal, h.selected[it.ID], true, icons.check) })
+			ui.Dynamic(func() { selection.Get(); components.SelectionIndicator(pal, h.selected[it.Ref.ID], true, icons.check) })
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 				ui.Text(it.Title).Style(s.FontSize(13), s.TextColor(pal.Text), s.MinWidth(0), s.SingleLine(true))
-				detail := it.Updated.Format("2006-01-02")
-				if it.Dir != "" {
-					detail += "   " + shortenHomeDisplay(it.Dir)
+				detail := it.UpdatedAt.Format("2006-01-02")
+				if it.WorkspaceDir != "" {
+					detail += "   " + shortenHomeDisplay(it.WorkspaceDir)
 				}
 				ui.Text(detail).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.MinWidth(0), s.SingleLine(true))
 			})

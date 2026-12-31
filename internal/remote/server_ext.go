@@ -167,7 +167,7 @@ func (s *Server) resolveTerminalCommand(threadID, kind string) (pty.Options, err
 		if threadID == "" || th.Provider == "" {
 			return pty.Options{}, errors.New("tui terminal requires a valid thread_id")
 		}
-		prov := core.NormalizeProvider(th.Provider)
+		prov := agent.ParseProvider(th.Provider)
 		req := agent.RunRequest{
 			Provider:     prov,
 			WorktreePath: th.WorktreePath,

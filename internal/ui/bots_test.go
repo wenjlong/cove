@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/harness"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
@@ -2715,8 +2716,8 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 			if seenReq.HookURL == "" {
 				t.Fatal("expected group turn RunRequest.HookURL to be populated")
 			}
-			if want := hs.ThreadURL(wantThreadID); seenReq.HookURL != want {
-				t.Fatalf("group turn HookURL = %q, want Engine hook URL %q", seenReq.HookURL, want)
+			if want := hs.ThreadURLFor(string(agent.ProviderClaude), wantThreadID); seenReq.HookURL != want {
+				t.Fatalf("group turn HookURL = %q, want host/registry hook URL %q", seenReq.HookURL, want)
 			}
 
 			// Wait for the Needs-You approval item to be created instead of silently denied.
@@ -2745,27 +2746,8 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 			}
 			<-done
 
-			// Also verify blocking HookServer PreToolUse?wait=1 with bot-grp::<groupID>::<botID>.
-			hookRespCh := make(chan string, 1)
-			hookErrCh := make(chan error, 1)
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				req, err := http.NewRequestWithContext(ctx, http.MethodPost, hs.ThreadURL(wantThreadID)+"?wait=1", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"git push --dry-run"}`))
-				if err != nil {
-					hookErrCh <- err
-					return
-				}
-				resp, err := http.DefaultClient.Do(req)
-				if err != nil {
-					hookErrCh <- err
-					return
-				}
-				defer resp.Body.Close()
-				body, _ := io.ReadAll(resp.Body)
-				hookRespCh <- string(body)
-			}()
-
+			// Also verify a blocking PreToolUse hook for bot-grp::<groupID>::<botID>.
+			hookApprovalID := hs.fireBlockingPreToolUse(wantThreadID, "", "git push --dry-run")
 			frameUntil(t, tt, "group hook item", func() bool {
 				cur := mgr.BotByID(b.ID)
 				if cur == nil {
@@ -2784,16 +2766,10 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 					break
 				}
 			}
-			select {
-			case err := <-hookErrCh:
-				t.Fatalf("group hook request failed: %v", err)
-			case body := <-hookRespCh:
-				if !strings.Contains(body, `"approve"`) {
-					t.Fatalf("group hook response = %q, want approve", body)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("group hook PreToolUse?wait=1 deadlocked")
-			}
+			frameUntil(t, tt, "group hook approval resolved", func() bool {
+				approved, ok := hs.approval(hookApprovalID)
+				return ok && approved
+			})
 		})
 	}
 }
@@ -3031,21 +3007,15 @@ func TestDesktopBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testi
 }
 
 func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
-	postHook := func(t *testing.T, url, payload string) string {
+	mustDecision := func(t *testing.T, hs *syntheticHookTransport, id string, wantApprove bool) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
-		if err != nil {
-			t.Fatal(err)
+		approved, ok := hs.approval(id)
+		if !ok {
+			t.Fatalf("blocking hook %s did not resolve", id)
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("blocking hook request deadlocked or failed for %s: %v", url, err)
+		if approved != wantApprove {
+			t.Fatalf("blocking hook %s approved=%v, want %v", id, approved, wantApprove)
 		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return string(body)
 	}
 
 	// 1. App.handleHookEvent early returns (no thread/active thread, and non-empty SessionToken)
@@ -3055,12 +3025,8 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 		defer a.Close()
 		hs := ensureEngineOwnedHookServer(t, a)
 
-		if got := postHook(t, hs.ThreadURL("missing-thread")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("missing thread response = %q, want deny", got)
-		}
-		if got := postHook(t, hs.ThreadURL("tui-thread")+"?wait=1&tui=tok-1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("session token response = %q, want deny", got)
-		}
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("missing-thread", "", "echo hi"), false)
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("tui-thread", "tok-1", "echo hi"), false)
 	})
 
 	// 2. handleBotHookPreToolUse early return when Bots manager cannot be initialized (mgr == nil)
@@ -3074,9 +3040,7 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 		defer a.Close()
 		hs := ensureEngineOwnedHookServer(t, a)
 
-		if got := postHook(t, hs.ThreadURL("bot::any::chat")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("nil manager response = %q, want deny", got)
-		}
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::any::chat", "", "echo hi"), false)
 	})
 
 	// 3. handleBotHookPreToolUse malformed threadID, unknown bot, CreateItem failure, and unattended "auto" runs
@@ -3102,27 +3066,15 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 		}
 
 		// Malformed threadID (fewer than 3 "::" parts).
-		if got := postHook(t, hs.ThreadURL("bot::onlytwo")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo bad"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("malformed threadID response = %q, want deny", got)
-		}
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::onlytwo", "", "echo bad"), false)
 		// Unknown botID.
-		if got := postHook(t, hs.ThreadURL("bot::ghost::chat-1")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo ghost"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("unknown bot response = %q, want deny", got)
-		}
-		if got := postHook(t, hs.ThreadURL("bot-grp::grp-1::ghost")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo ghost"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("unknown group bot response = %q, want deny", got)
-		}
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::ghost::chat-1", "", "echo ghost"), false)
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot-grp::grp-1::ghost", "", "echo ghost"), false)
 
-		// Unattended desktop bot jobs (chatID == "auto") must decide immediately without deadlocking or creating UI items.
-		if got := postHook(t, hs.ThreadURL("bot::"+fullBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"rm -rf ./dist"}`); !strings.Contains(got, `"approve"`) {
-			t.Fatalf("unattended Full access response = %q, want approve", got)
-		}
-		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"cove automations list"}`); !strings.Contains(got, `"approve"`) {
-			t.Fatalf("unattended safe cove CLI response = %q, want approve", got)
-		}
-		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"rm -rf ./dist"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("unattended Ask external command response = %q, want deny", got)
-		}
+		// Unattended desktop bot jobs (chatID == "auto") must decide immediately without creating UI items.
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::"+fullBot.ID+"::auto", "", "rm -rf ./dist"), true)
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::"+askBot.ID+"::auto", "", "cove automations list"), true)
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::"+askBot.ID+"::auto", "", "rm -rf ./dist"), false)
 		if len(mgr.BotByID(askBot.ID).Items) != 0 || len(mgr.BotByID(fullBot.ID).Items) != 0 {
 			t.Fatalf("unattended auto hook should not create interactive Needs-You items")
 		}
@@ -3131,9 +3083,7 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(botsDir, "registry.json"), []byte("{corrupt"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::"+askBot.Chats[0].ID)+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"git push"}`); !strings.Contains(got, `"deny"`) {
-			t.Fatalf("CreateItem failure response = %q, want deny", got)
-		}
+		mustDecision(t, hs, hs.fireBlockingPreToolUse("bot::"+askBot.ID+"::"+askBot.Chats[0].ID, "", "git push"), false)
 	})
 }
 
@@ -4453,4 +4403,87 @@ func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
 	if runnerCalled.Load() {
 		t.Fatal("Runner.Start must not be invoked after cancelling during MCP preparation")
 	}
+}
+
+func TestDesktopOutOfBandBotApprovalPolicyAndInteractiveCard(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	askBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "AskBot", Provider: "claude", PermissionMode: "Ask for approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "FullBot", Provider: "claude", PermissionMode: "Full access"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(refID, threadID, command string) chan harness.ApprovalDecision {
+		decisions := make(chan harness.ApprovalDecision, 1)
+		handled := a.handleOutOfBandInteraction(harness.InteractionRequest{
+			Ref:      harness.InteractionRef{Harness: "claude", ID: refID},
+			Kind:     harness.InteractionApproval,
+			ThreadID: threadID,
+			Approval: &harness.ApprovalRequest{
+				Headline: "Run " + command,
+				Params:   []harness.ApprovalParam{{Key: "tool", Value: "Bash"}, {Key: "command", Value: command}},
+			},
+		}, func(response harness.InteractionResponse) (harness.ResolutionStatus, error) {
+			if response.Approval != nil {
+				decisions <- response.Approval.Decision
+			}
+			return harness.ResolutionAccepted, nil
+		})
+		if !handled {
+			t.Fatalf("out-of-band request %s was not handled", refID)
+		}
+		return decisions
+	}
+	waitDecision := func(label string, ch chan harness.ApprovalDecision, want harness.ApprovalDecision) {
+		t.Helper()
+		var got harness.ApprovalDecision
+		frameUntil(t, tt, label, func() bool {
+			select {
+			case got = <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+		if got != want {
+			t.Fatalf("%s decision = %v, want %v", label, got, want)
+		}
+	}
+
+	// Unattended Bot Turns apply Engine/host policy without interactive cards.
+	waitDecision("unattended full access", request("oob-auto-full", "bot::"+fullBot.ID+"::auto", "rm -rf ./dist"), harness.ApprovalAllowOnce)
+	waitDecision("unattended self-management", request("oob-auto-safe", "bot::"+askBot.ID+"::auto", "cove automations list"), harness.ApprovalAllowOnce)
+	waitDecision("unattended ask external", request("oob-auto-deny", "bot::"+askBot.ID+"::auto", "rm -rf ./dist"), harness.ApprovalDeny)
+	if len(mgr.BotByID(askBot.ID).Items) != 0 || len(mgr.BotByID(fullBot.ID).Items) != 0 {
+		t.Fatal("unattended out-of-band approvals created interactive Bot items")
+	}
+
+	// Interactive Bot Turn creates a Needs-You card and resolves through the
+	// adapter resolver when the owner clicks Allow/Deny.
+	chatID := askBot.Chats[0].ID
+	decisionCh := request("hook-ap-oob-1", "bot::"+askBot.ID+"::"+chatID, "git push --dry-run")
+	frameUntil(t, tt, "interactive OOB approval card", func() bool {
+		cur := mgr.BotByID(askBot.ID)
+		if cur == nil {
+			return false
+		}
+		for _, item := range cur.Items {
+			if item.HookApprovalID == "hook-ap-oob-1" && strings.Contains(item.Detail, "git push --dry-run") {
+				return true
+			}
+		}
+		return false
+	})
+	if !a.resolveLocalBotApproval("hook-ap-oob-1", false) {
+		t.Fatal("resolveLocalBotApproval did not resolve the out-of-band interaction")
+	}
+	waitDecision("interactive OOB deny", decisionCh, harness.ApprovalDeny)
 }

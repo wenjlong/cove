@@ -51,6 +51,57 @@ func (a *App) cachedCommandsFor(provider Provider, worktreePath string) []agent.
 	return a.Engine.CachedCommands(string(provider), worktreePath)
 }
 
+// builtinFallbackCommands preserves the historical provider builtin menu when
+// no adapter command catalog is available (offline remote snapshots or hosts
+// predating adapter command catalogs). Adapter catalogs remain authoritative
+// when present; duplicates are deduplicated by effectiveSlashCommands.
+func builtinFallbackCommands(provider Provider) []agent.SlashCommand {
+	out := make([]agent.SlashCommand, 0, 3)
+	if provider == ProviderCodex {
+		out = append(out, agent.SlashCommand{Name: "goal", Trigger: "/", Builtin: "goal"})
+	}
+	switch provider {
+	case ProviderClaude, ProviderCodex, ProviderPi:
+		out = append(out, agent.SlashCommand{Name: "compact", Trigger: "/", Builtin: "compact"})
+	}
+	out = append(out, agent.SlashCommand{Name: "review", Trigger: "/", Builtin: "review"})
+	return out
+}
+
+// effectiveSlashCommands merges adapter-provided commands, thread-advertised
+// commands, and provider builtin fallbacks without mutating the thread's raw
+// AvailableCommands list. Advertised commands keep their order and metadata;
+// catalog/fallback builtins fill in menu defaults.
+func effectiveSlashCommands(provider Provider, advertised, catalog []agent.SlashCommand) []agent.SlashCommand {
+	seen := map[string]bool{}
+	out := make([]agent.SlashCommand, 0, len(advertised)+len(catalog)+3)
+	add := func(c agent.SlashCommand) {
+		c.Name = strings.TrimSpace(c.Name)
+		c.Trigger = normalizeCommandTrigger(c.Trigger)
+		c.Name = strings.TrimSpace(strings.TrimPrefix(c.Name, c.Trigger))
+		if c.Name == "" {
+			return
+		}
+		c.Trigger = normalizeCommandTrigger(c.Trigger)
+		key := strings.ToLower(c.Trigger) + "\x00" + strings.ToLower(c.Name)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	for _, c := range advertised {
+		add(c)
+	}
+	for _, c := range catalog {
+		add(c)
+	}
+	for _, c := range builtinFallbackCommands(provider) {
+		add(c)
+	}
+	return out
+}
+
 func (a *App) newTabCommandWorkDir(tab *ChatTab) string {
 	if a == nil || tab == nil || tab.NewSessionMode == NewSessionQuick {
 		return ""
@@ -81,20 +132,26 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	}
 
 	if t != nil {
+		a.openGoalSupport(t)
 		advertised := t.AvailableCommands
 		if advertised == nil {
 			advertised = a.cachedCommandsFor(t.Provider, t.WorktreePath)
 		}
-		for _, c := range core.EffectiveCommands(string(t.Provider), advertised) {
-			if c.Builtin == "goal" && !t.supportsGoal() {
+		catalog := a.commandCatalog(t.Provider, t.WorktreePath, t.SessionID)
+		for _, c := range effectiveSlashCommands(t.Provider, advertised, catalog) {
+			builtin := c.Builtin
+			if builtin == "" && t.matchesGoalCommand(c.Name) {
+				builtin = "goal"
+			}
+			if builtin == "goal" && !t.supportsGoal() {
 				continue
 			}
-			if tab != nil && tab.pendingSwitch != nil && (c.Builtin == "goal" || agent.IsGoalCommand(agent.Provider(t.Provider), "/"+c.Name)) {
+			if tab != nil && tab.pendingSwitch != nil && (builtin == "goal" || t.matchesGoalCommand(c.Name)) {
 				continue
 			}
 			add(slashCommandOption{
 				Name:        c.Name,
-				Description: a.builtinCommandDescription(c.Builtin, t.Provider, c.Description),
+				Description: a.builtinCommandDescription(builtin, t.Provider, c.Description),
 				InputHint:   c.InputHint,
 				Trigger:     c.Trigger,
 			})
@@ -107,7 +164,9 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 			provider = tab.NewProvider
 			workDir = a.newTabCommandWorkDir(tab)
 		}
-		for _, c := range core.EffectiveCommands(string(provider), a.cachedCommandsFor(provider, workDir)) {
+		cached := a.cachedCommandsFor(provider, workDir)
+		catalog := a.commandCatalog(provider, workDir, "")
+		for _, c := range effectiveSlashCommands(provider, cached, catalog) {
 			add(slashCommandOption{
 				Name:        c.Name,
 				Description: a.builtinCommandDescription(c.Builtin, provider, c.Description),
@@ -176,7 +235,7 @@ func filterRemoteSlashCommands(th *core.Thread, input string) []agent.SlashComma
 		return nil
 	}
 	var matched []agent.SlashCommand
-	for _, cmd := range core.EffectiveCommands(th.Provider, th.AvailableCommands) {
+	for _, cmd := range effectiveSlashCommands(Provider(th.Provider), th.AvailableCommands, nil) {
 		trigger := normalizeCommandTrigger(cmd.Trigger)
 		if trigger != q.Trigger {
 			continue
@@ -221,8 +280,14 @@ func (a *App) activeSlashCommands(pane *ChatPane, tab *ChatTab, t *Thread, cur s
 		} else {
 			provider = tab.NewProvider
 		}
-		if provider != "" && agent.IsGoalCommand(agent.Provider(provider), cur) {
-			return nil
+		if provider != "" {
+			if t != nil {
+				if a.isGoalCommandForThread(t, cur) {
+					return nil
+				}
+			} else if a.isGoalCommandForProvider(provider, a.newTabCommandWorkDir(tab), cur) {
+				return nil
+			}
 		}
 	}
 	return filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)

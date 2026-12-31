@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
@@ -50,7 +51,25 @@ type workspaceContractFixture struct {
 	engine      *core.Engine
 	demo        *demoWorkspaceAdapter
 	runner      *workspaceContractRunner
+	runnerSlot  *workspaceRunnerSlot
 	prefsPath   string
+}
+
+type workspaceRunnerSlot struct {
+	mu     sync.Mutex
+	runner agent.Runner
+}
+
+func (s *workspaceRunnerSlot) get() agent.Runner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runner
+}
+
+func (s *workspaceRunnerSlot) set(r agent.Runner) {
+	s.mu.Lock()
+	s.runner = r
+	s.mu.Unlock()
 }
 
 // workspaceContractRunner accepts turns without touching a real CLI, so
@@ -98,18 +117,16 @@ func (r *workspaceContractRunner) requestCount() int {
 }
 
 func (f *workspaceContractFixture) setRunner(r agent.Runner) {
-	if f != nil && f.engine != nil {
-		f.engine.SetRunner(r)
+	if f != nil && f.runnerSlot != nil {
+		f.runnerSlot.set(r)
 	}
 }
 
 func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(core.Event)) *core.Engine {
 	t.Helper()
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		DisableDefaultRunner:  true,
 		Observer:              observer,
 	})
 	if err != nil {
@@ -118,22 +135,23 @@ func newWorkspaceContractEngineAt(t *testing.T, prefsPath string, observer func(
 	return eng
 }
 
-func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.Engine, *workspaceContractRunner, string) {
+func newWorkspaceContractEngine(t *testing.T, observer func(core.Event)) (*core.Engine, *workspaceContractRunner, string, *workspaceRunnerSlot) {
 	t.Helper()
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	runner := &workspaceContractRunner{}
-	eng, err := core.NewEngine(core.Options{
+	slot := &workspaceRunnerSlot{runner: runner}
+	registry := agenttest.OverlayLegacyRunnerRegistry(agenttest.NewRegistry(), agenttest.RunnerOverlayOptions{
+		Runner: slot.get,
+	})
+	eng, err := core.NewEngine(core.Options{Harnesses: registry,
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		DisableDefaultRunner:  true,
-		Runner:                runner,
 		Observer:              observer,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	return eng, runner, prefsPath
+	return eng, runner, prefsPath, slot
 }
 
 func workspaceContractCases() []struct {
@@ -148,13 +166,14 @@ func workspaceContractCases() []struct {
 			name: "engine",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng, runner, prefsPath := newWorkspaceContractEngine(t, relay.handle)
+				eng, runner, prefsPath, slot := newWorkspaceContractEngine(t, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				return &workspaceContractFixture{
 					ws:          &engineWorkspaceAdapter{engine: eng},
 					setObserver: func(fn func(core.Event)) bool { relay.set(fn); return true },
 					engine:      eng,
 					runner:      runner,
+					runnerSlot:  slot,
 					prefsPath:   prefsPath,
 				}
 			},
@@ -174,7 +193,7 @@ func workspaceContractCases() []struct {
 			name: "composite",
 			build: func(t *testing.T) *workspaceContractFixture {
 				relay := &workspaceContractObserver{}
-				eng, runner, prefsPath := newWorkspaceContractEngine(t, relay.handle)
+				eng, runner, prefsPath, slot := newWorkspaceContractEngine(t, relay.handle)
 				t.Cleanup(func() { _ = eng.Close() })
 				demo := newDemoWorkspaceAdapter()
 				composite := newCompositeWorkspace(demo)
@@ -185,6 +204,7 @@ func workspaceContractCases() []struct {
 					engine:      eng,
 					demo:        demo,
 					runner:      runner,
+					runnerSlot:  slot,
 					prefsPath:   prefsPath,
 				}
 			},
@@ -397,7 +417,7 @@ func TestWorkspaceAdapterContract(t *testing.T) {
 		// persisted transcript.
 		thA := core.Thread{
 			ID: "thread-a", RepoID: "repo-a", RepoName: "acme/a", Title: "Generated A",
-			Branch: "feat/a", Status: "ready",
+			Branch: "feat/a", Status: "ready", Provider: "codebuddy",
 			Messages: []core.Message{
 				{ID: "msg-a1", Role: "user", Text: "first prompt"},
 				{ID: "msg-a2", Role: "assistant", Text: "first reply"},
@@ -1366,11 +1386,9 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 	// Hide host CLIs so Engine snapshots never probe installed tools or WSL.
 	t.Setenv("PATH", t.TempDir())
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		DisableDefaultRunner:  true,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
@@ -1596,11 +1614,9 @@ func TestWorkspaceAdapterContractDemoFixturesStayOutOfEngineStatePersistenceSnap
 
 func TestCompositeWorkspaceRoutesByIDOwnershipAndKeepsDemoLocal(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath:             prefsPath,
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		DisableDefaultRunner:  true,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

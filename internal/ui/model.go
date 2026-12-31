@@ -7,6 +7,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -502,6 +503,9 @@ type Thread struct {
 	ContextWindowID   string
 	ContextOptions    *agent.ContextWindowConfig
 	AvailableCommands []agent.SlashCommand
+	goalSupport       harness.GoalSupport
+	goalSupportKey    goalCatalogKey
+	goalSupportLoaded bool
 	goal              *agent.Goal
 	goalAt            time.Time
 	pendingGoal       string

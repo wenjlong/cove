@@ -1,4 +1,4 @@
-package agent
+package harness
 
 import (
 	"slices"
@@ -12,7 +12,7 @@ type TextStream struct {
 	lastID string
 }
 
-func (s *TextStream) Append(text string, ev Event, count int, activity func(int) (string, *int)) string {
+func (s *TextStream) Append(text string, ev LegacyEvent, count int, activity func(int) (string, *int)) string {
 	if ev.Text == "" {
 		return text
 	}
@@ -71,7 +71,7 @@ type textBlock struct {
 // TextBlocks assembles provider text blocks that can be corrected by a final snapshot.
 type TextBlocks []textBlock
 
-func (b *TextBlocks) Apply(current string, ev Event) string {
+func (b *TextBlocks) Apply(current string, ev LegacyEvent) string {
 	index, found := slices.BinarySearchFunc(*b, ev.BlockID, compareTextBlockID)
 	if !ev.ReplaceBlock && found && index == len(*b)-1 && (*b)[index].text != "" {
 		(*b)[index].text += ev.Text
@@ -137,7 +137,7 @@ type TextBuffer struct {
 
 // Apply incorporates ev into the buffer and reports whether the accumulated
 // text changed.
-func (b *TextBuffer) Apply(ev Event) bool {
+func (b *TextBuffer) Apply(ev LegacyEvent) bool {
 	if ev.Text == "" && !ev.ReplaceBlock {
 		return false
 	}
@@ -175,15 +175,15 @@ type FinalTextCollector struct {
 
 // Apply processes stream events, resetting the post-tool buffer whenever a tool
 // call starts or finishes so only text emitted after the final tool call is kept.
-func (c *FinalTextCollector) Apply(ev Event) {
+func (c *FinalTextCollector) Apply(ev LegacyEvent) {
 	switch ev.Kind {
-	case EventToolStart, EventToolEnd:
+	case LegacyEventToolStart, LegacyEventToolEnd:
 		// Reset on both start and end: providers like Pi can emit a final
 		// snapshot for the pre-tool message between proposed tool start and
 		// tool_execution_end, and resetting on end discards that stale narration.
 		c.sawTool = true
 		c.afterTool = TextBuffer{}
-	case EventText:
+	case LegacyEventText:
 		c.all.Apply(ev)
 		if c.sawTool {
 			c.afterTool.Apply(ev)

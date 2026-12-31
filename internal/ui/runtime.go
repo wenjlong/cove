@@ -43,9 +43,10 @@ func (a *App) PrepareLiveWorkspace() {
 // EnableLiveRuntime attaches the production local CLI runner (claude, codex,
 // agy), probes CLI availability on PATH, strips sample demo fixtures so the
 // desktop app never shows mock data, discovers real Git worktrees, and starts
-// the loopback Hook server. Headless UI tests omit this call.
+// the host/registry-owned loopback hook transport. Headless UI tests omit this call.
 func (a *App) EnableLiveRuntime() {
-	a.listSessions = agent.ListLocalSessions
+	a.listSessions = a.listRegistryNativeSessions
+	a.loadSessionTranscript = a.loadRegistrySessionTranscript
 	a.clearDemoData()
 	if a.Runner == nil {
 		runner := agent.NewExecRunner()
@@ -323,7 +324,7 @@ func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID
 	if len(modes) == 0 {
 		return
 	}
-	permissions := core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
+	permissions := convertPermissions(agent.WorkspacePermissions(agent.Provider(prov), modes), a.t)
 	sentExtra := extraThreadID == ""
 	ws := a.workspaceMutator()
 	for _, th := range a.threads() {
@@ -495,11 +496,11 @@ func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 }
 
 func (a *App) hookPortLabel() string {
-	hs := a.hookServer()
-	if hs == nil {
+	baseURL := a.hookTransportURL()
+	if baseURL == "" {
 		return ""
 	}
-	raw := strings.TrimPrefix(hs.BaseURL(), "http://")
+	raw := strings.TrimPrefix(baseURL, "http://")
 	if _, port, err := net.SplitHostPort(raw); err == nil {
 		return port
 	}
@@ -1615,6 +1616,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		return
 	} else {
 		applyThreadSessionView(th, updated)
+		a.refreshThreadGoalSupport(th)
 	}
 	if prev != "" && prev != sessionID {
 		a.discardGoalControls(th, true)
@@ -1629,9 +1631,10 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 	a.markChat()
 }
 
-// handleHookEvent processes the Engine HookFallback events that belong to the
-// desktop UI: bot approvals, TUI session-token Stop sync, and informational
-// hook notifications. Thread PreToolUse/Stop state is owned by *core.Engine.
+// handleHookEvent processes the host/registry-owned hook events that belong to
+// the desktop UI: bot PreToolUse cards, TUI session-token Stop sync, and
+// informational Stop/Notification hooks. Adapter-owned blocking approvals for
+// non-Cove sessions flow through handleOutOfBandInteraction instead.
 func (a *App) handleHookEvent(ev agent.HookEvent) {
 	if a == nil {
 		return
@@ -1641,9 +1644,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			// Blocking PreToolUse?wait=1 hooks wait until ResolveApproval is called;
 			// resolve denial on any early return so the HTTP request never deadlocks.
 			if ev.Blocking && ev.ApprovalID != "" {
-				if hs := a.hookServer(); hs != nil {
-					hs.ResolveApproval(ev.ApprovalID, false)
-				}
+				a.resolveHostHookApproval(ev.ApprovalID, false)
 			}
 		}
 		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") || strings.HasPrefix(ev.ThreadID, "bot-grp::") {
@@ -1651,6 +1652,11 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			return
 		}
 		th := a.threadByID(ev.ThreadID)
+		if strings.EqualFold(ev.EventName, "Stop") && th != nil {
+			if eng := a.engineSnapshot(); eng != nil {
+				go eng.MarkExternalSessionStopped(th.ID, ev.Message)
+			}
+		}
 		if ev.SessionToken != "" {
 			// A closing terminal can report Stop after a new launch in the same tab.
 			if th != nil && th.agentTermToken == ev.SessionToken && strings.EqualFold(ev.EventName, "Stop") {
@@ -1830,11 +1836,10 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 
 	var sessionToken string
 	var env []string
-	if hs := a.hookServer(); hs != nil {
-		threadURL := hs.ThreadURL(th.ID)
+	if threadURL := a.hookThreadURLFor(string(req.Provider), th.ID); threadURL != "" {
 		if req.Provider == agent.ProviderClaude {
 			sessionToken = rand.Text()
-			req.HookURL = threadURL + "?tui=" + sessionToken
+			req.HookURL = appendHookQuery(threadURL, "tui", sessionToken)
 		}
 		env = append(env,
 			"COVE_HOOK_URL="+threadURL,

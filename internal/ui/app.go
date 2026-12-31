@@ -24,6 +24,7 @@ import (
 	"cove/internal/core"
 	"cove/internal/extsync"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 	"cove/internal/updater"
@@ -36,6 +37,12 @@ import (
 )
 
 const defaultSidebarWidth = 260
+
+// headlessHarnessRegistry is installed by test builds so DisableLiveTerminal
+// can supply a deterministic Harness registry without shipping test fixtures
+// in production binaries. It receives the App so test fixtures can bridge
+// scripted legacy test runners through the adapter BeginTurn seam.
+var headlessHarnessRegistry func(*App) harness.Registry
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
@@ -83,6 +90,12 @@ type App struct {
 	closeOnce               sync.Once
 	engineMu                sync.Mutex
 	wsMu                    sync.Mutex
+	goalMu                  sync.Mutex
+	goalSupportCache        map[goalCatalogKey]harness.GoalSupport
+	goalSupportLoading      map[goalCatalogKey]bool
+	commandMu               sync.Mutex
+	commandCache            map[commandCatalogKey][]harness.SlashCommand
+	commandLoading          map[commandCatalogKey]bool
 	hydratePrefs            *config.Preferences
 	Engine                  *core.Engine
 	ws                      *compositeWorkspace
@@ -232,6 +245,10 @@ type App struct {
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner                    agent.Runner
+	Harnesses                 harness.Registry
+	HostMaintenance           core.HostMaintenance
+	oobApprovalMu             sync.Mutex
+	oobApprovalResolvers      map[string]core.OutOfBandInteractionResolver
 	engineDeltaCoalesceWindow time.Duration
 	CLIStatus                 map[agent.Provider]agent.CLIStatus
 	CLIAuth                   map[agent.Provider]agent.AuthStatus
@@ -282,9 +299,10 @@ type App struct {
 	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
 	history               historyImport
 	historyChecked        map[string]bool
-	listSessions          func(context.Context, agent.Provider) ([]agent.LocalSession, error)
+	listSessions          func(context.Context, harness.ID) ([]harness.NativeSessionSummary, error)
 	pickHistoryDir        func(string) string
-	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	loadSessionTranscript func(ctx context.Context, req tuiSessionRequest) (harness.SessionTranscript, error)
+	exportSession         func(ctx context.Context, ref harness.SessionRef) (harness.SessionTranscript, error)
 	onDiffRefreshDone     func()
 }
 
@@ -400,7 +418,7 @@ func NewApp() *App {
 	}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
-	a.loadSessionTranscript = agent.LoadSessionTranscript
+	a.loadSessionTranscript = nil
 	return a
 }
 
@@ -737,7 +755,6 @@ func (a *App) configureEnginePersistence(eng *core.Engine) {
 	if a == nil || eng == nil {
 		return
 	}
-	eng.SetRunner(a.Runner)
 	eng.SetJournal(a.backgroundRunJournalForEngine())
 	eng.SetAttachmentCacheDir(a.attachmentDir)
 	eng.SetPrefsPath(a.PrefsPath)
@@ -885,6 +902,9 @@ func (a *App) DisableLiveTerminal() {
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
+	if a.Harnesses == nil && headlessHarnessRegistry != nil {
+		a.Harnesses = headlessHarnessRegistry(a)
+	}
 	if a.probeConnectorCLIsFunc == nil {
 		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
 		a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {
@@ -1374,6 +1394,17 @@ func (a *App) Close() {
 }
 
 func (a *App) closeLocked() {
+	// Desktop host lifecycle: Engine.Close only releases subscriptions/runs;
+	// the App owns Registry.Close after Engine, TUI capture, persistence, and
+	// any attached-resident lease have finished shutting down.
+	defer func() {
+		a.engineMu.Lock()
+		registry := a.Harnesses
+		a.engineMu.Unlock()
+		if registry != nil {
+			_ = registry.Close(context.Background())
+		}
+	}()
 	var tuiThreads []*Thread
 	var tuiReleases []<-chan struct{}
 	for _, t := range a.threads() {
@@ -1418,8 +1449,7 @@ func (a *App) closeLocked() {
 	if eng != nil {
 		// Stop in-flight Engine runs and persist their finalized transcripts
 		// before the final workspace save. Keep the closed Engine available so
-		// presentation/TUI sync still writes through the single writer. The
-		// Engine closes its own loopback hook server.
+		// presentation/TUI sync still writes through the single writer.
 		_ = eng.Close()
 	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
@@ -2145,9 +2175,9 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 		return
 	}
 	var termEnv []string
-	if hs := a.hookServer(); hs != nil {
+	if hookURL := a.hookThreadURLFor(string(t.Provider), t.ID); hookURL != "" {
 		termEnv = append(termEnv,
-			"COVE_HOOK_URL="+hs.ThreadURL(t.ID),
+			"COVE_HOOK_URL="+hookURL,
 			"COVE_THREAD_ID="+t.ID,
 		)
 	}
@@ -2299,7 +2329,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
-	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
+	goalCommand := a.isGoalCommandForThread(t, text)
 	if goalCommand {
 		if len(atts) > 0 || len(refs) > 0 {
 			a.toast(a.t("goal.textOnly"))
@@ -2364,7 +2394,7 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	t := a.threadByID(tab.ThreadID)
-	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && agent.IsGoalCommand(agent.Provider(t.Provider), tab.ComposerInput) {
+	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && a.isGoalCommandForThread(t, tab.ComposerInput) {
 		a.sendMessageInTab(pane, tab)
 		return
 	}
@@ -2410,7 +2440,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	a.setThreadUnread(t, false)
 	qm := t.Queue[idx]
 	busy, _ := threadActiveRun(t)
-	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
+	if busy && a.isGoalCommandForThread(t, qm.Text) {
 		return false
 	}
 	if a.engineSendQueuedMessage(t, qm.ID) {
@@ -2715,7 +2745,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	model := a.syncBlankAgent(tab)
-	if agent.IsGoalCommand(agent.Provider(model.Provider), prompt) && len(atts) > 0 {
+	if a.isGoalCommandForProvider(model.Provider, a.newTabCommandWorkDir(tab), prompt) && len(atts) > 0 {
 		a.toast(a.t("goal.textOnly"))
 		return
 	}

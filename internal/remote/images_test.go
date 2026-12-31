@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/harness"
 )
 
 func makeSyntheticPNG(t *testing.T, w, h int, transparent bool) []byte {
@@ -160,10 +160,9 @@ func TestMessageImageDimensionsThumbnailsAndETag(t *testing.T) {
 
 func TestMultipartAttachmentUpload(t *testing.T) {
 	root := t.TempDir()
-	requests := make(chan agent.RunRequest, 1)
-	engine, err := core.NewEngine(core.Options{
+	requests := make(chan harness.TurnRequest, 1)
+	engine, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(requests),
 		PrefsPath: filepath.Join(root, "prefs.json"),
-		Runner:    stubRunner{requests: requests},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -218,19 +217,28 @@ func TestMultipartAttachmentUpload(t *testing.T) {
 
 	select {
 	case runReq := <-requests:
-		if len(runReq.Images) != 1 || len(runReq.Files) != 1 {
-			t.Fatalf("unexpected staged attachments: %+v", runReq)
+		var imagePath, filePath string
+		for _, attachment := range runReq.Attachments {
+			switch attachment.Kind {
+			case harness.AttachmentImage:
+				imagePath = attachment.Path
+			case harness.AttachmentFile:
+				filePath = attachment.Path
+			}
 		}
-		gotPNG, err := os.ReadFile(runReq.Images[0])
+		if imagePath == "" || filePath == "" {
+			t.Fatalf("unexpected staged attachments: %+v", runReq.Attachments)
+		}
+		gotPNG, err := os.ReadFile(imagePath)
 		if err != nil || !bytes.Equal(gotPNG, samplePNG) {
 			t.Fatalf("staged image mismatch: err=%v len=%d", err, len(gotPNG))
 		}
-		gotTxt, err := os.ReadFile(runReq.Files[0])
+		gotTxt, err := os.ReadFile(filePath)
 		if err != nil || string(gotTxt) != "synthetic note" {
 			t.Fatalf("staged file mismatch: %q, %v", gotTxt, err)
 		}
 	default:
-		t.Fatal("runner did not receive multipart turn")
+		t.Fatal("adapter did not receive multipart turn")
 	}
 
 	detailReq := httptest.NewRequest(http.MethodGet, "/api/v1/threads/"+thread.ID, nil)

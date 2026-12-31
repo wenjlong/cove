@@ -1,8 +1,8 @@
 package core
 
 import (
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // ThreadNotificationKind identifies why the Engine decided a host should
@@ -74,7 +74,7 @@ func cloneNotificationMessage(m Message) Message {
 
 func cloneNotificationQuestion(q Questionnaire) Questionnaire {
 	cp := q
-	cp.Items = make([]agent.QuestionItem, len(q.Items))
+	cp.Items = make([]harness.QuestionItem, len(q.Items))
 	for i, item := range q.Items {
 		cp.Items[i] = cloneQuestionItem(item)
 	}

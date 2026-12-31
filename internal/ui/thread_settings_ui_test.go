@@ -181,7 +181,7 @@ func TestThreadSettingsUIFlowsLightAndDark(t *testing.T) {
 			// Handoff creates a canonical target with handoff provenance, goal, and
 			// receiving-agent permission mode.
 			app.Runner = &featureCaptureRunner{}
-			app.ensureEngine().SetRunner(app.Runner)
+			app.ensureEngine()
 			h := app.makeHandoff(th, handoffContinue, ProviderCodex, "", "", false)
 			target := app.startHandoff(app.focusedPane(), th, h, "continue the work")
 			if target == nil {

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"slices"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // persistFailure marks an error caused by writing Engine state so callers can
@@ -168,7 +168,7 @@ func cloneThreadForRollback(th *Thread) Thread {
 	}
 	cp := *th
 	cp.ServiceTiers = slices.Clone(th.ServiceTiers)
-	cp.Tasks = append([]agent.BackgroundTask(nil), th.Tasks...)
+	cp.Tasks = append([]harness.BackgroundTask(nil), th.Tasks...)
 	cp.Permissions = slices.Clone(th.Permissions)
 	cp.AvailableCommands = slices.Clone(th.AvailableCommands)
 	cp.ReviewNotes = CloneReviewNotes(th.ReviewNotes)

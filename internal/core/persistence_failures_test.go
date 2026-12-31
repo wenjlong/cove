@@ -8,24 +8,23 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (*Engine, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
 	var starts atomic.Int64
-	runner := &fakeRunner{onStart: func(context.Context, agent.RunRequest, func(agent.Event)) (*agent.RunHandle, error) {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
 		starts.Add(1)
-		done := make(chan struct{})
-		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	eng, err := NewEngine(Options{
+		run := newCoreRun(emit)
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:             filepath.Join(t.TempDir(), "preferences.json"),
-		DisableHookServer:     true,
 		DisableStartupRefresh: true,
-		Runner:                runner,
 		CreatePRFunc: func(context.Context, string, string, string, string) (PRResult, error) {
 			return PRResult{Number: "#99", URL: "https://github.com/acme/fail/pull/99"}, nil
 		},
@@ -56,7 +55,7 @@ func newPersistenceFailureFixture(t *testing.T, withQueue, withStreaming bool) (
 		ModelID:        "model-1",
 		Effort:         "low",
 		ServiceTier:    "fast",
-		PermissionMode: agent.ModeAsk,
+		PermissionMode: harness.PermissionModeID("ask"),
 		Status:         "ready",
 		ReviewNotes:    []config.SavedReviewNote{{ID: "rn-1", Text: "keep note"}},
 		Diffs:          []DiffFile{{ID: "a.go", Name: "a.go", Path: "a.go", ChangeKind: "M"}},
@@ -351,7 +350,7 @@ func TestEngineSemanticMutationsRollbackOnPersistFailure(t *testing.T) {
 		{"ImportLocalSession", false, func(_ *testing.T, e *Engine) error {
 			_, err := e.ImportLocalSession(context.Background(), LocalSessionImportInput{
 				ID: "th-local", Provider: "claude", SessionID: "local-sess",
-				Turns: []agent.SessionTurn{{IsUser: true, Text: "imported prompt"}},
+				Turns: []harness.SessionTurn{{IsUser: true, Text: "imported prompt"}},
 			})
 			return err
 		}},

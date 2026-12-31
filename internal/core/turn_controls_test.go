@@ -4,40 +4,26 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T) {
-	started := make(chan struct{})
 	steered := make(chan string, 1)
-	release := make(chan struct{})
-	var (
-		emitMu sync.Mutex
-		emit   func(agent.Event)
-	)
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
-		emitMu.Lock()
-		emit = onEvent
-		emitMu.Unlock()
-		close(started)
-		done := make(chan struct{})
-		go func() {
-			<-release
-			onEvent(agent.Event{Kind: agent.EventDone})
-			close(done)
-		}()
-		return agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
+	started := make(chan *coreRun, 1)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit).withSteer(func(prompt string, _ []harness.Attachment) bool {
 			steered <- prompt
 			return true
-		}), nil
-	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+		})
+		started <- run
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +35,11 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "first"}); err != nil {
 		t.Fatal(err)
 	}
+	var run *coreRun
 	select {
-	case <-started:
+	case run = <-started:
 	case <-time.After(3 * time.Second):
-		t.Fatal("runner did not start")
+		t.Fatal("adapter did not start")
 	}
 	queued, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "steered"})
 	if err != nil {
@@ -68,12 +55,9 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 			t.Fatalf("steer prompt = %q", got)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("runner did not receive steer")
+		t.Fatal("adapter did not receive steer")
 	}
-	emitMu.Lock()
-	emitFn := emit
-	emitMu.Unlock()
-	emitFn(agent.Event{Kind: agent.EventText, Text: "after steer"})
+	run.Emit(harness.TextDelta{Text: "after steer"})
 	snapshot, err := eng.ThreadByID(th.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -90,29 +74,25 @@ func TestEngineSteerAcceptedCreatesUserAndAssistantAndRoutesEvents(t *testing.T)
 	if snapshot.Messages[3].Role != "assistant" || !snapshot.Messages[3].IsStreaming || snapshot.Messages[3].Text != "after steer" {
 		t.Fatalf("steered assistant message mismatch: %+v", snapshot.Messages[3])
 	}
-	close(release)
+	run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 }
 
 func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
+	started := make(chan *coreRun, 1)
 	steered := make(chan string, 2)
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
-		close(started)
-		done := make(chan struct{})
-		go func() {
-			<-release
-			close(done)
-		}()
-		return agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit).withSteer(func(prompt string, _ []harness.Attachment) bool {
 			if prompt == "reject" {
 				return false
 			}
 			steered <- prompt
 			return true
-		}), nil
-	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+		})
+		started <- run
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +104,7 @@ func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
 	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "first"}); err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	run := <-started
 	if !eng.SteerThread(th.ID, "/goal pause") {
 		t.Fatal("SteerThread rejected a steerable live run")
 	}
@@ -141,22 +121,18 @@ func TestEngineSteerThreadIsLiveOnlyAndNeverCancels(t *testing.T) {
 	if err != nil || snap.Status != "running" || len(snap.Messages) != 2 {
 		t.Fatalf("live steer mutated transcript: %+v, %v", snap, err)
 	}
-	close(release)
+	run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 }
 
 func TestEngineMoveQueuedMessageReorders(t *testing.T) {
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
-		started <- struct{}{}
-		done := make(chan struct{})
-		go func() {
-			<-release
-			close(done)
-		}()
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	started := make(chan *coreRun, 1)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		started <- run
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +144,7 @@ func TestEngineMoveQueuedMessageReorders(t *testing.T) {
 	if _, err := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "first"}); err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	run := <-started
 	q2, _ := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "second"})
 	q3, _ := eng.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "third"})
 	if ok, err := eng.MoveQueuedMessage(t.Context(), th.ID, q3.ID, 0); err != nil || !ok {
@@ -181,18 +157,19 @@ func TestEngineMoveQueuedMessageReorders(t *testing.T) {
 	if len(snap.QueuedMessages) != 2 || snap.QueuedMessages[0].ID != q3.ID || snap.QueuedMessages[1].ID != q2.ID {
 		t.Fatalf("queue order = %+v", snap.QueuedMessages)
 	}
-	close(release)
+	run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 }
 
 func TestEngineLocalAttachmentsPreserveHostPaths(t *testing.T) {
-	reqCh := make(chan agent.RunRequest, 1)
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
-		reqCh <- req
-		done := make(chan struct{})
-		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	eng, err := NewEngine(Options{Runner: runner, DisableHookServer: true, DisableStartupRefresh: true})
+	reqCh := make(chan harness.TurnRequest, 1)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		reqCh <- cloneTurnRequest(req)
+		run := newCoreRun(emit)
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	eng, err := NewEngine(Options{Harnesses: fixture.registry, DisableStartupRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,16 +201,26 @@ func TestEngineLocalAttachmentsPreserveHostPaths(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var req agent.RunRequest
+	var req harness.TurnRequest
 	select {
 	case req = <-reqCh:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for request")
 	}
-	if len(req.Images) != 1 || req.Images[0] != img || len(req.Files) != 1 || req.Files[0] != doc {
-		t.Fatalf("attachments = images %v files %v", req.Images, req.Files)
+	if req.Prompt != "check" || len(req.Attachments) != 3 {
+		t.Fatalf("neutral request = %+v", req)
 	}
-	if !strings.Contains(req.Prompt, "[Attached folder: "+folder+"]") || !strings.Contains(req.Prompt, "[Attached file: "+doc+"]") {
-		t.Fatalf("prompt = %q", req.Prompt)
+	byName := map[string]harness.Attachment{}
+	for _, attachment := range req.Attachments {
+		byName[attachment.Name] = attachment
+	}
+	if got := byName["shot.png"]; got.Kind != harness.AttachmentImage || got.Path != img {
+		t.Fatalf("image attachment = %+v", got)
+	}
+	if got := byName["notes.txt"]; got.Kind != harness.AttachmentFile || got.Path != doc {
+		t.Fatalf("file attachment = %+v", got)
+	}
+	if got := byName["assets"]; got.Kind != harness.AttachmentFile || got.Path != folder || got.MIMEType != "inode/directory" {
+		t.Fatalf("folder attachment = %+v", got)
 	}
 }

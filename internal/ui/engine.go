@@ -1,10 +1,14 @@
 package coveui
 
-import "cove/internal/core"
+import (
+	"cove/internal/agent"
+	"cove/internal/core"
+	"cove/internal/hostmaint"
+)
 
-// ensureEngine lazily constructs the desktop App's canonical *core.Engine,
-// sharing the EventBus and wiring desktop-specific capabilities as optional
-// ports so internal/core remains free of UI/remote/bots dependencies.
+// ensureEngine lazily constructs the desktop App's canonical *core.Engine and
+// wires desktop-specific capabilities as optional ports so internal/core
+// remains free of UI/remote/bots dependencies.
 func (a *App) ensureEngine() *core.Engine {
 	return a.ensureEngineWithHooks(false)
 }
@@ -24,15 +28,26 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		return nil
 	}
 	a.engineMu.Lock()
+	harnesses := a.Harnesses
+	hostMaintenance := a.HostMaintenance
+	if harnesses == nil {
+		registryOpts := agent.RegistryOptions{HookHandler: a.handleHostHookEvent}
+		if runner, ok := a.Runner.(*agent.ExecRunner); ok {
+			registryOpts.Runner = runner
+		}
+		harnesses = agent.NewHarnessRegistry(registryOpts)
+		a.Harnesses = harnesses
+		if hostMaintenance == nil {
+			hostMaintenance = hostmaint.New()
+			a.HostMaintenance = hostMaintenance
+		}
+	}
+	if enableHookServer {
+		a.ensureHostHookTransport(harnesses)
+	}
 	if a.Engine != nil {
 		eng := a.Engine
-		if a.Runner != nil {
-			eng.SetRunner(a.Runner)
-		}
 		a.engineMu.Unlock()
-		if enableHookServer && eng.HookServer() == nil {
-			_ = eng.EnsureHookServer(a.HookPort)
-		}
 		return eng
 	}
 	initialPrefs := a.engineInitialPrefs()
@@ -42,25 +57,23 @@ func (a *App) ensureEngineWithHooks(enableHookServer bool) *core.Engine {
 		Bus:                    bus,
 		PrefsPath:              a.PrefsPath,
 		InitialPrefs:           initialPrefs,
-		DisableHookServer:      !enableHookServer,
 		DisableStartupRefresh:  true,
-		DisableDefaultRunner:   a.Runner == nil,
+		Harnesses:              harnesses,
+		HostMaintenance:        hostMaintenance,
 		Journal:                a.backgroundRunJournalForEngine(),
 		AttachmentCacheDir:     a.attachmentDir,
-		HookPort:               a.HookPort,
 		HostName:               a.WorkspaceName,
 		Version:                a.currentAppVersion(),
-		Runner:                 a.Runner,
 		Notifier:               desktopNotifier{app: a},
 		HostInfoFunc:           a.buildRemoteHostInfo,
 		BotApprovalResolver:    a.resolveBotApprovalForRemote,
+		OutOfBandInteractions:  a.handleOutOfBandInteraction,
 		AgentUpdateCache:       a.cachedAgentUpdate,
 		AgentVersionCache:      a.cachedAgentVersion,
 		Localizer:              a.t,
 		Observer:               a.onEngineEvent,
 		EventObserver:          a.onEngineAgentEvent,
 		BeforeTurn:             a.prepareEngineTurn,
-		HookFallback:           a.handleEngineHookFallback,
 		DiffObserver:           a.onEngineDiffChanges,
 		DiffThrottle:           throttleDiffWorkerForEngine,
 		DeltaCoalesceWindow:    a.engineDeltaCoalesceWindow,

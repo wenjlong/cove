@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
@@ -112,7 +113,7 @@ func TestResidentExclusiveDesktop(t *testing.T) {
 		another.Close()
 		t.Fatal("second desktop was allowed to write")
 	}
-	desktop, err := core.NewEngine(core.Options{HostName: "desktop"})
+	desktop, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(), HostName: "desktop"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,6 +354,9 @@ func TestResidentStopDeliversResponseDuringImmediateClose(t *testing.T) {
 }
 
 func newResident(opts core.Options, auth *AuthStore, runner agent.Runner) (*resident, error) {
+	if opts.Harnesses == nil {
+		opts.Harnesses = agenttest.NewRegistry()
+	}
 	client := NewDesktopClient(opts.PrefsPath, "")
 	lock, err := acquireService(client.root)
 	if err != nil {

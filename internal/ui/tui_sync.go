@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/harness"
 )
 
 func (th *Thread) cancelPendingTUISync() {
@@ -59,12 +59,10 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 	th.syncEphemeralSidecar()
 	seq := th.tuiSyncSeq
 
-	provider := agent.Provider(th.Provider)
-	req := agent.SessionHistoryRequest{
-		Provider:     provider,
+	req := tuiSessionRequest{
+		Harness:      harness.ID(th.Provider),
 		WorktreePath: a.effectiveWorkDir(th),
 		SessionID:    th.SessionID,
-		CLI:          a.CLIStatus[provider],
 	}
 	if req.SessionID == "" {
 		req.DiscoveredAfter = th.tuiStartedAt
@@ -122,19 +120,21 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 // Engine TUI sync operation. The Engine owns session binding, transcript
 // alignment, title upgrade, and recovery metadata; the UI only updates
 // ephemeral scroll/recovery state and renders the committed canonical value.
-func (a *App) applySyncedTranscript(th *Thread, tr agent.SessionTranscript, scrollToBottom bool) (changed, sessionBound, titleChanged bool) {
+func (a *App) applySyncedTranscript(th *Thread, tr harness.SessionTranscript, scrollToBottom bool) (changed, sessionBound, titleChanged bool) {
 	if th == nil {
 		return false, false, false
 	}
 	tuiClosed := th.AgentTerm == nil && th.cancelTUIStart == nil
-	clearRecovery := tuiClosed && (strings.TrimSpace(th.SessionID) != "" || strings.TrimSpace(tr.SessionID) != "")
+	clearRecovery := tuiClosed && (strings.TrimSpace(th.SessionID) != "" || strings.TrimSpace(tr.Ref.ID) != "")
 	tui := ""
 	if !clearRecovery && !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
 		tui = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
 	}
 	hadMessages := len(th.Messages) > 0
 	result, err := a.workspaceMutator().SyncTUISession(context.Background(), th.ID, core.TUISyncInput{
-		SessionID:       tr.SessionID,
+		Ref:             tr.Ref,
+		Transcript:      tr,
+		SessionID:       tr.Ref.ID,
 		Turns:           tr.Turns,
 		TUIStartedAt:    tui,
 		CacheGeneration: th.cacheGeneration,
@@ -215,7 +215,7 @@ syncNow:
 
 	type syncResult struct {
 		th  *Thread
-		tr  agent.SessionTranscript
+		tr  harness.SessionTranscript
 		err error
 	}
 	loader := a.loadSessionTranscript
@@ -228,18 +228,16 @@ syncNow:
 		if strings.TrimSpace(th.SessionID) == "" && th.tuiStartedAt.IsZero() {
 			continue
 		}
-		provider := agent.Provider(th.Provider)
-		req := agent.SessionHistoryRequest{
-			Provider:     provider,
+		req := tuiSessionRequest{
+			Harness:      harness.ID(th.Provider),
 			WorktreePath: a.effectiveWorkDir(th),
 			SessionID:    th.SessionID,
-			CLI:          a.CLIStatus[provider],
 		}
 		if req.SessionID == "" {
 			req.DiscoveredAfter = th.tuiStartedAt
 		}
 		wg.Add(1)
-		go func(idx int, thread *Thread, r agent.SessionHistoryRequest) {
+		go func(idx int, thread *Thread, r tuiSessionRequest) {
 			defer wg.Done()
 			tr, err := loader(ctx, r)
 			results[idx] = syncResult{th: thread, tr: tr, err: err}

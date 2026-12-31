@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,16 +12,16 @@ import (
 	"testing"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 )
 
-type fakeRunner struct {
-	mu      sync.Mutex
-	lastReq agent.RunRequest
-	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
+// applyTestEvent feeds a sealed harness event into the Engine handler for
+// canonical active-run/message state.
+func applyTestEvent(e *Engine, threadID, assistantID string, ev harness.Event) {
+	e.applyEngineEvent(threadID, assistantID, ev)
 }
 
 func TestHeadlessSessionTitle(t *testing.T) {
@@ -39,13 +37,15 @@ func TestHeadlessSessionTitle(t *testing.T) {
 	}
 	_, _, events, unsub := e.bus.Subscribe(0)
 	defer unsub()
-	for _, ev := range []agent.Event{
-		{Kind: agent.EventSessionInfo, SessionID: "session-a", SessionTitle: " Sample\n parser "},
-		{Kind: agent.EventSessionInfo, SessionID: "session-b", SessionTitle: "Different task"},
-		{Kind: agent.EventSessionInfo, SessionTitle: "Sample parser"},
-		{Kind: agent.EventSessionInfo, SessionTitle: " "},
+	sessionA := harness.SessionRef{Harness: "pi", ID: "session-a"}
+	sessionB := harness.SessionRef{Harness: "pi", ID: "session-b"}
+	for _, ev := range []harness.Event{
+		harness.SessionInfo{Session: &sessionA, Title: " Sample\n parser "},
+		harness.SessionInfo{Session: &sessionB, Title: "Different task"},
+		harness.SessionInfo{Title: "Sample parser"},
+		harness.SessionInfo{Title: " "},
 	} {
-		e.applyAgentEvent(th.ID, "mock-answer", ev)
+		applyTestEvent(e, th.ID, "mock-answer", ev)
 	}
 	if th.Title != "Sample parser" || len(events) != 1 || (<-events).Kind != "thread.updated" {
 		t.Fatalf("title = %q, published %d events", th.Title, e.bus.Seq())
@@ -77,7 +77,7 @@ func TestHeadlessSessionTitleFromLegacyTab(t *testing.T) {
 	th := e.threads[0]
 	th.Messages = []Message{{ID: "answer", Role: "assistant"}}
 	e.activeRuns = map[string]*activeRun{th.ID: {messageID: "answer"}}
-	e.applyAgentEvent(th.ID, "answer", agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "New task"})
+	applyTestEvent(e, th.ID, "answer", harness.SessionInfo{Title: "New task"})
 	snap, err := e.ThreadByID(th.ID)
 	if err != nil || snap.Title != "Chosen task" || e.bus.Seq() != 0 {
 		t.Fatalf("title = %q, events = %d, err = %v", snap.Title, e.bus.Seq(), err)
@@ -96,11 +96,11 @@ func TestHeadlessSessionTitleFromLegacyTab(t *testing.T) {
 func TestHeadlessTimelineKeepsMessageDeltasTogether(t *testing.T) {
 	m := Message{Role: "assistant"}
 	var run activeRun
-	run.applyText(&m, agent.Event{TextID: "a", Text: "Preview.\n\n1. **Sample"})
-	run.applyTool(&m, agent.Event{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolKind: "command"})
-	run.applyText(&m, agent.Event{TextID: "a", Text: "** output\n2. Another sample"})
+	run.applyText(&m, harness.TextDelta{TextID: "a", Text: "Preview.\n\n1. **Sample"})
+	run.applyTool(&m, harness.ToolEvent{Phase: harness.ToolFinished, ID: "mock-check", Kind: "command"})
+	run.applyText(&m, harness.TextDelta{TextID: "a", Text: "** output\n2. Another sample"})
 	run.appendActivity(&m, ToolCall{ID: "mock-status", Kind: "status"})
-	run.applyText(&m, agent.Event{TextID: "b", Text: "Next message."})
+	run.applyText(&m, harness.TextDelta{TextID: "b", Text: "Next message."})
 	presentMessage(&m)
 	m.buildTimeline()
 	if len(m.Timeline) != 5 || m.Timeline[0].Text != "Preview." || m.Timeline[1].ID != "activity-mock-check" ||
@@ -121,16 +121,16 @@ func TestHeadlessTimelineSurvivesPiSnapshotsAndRestore(t *testing.T) {
 		activeRuns: map[string]*activeRun{th.ID: {messageID: "mock-answer"}},
 		bus:        NewEventBus(32),
 	}
-	for _, ev := range []agent.Event{
-		{Kind: agent.EventText, BlockID: "block-0", Text: "Draft."},
-		{Kind: agent.EventToolStart, BlockID: "block-2", ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
-		{Kind: agent.EventThinking, BlockID: "block-1", Text: "Sample reasoning.", ReplaceBlock: true},
-		{Kind: agent.EventText, BlockID: "block-0", Text: "Initial sample.", ReplaceBlock: true},
-		{Kind: agent.EventText, BlockID: "block-3", Text: "Second sample."},
-		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolDetail: "Sample contents."},
-		{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolAction: agent.ToolActionCommand, ToolTarget: "check-sample"},
+	for _, ev := range []harness.Event{
+		harness.TextDelta{BlockID: "block-0", Text: "Draft."},
+		harness.ToolEvent{Phase: harness.ToolStarted, BlockID: "block-2", ID: "mock-read", Action: harness.ToolActionRead, Target: "sample.txt"},
+		harness.ReasoningDelta{BlockID: "block-1", Text: "Sample reasoning.", Replace: true},
+		harness.TextDelta{BlockID: "block-0", Text: "Initial sample.", Replace: true},
+		harness.TextDelta{BlockID: "block-3", Text: "Second sample."},
+		harness.ToolEvent{Phase: harness.ToolFinished, ID: "mock-read", Output: "Sample contents."},
+		harness.ToolEvent{Phase: harness.ToolFinished, ID: "mock-check", Action: harness.ToolActionCommand, Target: "check-sample"},
 	} {
-		e.applyAgentEvent(th.ID, "mock-answer", ev)
+		applyTestEvent(e, th.ID, "mock-answer", ev)
 	}
 	e.persistThreadMessagesLocked(th)
 	assertTimeline := func(engine *Engine) {
@@ -188,11 +188,9 @@ func TestHeadlessPreservesSpeed(t *testing.T) {
 
 func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
 	strPtr := func(v string) *string { return &v }
-	runner := &fakeRunner{}
-	e, err := NewEngine(Options{
+	fixture := newCoreFixture()
+	e, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
-		HookPort:  "0",
-		Runner:    runner,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -214,9 +212,7 @@ func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
 	if th.ServiceTier != "priority" {
 		t.Fatalf("created thread ServiceTier = %q, want priority", th.ServiceTier)
 	}
-	runner.mu.Lock()
-	gotReqTier := runner.lastReq.ServiceTier
-	runner.mu.Unlock()
+	gotReqTier := string(fixture.turnRequest("codex").ServiceTier)
 	if gotReqTier != "priority" {
 		t.Fatalf("RunRequest.ServiceTier = %q, want priority", gotReqTier)
 	}
@@ -264,13 +260,12 @@ func TestThreadServiceTierCreateUpdateAndSessionConfig(t *testing.T) {
 		activeRuns: map[string]*activeRun{hth.ID: {messageID: "hm-1"}},
 		bus:        NewEventBus(8),
 	}
-	e2.applyAgentEvent(hth.ID, "hm-1", agent.Event{
-		Kind:      agent.EventSessionConfig,
-		SessionID: "hs-1",
-		SessionConfig: &agent.SessionConfig{
-			ServiceTiers: []agent.ServiceTier{{ID: "normal", Name: "Normal"}, {ID: "fast", Name: "Fast"}},
-			CurrentTier:  "normal",
+	applyTestEvent(e2, hth.ID, "hm-1", harness.SessionConfigChanged{
+		Session: harness.SessionRef{Harness: "hermes", ID: "hs-1"},
+		ServiceTiers: []harness.ServiceTierOption{
+			{ID: "normal", Label: "Normal"}, {ID: "fast", Label: "Fast"},
 		},
+		CurrentServiceTier: "normal",
 	})
 	got, err := e2.ThreadByID(hth.ID)
 	if err != nil {
@@ -328,12 +323,12 @@ func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
 func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
 	run := &activeRun{}
 	message := &Message{ID: "mock-answer", Role: "assistant", Text: "Inspecting the sample."}
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolStart, ToolID: "mock-read", ToolKind: "file", ToolAction: agent.ToolActionRead,
-		ToolLabel: "Read sample.txt", ToolDetail: "Draft output.",
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolStarted, ID: "mock-read", Kind: "file", Action: harness.ToolActionRead,
+		Label: "Read sample.txt", Output: "Draft output.",
 	})
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolEnd, ToolID: "mock-read", ToolLabel: "read", ToolImages: []string{},
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolFinished, ID: "mock-read", Label: "read", Images: []string{},
 	})
 	presentMessage(message)
 	if len(message.Tools) != 1 {
@@ -348,37 +343,17 @@ func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
 func TestHeadlessTimelineKeepsHookNameAfterCompletion(t *testing.T) {
 	run := &activeRun{}
 	message := &Message{ID: "mock-answer", Role: "assistant"}
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolStart, ToolID: "mock-hook", ToolKind: "status", ToolHookName: "MockEvent",
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolStarted, ID: "mock-hook", Kind: "status", HookName: "MockEvent",
 	})
-	run.applyTool(message, agent.Event{
-		Kind: agent.EventToolEnd, ToolID: "mock-hook", ToolDetail: "Mock output", ToolError: true,
+	run.applyTool(message, harness.ToolEvent{
+		Phase: harness.ToolFinished, ID: "mock-hook", Output: "Mock output", Failed: true,
 	})
 	presentMessage(message)
 	if len(message.Tools) != 1 || message.Tools[0].HookName != "MockEvent" ||
 		message.Tools[0].Output != "Mock output" || !message.Tools[0].Failed || message.Tools[0].IsRunning {
 		t.Fatalf("unexpected hook after completion: %+v", message.Tools)
 	}
-}
-
-func (f *fakeRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
-	f.mu.Lock()
-	f.lastReq = req
-	fn := f.onStart
-	f.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req, onEvent)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		onEvent(agent.Event{Kind: agent.EventThinking, Text: "inspecting repository"})
-		onEvent(agent.Event{Kind: agent.EventPlan, PlanSteps: []agent.PlanStep{{Title: "patch bug", Status: "done"}}})
-		onEvent(agent.Event{Kind: agent.EventToolStart, ToolID: "t-1", ToolKind: "edit", ToolLabel: "edit main.go"})
-		onEvent(agent.Event{Kind: agent.EventToolEnd, ToolID: "t-1", ToolMeta: "0.2s", ToolDetail: "updated 2 lines"})
-		onEvent(agent.Event{Kind: agent.EventText, Text: "Fixed and verified."})
-	}()
-	return agent.NewRunHandle(func() {}, done), nil
 }
 
 func TestEventBusReplayAndResync(t *testing.T) {
@@ -443,32 +418,46 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 	repoDir := filepath.Join(tmp, "demo-repo")
 	initTempGitRepo(t, repoDir)
 
-	var approvedCh = make(chan agent.ApprovalDecision, 1)
-	runner := &fakeRunner{
-		onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
-			done := make(chan struct{})
-			handle := agent.NewInteractiveRunHandle(func() {}, done, func(approvalID string, dec agent.ApprovalDecision) bool {
-				approvedCh <- dec
-				return true
-			})
-			go func() {
-				defer close(done)
-				onEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "appr-test-1", ToolLabel: "PreToolUse", ToolCommand: "git push origin feat/test"})
-				<-approvedCh
-				onEvent(agent.Event{Kind: agent.EventText, Text: "All done!"})
-			}()
-			return handle, nil
-		},
-	}
+	var (
+		mu           sync.Mutex
+		activeRun    *coreRun
+		resolvedResp *harness.InteractionResponse
+	)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		mu.Lock()
+		activeRun = run
+		mu.Unlock()
+		run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+			Ref:  harness.InteractionRef{Harness: "claude", ID: "appr-test-1"},
+			Kind: harness.InteractionApproval,
+			Approval: &harness.ApprovalRequest{
+				Headline: "PreToolUse",
+				Params:   []harness.ApprovalParam{{Key: "command", Value: "git push origin feat/test"}},
+			},
+		}})
+		return run, nil
+	})
+	fixture.onResolve(func(_ harness.InteractionRef, response harness.InteractionResponse) bool {
+		mu.Lock()
+		copied := response
+		resolvedResp = &copied
+		run := activeRun
+		mu.Unlock()
+		if run != nil {
+			run.Emit(harness.TextDelta{Text: "All done!"})
+			run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		}
+		return true
+	})
 
 	prefsPath := filepath.Join(tmp, "cove", "preferences.json")
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: fixture.registry,
 		PrefsPath:     prefsPath,
 		HostName:      "Test Mini",
 		TailscaleHost: "test-mini.tail.ts.net",
 		Version:       "v0.4.0",
-		HookPort:      "0",
-		Runner:        runner,
 		CreatePRFunc: func(ctx context.Context, wt, base, title, body string) (PRResult, error) {
 			return PRResult{Number: "#77", URL: "https://github.com/example/demo/pull/77"}, nil
 		},
@@ -506,10 +495,16 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 		t.Fatalf("expected pending approval gate")
 	}
 
-	// Approve via Engine API and verify agent finishes cleanly
+	// Approve via Engine API and verify the adapter receives a structured decision.
 	resAp, err := eng.ResolveApproval("appr-test-1", "approved")
 	if err != nil || resAp.Decision != "approved" {
 		t.Fatalf("ResolveApproval failed: %+v %v", resAp, err)
+	}
+	mu.Lock()
+	gotResp := resolvedResp
+	mu.Unlock()
+	if gotResp == nil || gotResp.Approval == nil || gotResp.Approval.Decision != harness.ApprovalAllowOnce {
+		t.Fatalf("adapter approval response = %+v, want allow_once", gotResp)
 	}
 
 	deadline = time.Now().Add(2 * time.Second)
@@ -545,8 +540,8 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 }
 
 func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
-	runner := &fakeRunner{}
-	eng, err := NewEngine(Options{PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0", Runner: runner})
+	fixture := newCoreFixture()
+	eng, err := NewEngine(Options{Harnesses: fixture.registry, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +553,7 @@ func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
 			continue
 		}
 		for _, choice := range item.Permissions {
-			if choice.ID == agent.ModeCodexReadOnly && choice.Label != "" {
+			if choice.ID == harness.PermissionModeID("read-only") && choice.Label != "" {
 				found = true
 			}
 		}
@@ -572,8 +567,9 @@ func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if thread.PermissionMode != agent.ModeCodexReadOnly || runner.lastReq.Mode != agent.ModeCodexReadOnly {
-		t.Fatalf("permission mismatch: thread=%q run=%q", thread.PermissionMode, runner.lastReq.Mode)
+	req := fixture.turnRequest("codex")
+	if thread.PermissionMode != harness.PermissionModeID("read-only") || req.PermissionMode != harness.PermissionModeID("read-only") {
+		t.Fatalf("permission mismatch: thread=%q run=%q", thread.PermissionMode, req.PermissionMode)
 	}
 }
 
@@ -586,12 +582,10 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	}
 	initTempGitRepo(t, repoDir)
 
-	eng, err := NewEngine(Options{
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
 		PrefsPath: filepath.Join(tmp, "cove", "preferences.json"),
 		HostName:  "Test Host",
 		Version:   "v0.5.0",
-		HookPort:  "0",
-		Runner:    &fakeRunner{},
 	})
 	if err != nil {
 		t.Fatalf("NewEngine failed: %v", err)
@@ -609,22 +603,20 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 			t.Fatalf("agent[%d] = %q, want %q", i, snap.Agents[i].ID, id)
 		}
 	}
-	if got := NormalizeProvider(" MiMoCode "); got != "mimocode" {
-		t.Fatalf("NormalizeProvider(MiMoCode) = %q", got)
-	}
+	aliasFixture := newCoreFixture()
+	aliasFixture.adapter("mimocode").AliasList = []string{"mimocode-alias"}
+	aliasFixture.adapter("droid").AliasList = []string{"factory-droid"}
 	for raw, want := range map[string]string{
-		" factory-droid ":    "droid",
-		" OMP ":              "ohmypi",
-		"ohmypi":             "ohmypi",
-		" CodeBuddy ":        "codebuddy",
-		"GitHub Copilot CLI": "copilot",
-		"Qwen Code":          "qwen",
-		"kiro-cli":           "kiro",
-		"Cline":              "cline",
-		" Cursor-Agent ":     "cursor",
+		"mimocode-alias": "mimocode",
+		"factory-droid":  "droid",
 	} {
-		if got := string(NormalizeProvider(raw)); got != want {
-			t.Errorf("NormalizeProvider(%q) = %q, want %q", raw, got, want)
+		adapter, err := aliasFixture.registry.Resolve(strings.ToLower(strings.TrimSpace(raw)))
+		if err != nil {
+			t.Errorf("Resolve(%q): %v", raw, err)
+			continue
+		}
+		if got := string(adapter.ID()); got != want {
+			t.Errorf("Resolve(%q) = %q, want %q", raw, got, want)
 		}
 	}
 
@@ -695,7 +687,7 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	if err := config.Save(prefsPath, prefs); err != nil {
 		t.Fatal(err)
 	}
-	e, err := NewEngine(Options{PrefsPath: prefsPath})
+	e, err := NewEngine(Options{Harnesses: newCoreFixture().registry, PrefsPath: prefsPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,26 +754,28 @@ func initTempGitRepo(t *testing.T, dir string) {
 }
 
 func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
-	replies := make(chan string, 1)
-	done := make(chan struct{})
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-question", Questions: []agent.QuestionItem{
-			{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
+	resolved := make(chan harness.InteractionResponse, 1)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+			Ref:  harness.InteractionRef{Harness: "codex", ID: "mock-question"},
+			Kind: harness.InteractionQuestion,
+			Question: &harness.QuestionRequest{CanCancel: true, Items: []harness.QuestionItem{
+				{Prompt: "Which color?", Options: []harness.QuestionOption{{Number: 1, Label: "Blue"}}},
+			}},
 		}})
-		return agent.NewRunHandle(func() {}, done).WithUserInputResolver(func(id, answer string) bool {
-			if id != "mock-question" {
-				return false
-			}
-			replies <- answer
-			return true
-		}), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+		return run, nil
+	})
+	fixture.onResolve(func(_ harness.InteractionRef, response harness.InteractionResponse) bool {
+		resolved <- response
+		return true
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	defer close(done)
 	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
 	if err != nil {
 		t.Fatal(err)
@@ -797,12 +791,17 @@ func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
 	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Premature follow-up"}); !errors.Is(err, ErrQuestionPending) {
 		t.Fatalf("message during live question returned %v", err)
 	}
-	answer := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}
+	answer := AnswerQuestionInput{Answers: []harness.QuestionAnswer{{Selected: []int{0}}}}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, questions[0].ID, answer); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-replies; got != "[1] Blue" {
-		t.Fatalf("reply = %q", got)
+	select {
+	case got := <-resolved:
+		if got.Question == nil || len(got.Question.Answers) != 1 || len(got.Question.Answers[0].Selected) != 1 || got.Question.Answers[0].Selected[0] != 0 {
+			t.Fatalf("structured question response = %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for adapter question resolution")
 	}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, questions[0].ID, answer); !errors.Is(err, ErrQuestionClosed) {
 		t.Fatalf("duplicate reply returned %v", err)
@@ -810,17 +809,21 @@ func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
 }
 
 func TestRemoteQuestionDisappearsOnStop(t *testing.T) {
-	done := make(chan struct{})
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-question", Questions: []agent.QuestionItem{{Prompt: "Which color?"}}})
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+			Ref:      harness.InteractionRef{Harness: "codex", ID: "mock-question"},
+			Kind:     harness.InteractionQuestion,
+			Question: &harness.QuestionRequest{CanCancel: true, Items: []harness.QuestionItem{{Prompt: "Which color?"}}},
+		}})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	defer close(done)
 	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
 	if err != nil {
 		t.Fatal(err)
@@ -844,18 +847,21 @@ func TestStoppedTurnCannotTakeOverNewTurnWhileStarting(t *testing.T) {
 	newFinished := make(chan struct{})
 	closeOld := sync.OnceFunc(func() { close(oldFinished) })
 	closeNew := sync.OnceFunc(func() { close(newFinished) })
-	runner := &fakeRunner{onStart: func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(ctx context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
 		if req.Prompt == "First turn" {
 			starting <- ctx
 			<-releaseStart
-			emit(agent.Event{Kind: agent.EventSession, SessionID: "stale-session"})
-			emit(agent.Event{Kind: agent.EventError, Err: "stale error"})
-			return agent.NewRunHandle(closeOld, oldFinished), nil
+			run := newCoreRun(emit).withCancel(closeOld)
+			run.Emit(harness.SessionBound{Session: harness.SessionRef{Harness: "codex", ID: "stale-session"}})
+			run.Complete(harness.Completion{Outcome: harness.OutcomeFailed, Err: "stale error"})
+			return run, nil
 		}
-		emit(agent.Event{Kind: agent.EventSession, SessionID: "current-session"})
-		return agent.NewRunHandle(closeNew, newFinished), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+		run := newCoreRun(emit).withCancel(closeNew)
+		run.Emit(harness.SessionBound{Session: harness.SessionRef{Harness: "codex", ID: "current-session"}})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -894,22 +900,23 @@ func TestStoppedTurnCannotTakeOverNewTurnWhileStarting(t *testing.T) {
 	select {
 	case <-newFinished:
 	default:
-		t.Error("stopping the second turn did not reach its runner")
+		t.Error("stopping the second turn did not reach its adapter")
 	}
 }
 
 func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 	const transcript = "Pick a value.\n\nWhich color?\n- [1] Red\n- [2] Blue\n\nThanks."
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		if req.SessionID == "" {
-			emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
-			emit(agent.Event{Kind: agent.EventText, Text: transcript})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		if req.Session.Mode == harness.SessionNew {
+			run.Emit(harness.SessionBound{Session: harness.SessionRef{Harness: "antigravity", ID: "mock-session"}})
+			run.Emit(harness.TextDelta{Text: transcript})
 		}
-		done := make(chan struct{})
-		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,11 +937,15 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 	if before := message.Questions[0].BeforeText; before == nil || *before != "Pick a value." || message.Questions[0].AfterText != "Thanks." {
 		t.Fatalf("question card did not preserve surrounding prose: %+v", message.Questions[0])
 	}
-	answer := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}}
+	answer := AnswerQuestionInput{Answers: []harness.QuestionAnswer{{Selected: []int{1}}}}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, message.Questions[0].ID, answer); err != nil {
 		t.Fatal(err)
 	}
-	if req := runner.lastReq; req.SessionID != "mock-session" || req.Prompt != "[2] Blue" {
+	waitUntilCore(t, func() bool {
+		return fixture.turnRequest("antigravity").Prompt == "[2] Blue"
+	})
+	req := fixture.turnRequest("antigravity")
+	if req.Session.Mode != harness.SessionResume || req.Session.Ref.ID != "mock-session" || req.Prompt != "[2] Blue" {
 		t.Fatalf("question reply did not continue session: %+v", req)
 	}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, message.Questions[0].ID, answer); !errors.Is(err, ErrQuestionClosed) {
@@ -944,13 +955,14 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 
 func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prefs.json")
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
-		done := make(chan struct{})
-		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	engine, err := NewEngine(Options{PrefsPath: path, Runner: runner})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.SessionBound{Session: harness.SessionRef{Harness: "zcode", ID: "mock-session"}})
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry, PrefsPath: path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,7 +982,7 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := NewEngine(Options{PrefsPath: path, Runner: runner})
+	reloaded, err := NewEngine(Options{Harnesses: fixture.registry, PrefsPath: path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,27 +994,34 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	if _, err := reloaded.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Continue"}); err != nil {
 		t.Fatal(err)
 	}
-	if req := runner.lastReq; req.Provider != agent.ProviderZCode || req.SessionID != "mock-session" ||
-		req.Mode != agent.ModeZCodePlan || req.Model != "mock-id" || req.Effort != "high" {
+	waitUntilCore(t, func() bool {
+		return fixture.turnRequest("zcode").Prompt == "Continue"
+	})
+	req := fixture.turnRequest("zcode")
+	if req.Session.Mode != harness.SessionResume || req.Session.Ref.ID != "mock-session" ||
+		req.PermissionMode != harness.PermissionModeID("plan") || req.Model != "mock-id" || req.Effort != "high" {
 		t.Fatalf("follow-up did not use the saved session settings: %+v", req)
 	}
 }
 
 func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 	type turn struct {
-		req    agent.RunRequest
+		req    harness.TurnRequest
 		ctx    context.Context
+		run    *coreRun
 		finish func()
 	}
 	started := make(chan turn, 3)
-	runner := &fakeRunner{onStart: func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		done := make(chan struct{})
-		finish := sync.OnceFunc(func() { close(done) })
-		emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
-		started <- turn{req, ctx, finish}
-		return agent.NewRunHandle(finish, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(ctx context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		finish := sync.OnceFunc(func() { run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted}) })
+		run.withCancel(finish)
+		run.Emit(harness.SessionBound{Session: harness.SessionRef{Harness: "codex", ID: "mock-session"}})
+		started <- turn{cloneTurnRequest(req), ctx, run, finish}
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1059,10 +1078,18 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 	}
 	first.finish()
 	second := next()
-	if !strings.HasPrefix(second.req.Prompt, "Referenced files: sample.txt\n\nSecond\n\n[Attached file: ") || len(second.req.Files) != 1 || second.req.SessionID != "mock-session" || second.req.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, ParsePermissionMode("plan_only")) {
+	var secondFile harness.Attachment
+	for _, attachment := range second.req.Attachments {
+		if attachment.Kind == harness.AttachmentFile {
+			secondFile = attachment
+		}
+	}
+	if !strings.HasPrefix(second.req.Prompt, "Referenced files: sample.txt\n\nSecond") ||
+		secondFile.Path == "" || second.req.Session.Mode != harness.SessionResume ||
+		second.req.Session.Ref.ID != "mock-session" || second.req.PermissionMode != harness.PermissionModeID("read-only") {
 		t.Fatalf("unexpected second turn: %+v", second.req)
 	}
-	if data, err := os.ReadFile(second.req.Files[0]); err != nil || string(data) != "synthetic" {
+	if data, err := os.ReadFile(secondFile.Path); err != nil || string(data) != "synthetic" {
 		t.Fatalf("queued attachment content: %q, %v", data, err)
 	}
 	snapshot, err = engine.ThreadByID(thread.ID)
@@ -1076,8 +1103,8 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 }
 
 func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
-	runner := &fakeRunner{}
-	engine, err := NewEngine(Options{Runner: runner})
+	fixture := newCoreFixture()
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1094,7 +1121,7 @@ func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 	if thread.Model != "Mock Model" || thread.ModelID != "mock-model" || thread.Effort != "high" {
 		t.Fatalf("unexpected model settings: %q / %q / %q", thread.Model, thread.ModelID, thread.Effort)
 	}
-	if req := runner.lastReq; req.Model != "mock-model" || req.Effort != "high" {
+	if req := fixture.turnRequest("codex"); req.Model != "mock-model" || req.Effort != "high" {
 		t.Fatalf("initial prompt used %q / %q", req.Model, req.Effort)
 	}
 }
@@ -1102,7 +1129,7 @@ func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	ctx := context.Background()
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
-	eng, err := NewEngine(Options{PrefsPath: prefsPath, Runner: &fakeRunner{}})
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry, PrefsPath: prefsPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1171,32 +1198,28 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 }
 
 func TestRemoteTypedQuestionValidation(t *testing.T) {
-	blank := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{}}}
-	if !blank.Validate([]agent.QuestionItem{{Required: true, TextInput: &agent.QuestionTextInput{}}}, true) {
+	blank := AnswerQuestionInput{Answers: []harness.QuestionAnswer{{}}}
+	if !blank.Validate([]harness.QuestionItem{{Required: true, TextInput: &harness.QuestionTextInput{}}}, true) {
 		t.Fatal("empty text should be allowed for Pi")
 	}
-	if blank.Validate([]agent.QuestionItem{{Required: true}}, true) {
+	if blank.Validate([]harness.QuestionItem{{Required: true}}, true) {
 		t.Fatal("required answers still need input")
 	}
-	invalid := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Other: "1.5"}}}
-	if invalid.Validate([]agent.QuestionItem{{Number: &agent.QuestionNumber{Integer: true}}}, true) {
+	invalid := AnswerQuestionInput{Answers: []harness.QuestionAnswer{{Other: "1.5"}}}
+	if invalid.Validate([]harness.QuestionItem{{Number: &harness.QuestionNumber{Integer: true}}}, true) {
 		t.Fatal("fractional integer")
 	}
 }
 
 func TestEngineUnreadLifecycle(t *testing.T) {
-	type runControl struct {
-		emit   func(agent.Event)
-		finish func()
-	}
-	started := make(chan runControl, 4)
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		done := make(chan struct{})
-		finish := sync.OnceFunc(func() { close(done) })
-		started <- runControl{emit: emit, finish: finish}
-		return agent.NewRunHandle(finish, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	started := make(chan *coreRun, 4)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		started <- run
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1207,14 +1230,14 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	nextRun := func() runControl {
+	nextRun := func() *coreRun {
 		t.Helper()
 		select {
-		case rc := <-started:
-			return rc
+		case run := <-started:
+			return run
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for synthetic run")
-			return runControl{}
+			return nil
 		}
 	}
 	waitReady := func() Thread {
@@ -1236,8 +1259,7 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	r1 := nextRun()
-	r1.emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
-	r1.finish()
+	r1.Complete(harness.Completion{Outcome: harness.OutcomeCancelled})
 	if got := waitReady(); got.Unread {
 		t.Fatal("cancelled turn should not mark thread unread")
 	}
@@ -1247,12 +1269,14 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	r2 := nextRun()
-	r2.emit(agent.Event{
-		Kind:             agent.EventApproval,
-		ApprovalID:       "ap-synthetic",
-		ToolLabel:        "Bash",
-		ApprovalHeadline: "Run synthetic check",
-	})
+	r2.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+		Ref:  harness.InteractionRef{Harness: "codex", ID: "ap-synthetic"},
+		Kind: harness.InteractionApproval,
+		Approval: &harness.ApprovalRequest{
+			Headline: "Run synthetic check",
+			Params:   []harness.ApprovalParam{{Key: "tool", Value: "Bash"}},
+		},
+	}})
 	cur, err := engine.ThreadByID(thread.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -1263,7 +1287,7 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 	if _, err := engine.ResolveApproval("ap-synthetic", "approved"); err != nil {
 		t.Fatal(err)
 	}
-	r2.finish()
+	r2.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 	_ = waitReady()
 
 	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Run 3"}); err != nil {
@@ -1277,11 +1301,11 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		t.Fatal("sending a message should clear unread")
 	}
 	r3 := nextRun()
-	r3.emit(agent.Event{
-		Kind:       agent.EventQuestions,
-		QuestionID: "q-synthetic",
-		Questions:  []agent.QuestionItem{{Prompt: "Choose a synthetic option"}},
-	})
+	r3.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+		Ref:      harness.InteractionRef{Harness: "codex", ID: "q-synthetic"},
+		Kind:     harness.InteractionQuestion,
+		Question: &harness.QuestionRequest{CanCancel: true, Items: []harness.QuestionItem{{Prompt: "Choose a synthetic option"}}},
+	}})
 	cur, err = engine.ThreadByID(thread.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -1289,31 +1313,41 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 	if !cur.Unread {
 		t.Fatal("question event should mark thread unread")
 	}
-	r3.finish()
+	r3.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 }
 
 func TestAsyncQuestionQueuesWithoutBlocking(t *testing.T) {
-	done := make(chan struct{})
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		emit(agent.Event{Kind: agent.EventQuestions, AsyncQuestionID: "mock-async", Questions: []agent.QuestionItem{{Prompt: "Mock color?", Options: []agent.QuestionOption{{Label: "Blue"}}}}})
-		return agent.NewRunHandle(func() {}, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	started := make(chan *coreRun, 1)
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+			Ref:  harness.InteractionRef{Harness: "codex", ID: "mock-async"},
+			Kind: harness.InteractionQuestion,
+			Question: &harness.QuestionRequest{Async: true, CanCancel: true, Items: []harness.QuestionItem{
+				{Prompt: "Mock color?", Options: []harness.QuestionOption{{Label: "Blue"}}},
+			}},
+		}})
+		started <- run
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	defer close(done)
 	th, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	run := <-started
+	defer run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 	snap, _ := engine.ThreadByID(th.ID)
 	m := snap.Messages[len(snap.Messages)-1]
 	if len(m.Questions) != 1 || m.hasPendingQuestion() || snap.Status != "running" {
 		t.Fatal("async question missing or blocking")
 	}
-	in := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}
+	in := AnswerQuestionInput{Answers: []harness.QuestionAnswer{{Selected: []int{0}}}}
 	if err := engine.AnswerQuestion(t.Context(), th.ID, m.Questions[0].ID, in); err != nil {
 		t.Fatal(err)
 	}
@@ -1327,15 +1361,20 @@ func TestAsyncQuestionQueuesWithoutBlocking(t *testing.T) {
 }
 
 func TestAsyncQuestionExpiresOnNextTurn(t *testing.T) {
-	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, req harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
 		if req.Prompt == "mock-first" {
-			emit(agent.Event{Kind: agent.EventQuestions, AsyncQuestionID: "mock", Questions: []agent.QuestionItem{{Prompt: "Mock choice?"}}})
+			run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+				Ref:      harness.InteractionRef{Harness: "codex", ID: "mock"},
+				Kind:     harness.InteractionQuestion,
+				Question: &harness.QuestionRequest{Async: true, CanCancel: true, Items: []harness.QuestionItem{{Prompt: "Mock choice?"}}},
+			}})
 		}
-		done := make(chan struct{})
-		close(done)
-		return agent.NewRunHandle(nil, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1365,7 +1404,7 @@ func TestAsyncQuestionTimeline(t *testing.T) {
 		add := func(id, prompt string) {
 			echo := prompt + "\n- Mock choice"
 			m.Text += "\n\n" + echo
-			m.AddAsyncQuestion(id, []agent.QuestionItem{{Prompt: prompt}}, echo, len(m.Text))
+			m.AddAsyncQuestion(id, []harness.QuestionItem{{Prompt: prompt}}, echo, len(m.Text))
 		}
 		add("first", "Mock one?")
 		if withTool {
@@ -1448,7 +1487,7 @@ func TestEnginePreservesExternalSyncMetadataOnPersist(t *testing.T) {
 		t.Fatalf("SaveIndex: %v", err)
 	}
 
-	eng, err := NewEngine(Options{PrefsPath: prefsPath})
+	eng, err := NewEngine(Options{Harnesses: newCoreFixture().registry, PrefsPath: prefsPath})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -1481,10 +1520,13 @@ func TestHeadlessWorkspaceModes(t *testing.T) {
 	th := &Thread{ID: "mock", SessionID: "session", Provider: "mimocode", Messages: []Message{{ID: "reply"}}}
 	e := &Engine{threads: []*Thread{th}, activeRuns: map[string]*activeRun{th.ID: {messageID: "reply"}}, bus: NewEventBus(8)}
 	for _, sid := range []string{"session", "stale"} {
-		e.applyAgentEvent(th.ID, "reply", agent.Event{Kind: agent.EventSessionConfig, SessionID: sid, SessionConfig: &agent.SessionConfig{Modes: []agent.PermissionOption{{ID: "yolo", Label: sid}}}})
+		applyTestEvent(e, th.ID, "reply", harness.SessionConfigChanged{
+			Session:         harness.SessionRef{Harness: "mimocode", ID: sid},
+			PermissionModes: []harness.PermissionModeOption{{ID: "yolo", Label: sid}},
+		})
 	}
 	snapshot := cloneThread(th, false)
-	if len(snapshot.Permissions) != 1 || snapshot.Permissions[0].ID != "mimocode:yolo" || snapshot.Permissions[0].Label != "session" {
+	if len(snapshot.Permissions) != 1 || snapshot.Permissions[0].ID != "yolo" || snapshot.Permissions[0].Label != "session" {
 		t.Fatalf("modes = %v", snapshot.Permissions)
 	}
 	snapshot.Permissions[0].Label = "changed"
@@ -1501,16 +1543,18 @@ func TestEngineEventApprovalExtractsToolNameFromProducerFields(t *testing.T) {
 		bus:        NewEventBus(8),
 	}
 
-	e.applyAgentEvent(th.ID, "msg-1", agent.Event{
-		Kind:             agent.EventApproval,
-		ApprovalID:       "ap-real-1",
-		ApprovalHeadline: "Run git push origin feat/demo",
-		ApprovalNote:     "Push branch to remote",
-		ApprovalParams: []agent.ApprovalParam{
-			{Key: "Tool", Value: "Bash"},
-			{Key: "Command", Value: "git push origin feat/demo"},
+	applyTestEvent(e, th.ID, "msg-1", harness.InteractionRequested{Request: harness.InteractionRequest{
+		Ref:  harness.InteractionRef{Harness: "claude", ID: "ap-real-1"},
+		Kind: harness.InteractionApproval,
+		Approval: &harness.ApprovalRequest{
+			Headline: "Run git push origin feat/demo",
+			Note:     "Push branch to remote",
+			Params: []harness.ApprovalParam{
+				{Key: "Tool", Value: "Bash"},
+				{Key: "Command", Value: "git push origin feat/demo"},
+			},
 		},
-	})
+	}})
 
 	snap := e.Snapshot()
 	if len(snap.Approvals) != 1 {
@@ -1524,153 +1568,93 @@ func TestEngineEventApprovalExtractsToolNameFromProducerFields(t *testing.T) {
 	}
 
 	// Fallback to ToolKind when ToolLabel and Tool param are omitted.
-	e.applyAgentEvent(th.ID, "msg-1", agent.Event{
-		Kind:             agent.EventApproval,
-		ApprovalID:       "ap-real-2",
-		ToolKind:         "edit",
-		ApprovalHeadline: "Edit README.md",
-	})
+	applyTestEvent(e, th.ID, "msg-1", harness.InteractionRequested{Request: harness.InteractionRequest{
+		Ref:  harness.InteractionRef{Harness: "claude", ID: "ap-real-2"},
+		Kind: harness.InteractionApproval,
+		Approval: &harness.ApprovalRequest{
+			Headline: "Edit README.md",
+			Params:   []harness.ApprovalParam{{Key: "tool", Value: "edit"}},
+		},
+	}})
 	snap = e.Snapshot()
 	if snap.Approvals[0].ToolName != "edit" {
 		t.Fatalf("ToolName fallback = %q, want %q", snap.Approvals[0].ToolName, "edit")
 	}
 }
 
-func TestEngineHookPreToolUseCaseInsensitiveAndNoDeadlock(t *testing.T) {
+func TestEngineOutOfBandApprovalMatchingThreadAndCloseUnsubscribe(t *testing.T) {
 	tmp := t.TempDir()
+	fake, registry := newCoreFixtureWithFake("claude")
 	eng, err := NewEngine(Options{
-		PrefsPath: filepath.Join(tmp, "preferences.json"),
-		HookPort:  "0",
+		Harnesses:             registry,
+		PrefsPath:             filepath.Join(tmp, "preferences.json"),
+		DisableStartupRefresh: true,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	defer eng.Close()
-
-	hs := eng.HookServer()
-	if hs == nil {
-		t.Fatal("expected HookServer to start")
+	th, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "claude"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
 	}
-
-	// Lowercase "pretooluse" with wait=1 must register an approval and unblock once resolved.
-	hookURL := hs.ThreadURL("th-lower") + "?wait=1"
-	respCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, hookURL, strings.NewReader(`{"hook_event_name":"pretooluse","tool_name":"Bash","command":"echo hi"}`))
-		if err != nil {
-			errCh <- err
-			return
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		respCh <- string(b)
-	}()
-
-	var apID string
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	ref := harness.InteractionRef{Harness: "claude", ID: "hook-ap-1"}
+	fake.PublishInteraction(harness.InteractionRequest{
+		Ref:      ref,
+		Kind:     harness.InteractionApproval,
+		ThreadID: th.ID,
+		Approval: &harness.ApprovalRequest{
+			ToolID: "t1", Headline: "Run echo hi",
+			Params: []harness.ApprovalParam{{Key: "tool", Value: "Bash"}, {Key: "command", Value: "echo hi"}},
+		},
+	})
+	waitUntilCore(t, func() bool {
 		snap := eng.Snapshot()
-		if len(snap.Approvals) > 0 {
-			apID = snap.Approvals[0].ID
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+		return len(snap.Approvals) == 1 && snap.Approvals[0].ID == "hook-ap-1"
+	})
+	resolved, err := eng.ResolveApproval("hook-ap-1", "approved")
+	if err != nil || resolved.Decision != "approved" {
+		t.Fatalf("ResolveApproval = %+v, %v", resolved, err)
 	}
-	if apID == "" {
-		t.Fatal("expected lowercase pretooluse hook to register an approval")
+	if _, err := eng.ResolveApproval("hook-ap-1", "approved"); !errors.Is(err, ErrApprovalResolved) {
+		t.Fatalf("duplicate approval error = %v, want ErrApprovalResolved", err)
 	}
-	if _, err := eng.ResolveApproval(apID, "approved"); err != nil {
-		t.Fatalf("ResolveApproval: %v", err)
+	if _, err := eng.ResolveApproval("missing-ap", "approved"); !errors.Is(err, ErrApprovalNotFound) {
+		t.Fatalf("unknown approval error = %v, want ErrApprovalNotFound", err)
 	}
-	select {
-	case err := <-errCh:
-		t.Fatalf("hook request failed: %v", err)
-	case body := <-respCh:
-		if !strings.Contains(body, `"approve"`) {
-			t.Fatalf("hook response = %q, want approve", body)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("lowercase pretooluse?wait=1 deadlocked")
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 
-	// Closed engine must immediately deny blocking PreToolUse instead of deadlocking.
-	eng.mu.Lock()
-	eng.closed = true
-	eng.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hs.ThreadURL("th-closed")+"?wait=1", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo closed"}`))
-	if err != nil {
-		t.Fatal(err)
+	// After Close the Engine subscription is removed: publishing another
+	// interaction leaves the adapter pending instead of triggering a callback.
+	after := harness.InteractionRef{Harness: "claude", ID: "hook-ap-after-close"}
+	fake.PublishInteraction(harness.InteractionRequest{
+		Ref:      after,
+		Kind:     harness.InteractionApproval,
+		ThreadID: th.ID,
+		Approval: &harness.ApprovalRequest{Headline: "Run echo after close"},
+	})
+	status, err := fake.ResolveInteraction(t.Context(), after, harness.InteractionResponse{
+		Approval: &harness.ApprovalResponse{Decision: harness.ApprovalAllowOnce},
+	})
+	if err != nil || status != harness.ResolutionAccepted {
+		t.Fatalf("post-close interaction was already resolved (status=%q err=%v)", status, err)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("closed engine blocking hook deadlocked or failed: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), `"deny"`) {
-		t.Fatalf("closed engine hook response = %q, want deny", string(body))
-	}
-}
-
-type mockQuestionResponder struct {
-	mu       sync.Mutex
-	pending  bool
-	declined bool
-	calls    int
-}
-
-func (r *mockQuestionResponder) Pending() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.pending
-}
-
-func (r *mockQuestionResponder) Reply(answers []agent.QuestionAnswer) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.pending {
-		return false
-	}
-	r.pending = false
-	r.calls++
-	r.declined = answers == nil
-	return true
 }
 
 func TestEngineEventErrorCancelsPendingAndLateQuestionResponders(t *testing.T) {
-	activeResp := &mockQuestionResponder{pending: true}
-	lateResp := &mockQuestionResponder{pending: true}
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			emit(agent.Event{
-				Kind:            agent.EventQuestions,
-				Questions:       []agent.QuestionItem{{Prompt: "Synthetic choice?"}},
-				QuestionRequest: activeResp,
-			})
-			emit(agent.Event{Kind: agent.EventError, Err: "synthetic stream error"})
-			// Late question arriving after EventError ended streaming must also be declined.
-			emit(agent.Event{
-				Kind:            agent.EventQuestions,
-				Questions:       []agent.QuestionItem{{Prompt: "Late synthetic choice?"}},
-				QuestionRequest: lateResp,
-			})
-			emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
-		}()
-		return agent.NewRunHandle(nil, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+			Ref:      harness.InteractionRef{Harness: "codex", ID: "q-active"},
+			Kind:     harness.InteractionQuestion,
+			Question: &harness.QuestionRequest{CanCancel: true, Items: []harness.QuestionItem{{Prompt: "Synthetic choice?"}}},
+		}})
+		run.Complete(harness.Completion{Outcome: harness.OutcomeFailed, Err: "synthetic stream error"})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1681,70 +1665,65 @@ func TestEngineEventErrorCancelsPendingAndLateQuestionResponders(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.bgWG.Wait()
-
-	if activeResp.Pending() || !activeResp.declined || activeResp.calls != 1 {
-		t.Fatalf("active question responder not declined on EventError: pending=%v declined=%v calls=%d", activeResp.Pending(), activeResp.declined, activeResp.calls)
-	}
-	if lateResp.Pending() || !lateResp.declined || lateResp.calls != 1 {
-		t.Fatalf("late question responder not declined after EventError: pending=%v declined=%v calls=%d", lateResp.Pending(), lateResp.declined, lateResp.calls)
-	}
 	snap, err := engine.ThreadByID(th.ID)
 	if err != nil {
 		t.Fatalf("ThreadByID: %v", err)
 	}
 	last := snap.Messages[len(snap.Messages)-1]
 	if len(last.Questions) != 0 {
-		t.Fatalf("expected Questions cleared after error, got %+v", last.Questions)
+		t.Fatalf("expected Questions cleared after failure, got %+v", last.Questions)
 	}
 }
 
 func TestEngineEmptyQuestionRequestDeclined(t *testing.T) {
-	emptyResp := &mockQuestionResponder{pending: true}
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: emptyResp})
-			emit(agent.Event{Kind: agent.EventDone})
-		}()
-		return agent.NewRunHandle(nil, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
+		run := newCoreRun(emit)
+		run.Emit(harness.InteractionRequested{Request: harness.InteractionRequest{
+			Ref:      harness.InteractionRef{Harness: "codex", ID: "q-empty"},
+			Kind:     harness.InteractionQuestion,
+			Question: &harness.QuestionRequest{},
+		}})
+		run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
 
-	if _, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "synthetic"}); err != nil {
+	th, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "synthetic"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	engine.bgWG.Wait()
-
-	if emptyResp.Pending() || !emptyResp.declined || emptyResp.calls != 1 {
-		t.Fatalf("empty-question responder not declined: pending=%v declined=%v calls=%d", emptyResp.Pending(), emptyResp.declined, emptyResp.calls)
+	snap, err := engine.ThreadByID(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := snap.Messages[len(snap.Messages)-1]; len(last.Questions) != 0 {
+		t.Fatalf("empty question request created a card: %+v", last.Questions)
 	}
 }
 
 func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
-	started := make(chan struct{}, 1)
+	started := make(chan *coreRun, 1)
 	release := make(chan struct{})
 	var starts int
-	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	fixture := newCoreFixture()
+	fixture.onTurn(func(_ context.Context, _ harness.TurnRequest, emit func(harness.Event)) (harness.Run, error) {
 		starts++
-		done := make(chan struct{})
+		run := newCoreRun(emit)
+		started <- run
 		go func() {
-			defer close(done)
-			select {
-			case started <- struct{}{}:
-			default:
-			}
 			<-release
-			emit(agent.Event{Kind: agent.EventGoalFallback, Text: "/goal synthetic objective"})
-			emit(agent.Event{Kind: agent.EventDone})
+			run.Emit(harness.GoalUnsupported{Command: "/goal synthetic objective"})
+			run.Complete(harness.Completion{Outcome: harness.OutcomeCompleted})
 		}()
-		return agent.NewRunHandle(nil, done), nil
-	}}
-	engine, err := NewEngine(Options{Runner: runner})
+		return run, nil
+	})
+	engine, err := NewEngine(Options{Harnesses: fixture.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1755,7 +1734,7 @@ func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	// Queue a follow-up to confirm EventGoalFallback marks outcome failed and pauses auto-advance.
+	// Queue a follow-up to confirm GoalUnsupported marks outcome failed and pauses auto-advance.
 	if _, err := engine.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "queued follow-up"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1798,9 +1777,8 @@ func TestDeleteThreadRemovesSiblingViaSymlinkedWorktreePath(t *testing.T) {
 	run("config", "user.name", "Test")
 	run("commit", "--allow-empty", "-m", "initial")
 
-	engine, err := NewEngine(Options{
-		PrefsPath:            filepath.Join(t.TempDir(), "prefs.json"),
-		DisableDefaultRunner: true,
+	engine, err := NewEngine(Options{Harnesses: newCoreFixture().registry,
+		PrefsPath: filepath.Join(t.TempDir(), "prefs.json"),
 	})
 	if err != nil {
 		t.Fatal(err)

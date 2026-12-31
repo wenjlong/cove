@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/agent/agenttest"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -110,6 +112,7 @@ type wbContractEnv struct {
 	prefsPath string
 	tester    *ui.Tester
 	closeFn   func()
+	hookURL   func(threadID string) string
 	// sessionPrefix is the host session-cache generation prefix used by the
 	// backend under test (captured from its canonical Engine read seam).
 	sessionPrefix string
@@ -234,12 +237,32 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		t.Fatal(err)
 	}
 	runner := newWBContractRunner()
-	eng, err := core.NewEngine(core.Options{
+	transport := newSyntheticHookTransport()
+	if err := transport.EnsureHookTransport("0", func(harness.HookEvent) {}); err != nil {
+		t.Fatalf("EnsureHookTransport: %v", err)
+	}
+	var engineRef *core.Engine
+	registry := agenttest.OverlayLegacyRunnerRegistry(agenttest.NewRegistry(), agenttest.RunnerOverlayOptions{
+		Runner: func() agent.Runner { return runner },
+		HookURL: func(threadID string) string {
+			return transport.ThreadURL(threadID)
+		},
+		SessionCacheGeneration: func(threadID string) string {
+			if engineRef == nil {
+				return ""
+			}
+			gen := engineRef.SessionCacheGeneration()
+			if th, err := engineRef.ThreadByID(threadID); err == nil && th.CacheGeneration != "" {
+				gen += th.CacheGeneration
+			}
+			return gen
+		},
+	})
+	combined := &combinedHarnessRegistry{Registry: registry, transport: transport}
+	eng, err := core.NewEngine(core.Options{Harnesses: combined,
 		PrefsPath:              prefsPath,
 		HostName:               "Contract Engine",
 		Version:                "0.0.1-test",
-		HookPort:               "0",
-		Runner:                 runner,
 		DeltaCoalesceWindow:    time.Hour,
 		SessionCacheGeneration: "contract-base-",
 		AgentUpdateCache: func(provider string) (string, bool) {
@@ -252,6 +275,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 	if err != nil {
 		t.Fatalf("core.NewEngine: %v", err)
 	}
+	engineRef = eng
 	return wbContractEnv{
 		name:          "core.Engine",
 		backend:       eng,
@@ -260,6 +284,7 @@ func newCoreEngineContractEnv(t *testing.T) wbContractEnv {
 		repoDir:       initContractGitRepo(t),
 		nonGitDir:     t.TempDir(),
 		prefsPath:     prefsPath,
+		hookURL:       transport.ThreadURL,
 		sessionPrefix: eng.SessionCacheGeneration(),
 		closeFn: func() {
 			runner.release()
@@ -301,6 +326,7 @@ func newDesktopAdapterContractEnv(t *testing.T) wbContractEnv {
 		repoDir:       initContractGitRepo(t),
 		nonGitDir:     t.TempDir(),
 		prefsPath:     prefsPath,
+		hookURL:       app.hookThreadURL,
 		sessionPrefix: eng.SessionCacheGeneration(),
 		tester:        tt,
 		closeFn: func() {
@@ -335,6 +361,15 @@ func (e wbContractEnv) waitForEvent(t *testing.T, ch <-chan core.Event, want str
 		return got
 	}
 	return waitForContractEvent(t, ch, want)
+}
+
+func (e wbContractEnv) waitForCondition(t *testing.T, description string, ready func() bool) {
+	t.Helper()
+	if e.tester != nil {
+		frameUntil(t, e.tester, description, ready)
+		return
+	}
+	waitUntil(t, description, ready)
 }
 
 func (e wbContractEnv) collectUntilFinished(t *testing.T, ch <-chan core.Event) []core.Event {
@@ -457,8 +492,8 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				env.waitForEvent(t, events, "thread.finished")
 
 				hookURL := ""
-				if hs := env.engine.HookServer(); hs != nil {
-					hookURL = hs.ThreadURL(th.ID)
+				if env.hookURL != nil {
+					hookURL = env.hookURL(th.ID)
 				}
 				if hookURL == "" {
 					t.Fatalf("%s: expected a loopback hook URL to decorate the request", env.name)
@@ -475,10 +510,10 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					Model:                  modelID,
 					ServiceTier:            tier,
 					Effort:                 "max",
-					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("plan_only")),
+					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, agent.ParsePermissionMode("plan_only")),
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
-					HandoffSnapshot:        "supplemental snapshot",
+					HandoffSnapshot:        "## Note\n[Cove · Claude] Handoff context",
 					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
 					ContextWindow:          "200k",
 				}
@@ -525,7 +560,6 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				}
 				want2 := agent.RunRequest{
 					MonitorTasks:           true,
-					SessionGoal:            (*agent.Goal)(goal),
 					Provider:               agent.ProviderClaude,
 					WorktreePath:           th.WorktreePath,
 					Prompt:                 "Referenced files: sample.txt\n\nInspect attachments\n\n[Attached image: " + req2.Images[0] + "]\n[Attached file: " + req2.Files[0] + "]",
@@ -535,7 +569,7 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					Model:                  modelID,
 					ServiceTier:            tier,
 					Effort:                 "max",
-					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, core.ParsePermissionMode("auto_edit")),
+					Mode:                   agent.NormalizePermissionMode(agent.ProviderClaude, agent.ParsePermissionMode("auto_edit")),
 					HookURL:                hookURL,
 					ThreadID:               th.ID,
 					SessionCacheGeneration: env.sessionPrefix + "thread-gen-",
@@ -1495,9 +1529,10 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				} else if len(loaded.Threads) != 1 || !loaded.Threads[0].Unread {
 					t.Fatalf("persisted unread missing: %+v", loaded.Threads)
 				}
-				if _, ok := rec.approval("ap-contract-notify"); !ok {
-					t.Fatalf("approval notifier trigger missing: %+v", rec.approvalsSnapshot())
-				}
+				env.waitForCondition(t, "approval notifier trigger", func() bool {
+					_, ok := rec.approval("ap-contract-notify")
+					return ok
+				})
 				if _, err := env.backend.ResolveApproval("ap-contract-notify", "approved"); err != nil {
 					t.Fatalf("ResolveApproval: %v", err)
 				}
@@ -1511,9 +1546,9 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				if snap.Status != "ready" || !snap.Unread {
 					t.Fatalf("finished transition: status=%q unread=%v", snap.Status, snap.Unread)
 				}
-				if !rec.hasNotification(core.ThreadNotificationCompleted) {
-					t.Fatalf("completed notification missing: %+v", rec.notificationsSnapshot())
-				}
+				env.waitForCondition(t, "completed notification", func() bool {
+					return rec.hasNotification(core.ThreadNotificationCompleted)
+				})
 				readFalse := false
 				if _, err := env.backend.UpdateThread(ctx, th.ID, core.UpdateThreadInput{Unread: &readFalse}); err != nil {
 					t.Fatalf("UpdateThread unread=false: %v", err)
@@ -1545,9 +1580,9 @@ func TestWorkspaceBackendContract(t *testing.T) {
 				if snap.Status != "waiting" || !snap.Unread || len(snap.Messages) == 0 || len(snap.Messages[len(snap.Messages)-1].Questions) != 1 {
 					t.Fatalf("question transition: %+v", snap)
 				}
-				if !rec.hasNotification(core.ThreadNotificationQuestion) {
-					t.Fatalf("question notification missing: %+v", rec.notificationsSnapshot())
-				}
+				env.waitForCondition(t, "question notification", func() bool {
+					return rec.hasNotification(core.ThreadNotificationQuestion)
+				})
 				qid := snap.Messages[len(snap.Messages)-1].Questions[0].ID
 				if err := env.backend.AnswerQuestion(ctx, th.ID, qid, core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}); err != nil {
 					t.Fatalf("AnswerQuestion: %v", err)
@@ -1569,10 +1604,10 @@ func TestWorkspaceBackendContract(t *testing.T) {
 					t.Fatalf("SendMessage fail: %v", err)
 				}
 				env.waitForEvent(t, events, "thread.finished")
-				note, ok := rec.notification(core.ThreadNotificationFailed)
-				if !ok || note.ErrorText != "synthetic failure" {
-					t.Fatalf("failed notification = %+v, ok=%v", note, ok)
-				}
+				env.waitForCondition(t, "failed notification", func() bool {
+					note, ok := rec.notification(core.ThreadNotificationFailed)
+					return ok && note.ErrorText == "synthetic failure"
+				})
 				snap, _ = env.backend.ThreadByID(th.ID)
 				if snap.Status != "ready" || !snap.Unread {
 					t.Fatalf("failed transition: status=%q unread=%v", snap.Status, snap.Unread)

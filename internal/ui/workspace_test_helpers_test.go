@@ -274,6 +274,9 @@ func setTestThreads(app *App, threads ...*Thread) {
 	}
 	clearTestWorkspaceThreads(app)
 	seedTestThreadsOrdered(app, threads...)
+	for _, th := range threads {
+		app.refreshThreadGoalSupport(th)
+	}
 	app.reconciledIndexRevision = app.workspaceAdapter().IndexRevision()
 }
 
@@ -293,6 +296,9 @@ func appendTestThreads(app *App, threads ...*Thread) {
 		return
 	}
 	seedTestThreadsOrdered(app, threads...)
+	for _, th := range threads {
+		app.refreshThreadGoalSupport(th)
+	}
 	app.reconciledIndexRevision = app.workspaceAdapter().IndexRevision()
 }
 
@@ -315,6 +321,9 @@ func prependTestThreads(app *App, threads ...*Thread) {
 		reversed[len(threads)-1-i] = th
 	}
 	seedTestThreadsOrdered(app, reversed...)
+	for _, th := range threads {
+		app.refreshThreadGoalSupport(th)
+	}
 	app.reconciledIndexRevision = app.workspaceAdapter().IndexRevision()
 }
 

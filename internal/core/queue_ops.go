@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
+	"cove/internal/harness"
 )
 
 // AddQueuedMessage appends one follow-up prompt to the thread's canonical
@@ -53,7 +53,11 @@ func (e *Engine) AddQueuedMessage(ctx context.Context, threadID string, in SendM
 		e.mu.Unlock()
 		return Message{}, ErrQuestionPending
 	}
-	userMsg := buildQueuedUserMessage(th, text, in, attachments)
+	userMsg, err := e.buildQueuedUserMessage(ctx, th, text, in, attachments)
+	if err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	threadSnap := cloneThreadForRollback(th)
 	if th.Unread {
 		th.Unread = false
@@ -126,7 +130,11 @@ func (e *Engine) EditQueuedMessage(ctx context.Context, threadID, messageID stri
 		e.mu.Unlock()
 		return Message{}, errors.New("message text is required")
 	}
-	updated := buildQueuedUserMessage(th, text, in, attachments)
+	updated, err := e.buildQueuedUserMessage(ctx, th, text, in, attachments)
+	if err != nil {
+		e.mu.Unlock()
+		return Message{}, err
+	}
 	updated.ID = old.message.ID
 	updated.Role = old.message.Role
 	if updated.Role == "" {
@@ -199,7 +207,7 @@ func (e *Engine) stageQueueAttachments(in SendMessageInput) ([]StagedAttachment,
 	return attachments, cleanup, nil
 }
 
-func buildQueuedUserMessage(th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) Message {
+func (e *Engine) buildQueuedUserMessage(ctx context.Context, th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) (Message, error) {
 	attachedSummary := strings.TrimSpace(in.AttachedSummary)
 	if attachedSummary == "" && len(attachments) > 0 {
 		names := make([]string, 0, len(attachments))
@@ -210,17 +218,16 @@ func buildQueuedUserMessage(th *Thread, text string, in SendMessageInput, attach
 		}
 		attachedSummary = strings.Join(names, ", ")
 	}
+	permissionMode, err := e.normalizedMessagePermission(ctx, th, in.PermissionMode)
+	if err != nil {
+		return Message{}, err
+	}
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: attachedSummary,
-		PermissionMode:  ParsePermissionMode(in.PermissionMode),
-	}
-	if strings.TrimSpace(in.PermissionMode) != "" {
-		userMsg.PermissionMode = agent.NormalizePermissionMode(NormalizeProvider(th.Provider), userMsg.PermissionMode)
-	} else {
-		userMsg.PermissionMode = ""
+		PermissionMode:  permissionMode,
 	}
 	if in.Handoff != nil {
 		userMsg.HandoffFrom = in.Handoff.From
@@ -233,7 +240,7 @@ func buildQueuedUserMessage(th *Thread, text string, in SendMessageInput, attach
 			userMsg.AttachmentFiles = append(userMsg.AttachmentFiles, attachment.Path)
 		}
 	}
-	return userMsg
+	return userMsg, nil
 }
 
 // PromoteQueuedMessage moves one queued follow-up to the front without
@@ -341,19 +348,14 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	}
 	item := th.queue[idx]
 	active := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if active != nil {
-		handle = active.handle
-	}
 	allowSteer := true
 	if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
-		provider := NormalizeProvider(th.Provider)
-		want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-		if want != th.PermissionMode {
+		want, normErr := e.normalizedMessagePermission(ctx, th, raw)
+		if normErr != nil || want != th.PermissionMode {
 			allowSteer = false
 		}
 	}
-	if !allowSteer || active == nil || handle == nil || !handle.CanSteer() {
+	if !allowSteer || active == nil || !active.canSteer() {
 		e.mu.Unlock()
 		return false, nil
 	}
@@ -361,9 +363,9 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	if len(item.input.QuotedFiles) > 0 {
 		prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
 	}
-	prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
+	attachments := turnAttachments(item.attachments)
 	e.mu.Unlock()
-	if !handle.Steer(prompt, images) {
+	if !active.steer(prompt, attachments) {
 		return false, nil
 	}
 	e.mu.Lock()
@@ -402,7 +404,7 @@ func (e *Engine) SteerQueuedMessage(ctx context.Context, threadID, messageID str
 	th.Snippet = "工作中…"
 	th.UpdatedAt = now
 	active.messageID = assistantID
-	active.stream = agent.TurnStream{}
+	active.stream = harness.TurnStream{}
 	active.userMsg = item.message
 	active.input = item.input
 	active.attachments = item.attachments
@@ -490,16 +492,11 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 	queueSnap := cloneThreadForRollback(th)
 	th.queue = append(th.queue[:idx], th.queue[idx+1:]...)
 	active := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if active != nil {
-		handle = active.handle
-	}
 	// A queued prompt with a different permission mode must start a fresh turn.
 	allowSteer := true
 	if raw := strings.TrimSpace(item.input.PermissionMode); raw != "" {
-		provider := NormalizeProvider(th.Provider)
-		want := agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-		if want != th.PermissionMode {
+		want, normErr := e.normalizedMessagePermission(ctx, th, raw)
+		if normErr != nil || want != th.PermissionMode {
 			allowSteer = false
 		}
 	}
@@ -508,14 +505,14 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 		return false, err
 	}
 	// Try native live steering before cancelling the active turn.
-	if allowSteer && handle != nil {
+	if allowSteer && active != nil && active.canSteer() {
 		prompt := item.message.Text
 		if len(item.input.QuotedFiles) > 0 {
 			prompt = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(item.input.QuotedFiles, ", "), prompt)
 		}
-		prompt, images, _ := AttachmentPrompt(prompt, item.attachments)
+		attachments := turnAttachments(item.attachments)
 		e.mu.Unlock()
-		if handle.Steer(prompt, images) {
+		if active.steer(prompt, attachments) {
 			e.mu.Lock()
 			if th = e.findThreadLocked(threadID); th != nil {
 				threadSnap := cloneThreadForRollback(th)
@@ -537,7 +534,7 @@ func (e *Engine) SendQueuedMessage(ctx context.Context, threadID, messageID stri
 				th.UpdatedAt = now
 				if cur := e.activeRuns[threadID]; cur == active {
 					cur.messageID = assistantID
-					cur.stream = agent.TurnStream{}
+					cur.stream = harness.TurnStream{}
 					cur.userMsg = item.message
 					cur.input = item.input
 					cur.attachments = item.attachments

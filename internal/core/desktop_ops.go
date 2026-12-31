@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cove/internal/config"
+	"cove/internal/harness"
 )
 
 // RegisterDesktopThread adopts a desktop-created or imported thread record with
@@ -27,6 +28,11 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 	if e.threads == nil {
 		e.threads = []*Thread{}
 	}
+	provider := in.Provider
+	modelID, effort := in.ModelID, in.Effort
+	permissionMode := string(in.PermissionMode)
+	serviceTier, contextWindow := in.ServiceTier, in.ContextWindowID
+	e.normalizeThreadRecordFieldsBestEffort(&provider, in.WorktreePath, &modelID, &effort, &permissionMode, &serviceTier, &contextWindow)
 	th := &Thread{
 		ID:                in.ID,
 		RepoID:            in.RepoID,
@@ -40,15 +46,15 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 		BaseBranch:        in.BaseBranch,
 		WorktreePath:      in.WorktreePath,
 		Workspace:         in.Workspace,
-		Provider:          in.Provider,
+		Provider:          provider,
 		Model:             in.Model,
-		ModelID:           in.ModelID,
-		Effort:            in.Effort,
-		ServiceTier:       in.ServiceTier,
-		serviceTier:       in.ServiceTier,
+		ModelID:           modelID,
+		Effort:            effort,
+		ServiceTier:       serviceTier,
+		serviceTier:       serviceTier,
 		ServiceTiers:      slices.Clone(in.ServiceTiers),
 		CurrentTier:       in.CurrentTier,
-		ContextWindowID:   in.ContextWindowID,
+		ContextWindowID:   contextWindow,
 		ContextOptions:    in.ContextOptions,
 		ContextUsed:       in.ContextUsed,
 		ContextWindow:     in.ContextWindow,
@@ -74,7 +80,7 @@ func (e *Engine) RegisterDesktopThread(in Thread) (Thread, error) {
 		PRURL:             in.PRURL,
 		Messages:          cloneMessages(in.Messages),
 		Diffs:             slices.Clone(in.Diffs),
-		PermissionMode:    in.PermissionMode,
+		PermissionMode:    harness.PermissionModeID(permissionMode),
 		Permissions:       slices.Clone(in.Permissions),
 		AvailableCommands: slices.Clone(in.AvailableCommands),
 		ReviewNotes:       slices.Clone(in.ReviewNotes),

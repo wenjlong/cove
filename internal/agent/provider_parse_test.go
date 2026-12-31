@@ -41,10 +41,14 @@ func TestParseProvider(t *testing.T) {
 		// ZCode
 		{"zcode", ProviderZCode},
 		{"ZCode", ProviderZCode},
+		{"z-code", ProviderZCode},
+		{"z code", ProviderZCode},
 
 		// Pi
 		{"pi", ProviderPi},
 		{"PI", ProviderPi},
+		{"pi-coding-agent", ProviderPi},
+		{"pi coding agent", ProviderPi},
 
 		// Grok
 		{"grok", ProviderGrok},
@@ -124,6 +128,8 @@ func TestParseProvider(t *testing.T) {
 		// Cline
 		{"cline", ProviderCline},
 		{"Cline", ProviderCline},
+		{"cline-cli", ProviderCline},
+		{"Cline CLI", ProviderCline},
 
 		// Unknown providers preserve trimmed lowercase value.
 		{"unknown", Provider("unknown")},

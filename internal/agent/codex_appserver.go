@@ -1309,6 +1309,7 @@ func startCodexAppServerWithArgs(
 				return fmt.Errorf("codex thread/goal/set: unsupported attachments")
 			}
 			var sid, title string
+			restoredSession := false
 			if strings.TrimSpace(req.SessionID) != "" {
 				method := "thread/resume"
 				if req.ForkSession {
@@ -1326,10 +1327,17 @@ func startCodexAppServerWithArgs(
 					if sid == "" && !req.ForkSession {
 						sid = req.SessionID
 					}
+					restoredSession = true
 				}
 			}
-			if req.RequireResume && !req.ForkSession && (sid == "" || sid != req.SessionID) {
-				return fmt.Errorf("codex app-server: could not resume imported session")
+			if req.RequireResume {
+				if req.ForkSession {
+					if !restoredSession || sid == "" {
+						return fmt.Errorf("codex app-server: could not fork imported session")
+					}
+				} else if sid == "" || sid != req.SessionID {
+					return fmt.Errorf("codex app-server: could not resume imported session")
+				}
 			}
 			if sid == "" && req.SessionID != "" && command == "goal" {
 				return fmt.Errorf("codex app-server: could not restore goal session")
@@ -1376,7 +1384,7 @@ func startCodexAppServerWithArgs(
 				if err != nil {
 					return err
 				}
-				if sid != req.SessionID || reply.Error != nil || !expected.matchesCodexSnapshot(reply.Result) {
+				if sid != req.SessionID || reply.Error != nil || !matchesCodexSnapshot(expected, reply.Result) {
 					emit(Event{Kind: EventStatus, StatusKey: "goal.failed"})
 					emit(Event{Kind: EventTurnCompleted})
 					return nil

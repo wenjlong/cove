@@ -18,9 +18,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/harness"
 	"cove/internal/i18n"
 )
 
@@ -51,28 +51,35 @@ type Options struct {
 	// InitialPrefs optionally supplies the persisted preferences snapshot a host
 	// already loaded (for example from a resident lease) so NewEngine hydrates
 	// canonical workspace state through the Engine's single load path.
-	InitialPrefs           *config.Preferences
-	HostName               string
-	TailscaleHost          string
-	Version                string
-	HookPort               string
-	Runner                 agent.Runner
-	DisableDefaultRunner   bool
-	AttachmentCacheDir     string
-	Notifier               Notifier
-	Bus                    *EventBus
-	DisableHookServer      bool
-	DisableStartupRefresh  bool
-	CreatePRFunc           func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
-	HostInfoFunc           func() HostInfo
-	BotApprovalResolver    func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
+	InitialPrefs  *config.Preferences
+	HostName      string
+	TailscaleHost string
+	Version       string
+	// Harnesses is the required injected Harness Registry. Engine resolves
+	// canonical identity, aliases, status, options catalogs, and turns through it.
+	Harnesses harness.Registry
+	// HostMaintenance is an optional host port for CLI install/update, version
+	// and auth probing, and account quota. When nil those endpoints degrade
+	// cleanly without touching host tooling.
+	HostMaintenance       HostMaintenance
+	AttachmentCacheDir    string
+	Notifier              Notifier
+	Bus                   *EventBus
+	DisableStartupRefresh bool
+	CreatePRFunc          func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	HostInfoFunc          func() HostInfo
+	BotApprovalResolver   func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
+	// OutOfBandInteractions receives adapter interaction requests whose
+	// ThreadID does not match a Cove thread (for example external Bot/TUI hook
+	// sessions). The handler returns true when it owns resolving the request.
+	// Unhandled requests are rejected through the adapter.
+	OutOfBandInteractions  OutOfBandInteractionHandler
 	AgentUpdateCache       func(provider string) (latestVersion string, updateAvailable bool)
 	AgentVersionCache      func(provider string) string
 	Localizer              func(key string) string
 	Observer               func(ev Event)
-	EventObserver          func(threadID, messageID string, ev agent.Event)
-	BeforeTurn             func(ctx context.Context, threadID string, req *agent.RunRequest) (afterTurn func())
-	HookFallback           func(ev agent.HookEvent) bool
+	EventObserver          func(threadID, messageID string, ev harness.Event)
+	BeforeTurn             func(ctx context.Context, threadID string, req *harness.TurnRequest) (afterTurn func())
 	OnQueueSteer           func(ctx context.Context, threadID, messageID string) bool
 	DiffObserver           func(threadID string, changes []git.FileChange)
 	DiffThrottle           func(ctx context.Context) (release func(), err error)
@@ -80,11 +87,11 @@ type Options struct {
 	SessionCacheGeneration string
 	// Desktop-only observation hooks. They receive snapshot copies after Engine
 	// state is committed and must only touch host UI sidecars.
-	OnTurnStart       func(threadID, messageID string, req agent.RunRequest)
-	OnTurnFinish      func(threadID, messageID string, outcome agent.TurnOutcome)
+	OnTurnStart       func(threadID, messageID string, req harness.TurnRequest)
+	OnTurnFinish      func(threadID, messageID string, outcome harness.Outcome)
 	OnPlan            func(threadID, messageID string, steps []PlanStep)
-	OnBackgroundTasks func(threadID string, tasks []agent.BackgroundTask)
-	OnGoal            func(threadID, messageID string, goal *agent.Goal, errText string)
+	OnBackgroundTasks func(threadID string, tasks []harness.BackgroundTask)
+	OnGoal            func(threadID, messageID string, goal *harness.Goal, errText string)
 	OnToolFinished    func(threadID, messageID string, tool ToolCall)
 }
 
@@ -95,30 +102,78 @@ type queuedMessage struct {
 }
 
 type activeRun struct {
-	journal       *config.SavedAgentRun
-	journalRunner RunJournal
-	messageID     string
-	cancel        context.CancelFunc
-	handle        *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
-	outcome       agent.TurnOutcome
-	errText       string
-	reason        string
-	startedAt     time.Time
-	stream        agent.TurnStream
-	afterTurn     func()
-	input         SendMessageInput
-	userMsg       Message
-	attachments   []StagedAttachment
-	forkSession   bool
+	journal          *config.SavedAgentRun
+	journalRunner    RunJournal
+	journalHandle    *journalRunHandle
+	journalQuestions map[string]harness.QuestionResponder
+	messageID        string
+	cancel           context.CancelFunc
+	adapter          harness.Adapter
+	run              harness.Run // Set under Engine.mu while this run still owns the thread.
+	outcome          harness.Outcome
+	errText          string
+	reason           string
+	startedAt        time.Time
+	stream           harness.TurnStream
+	afterTurn        func()
+	input            SendMessageInput
+	userMsg          Message
+	attachments      []StagedAttachment
+	forkSession      bool
 }
 
 func (r *activeRun) stop() {
 	if r != nil {
-		r.cancel()
-		if r.handle != nil {
-			r.handle.Cancel()
+		if r.cancel != nil {
+			r.cancel()
+		}
+		if r.run != nil {
+			r.run.Cancel()
+		}
+		if r.journalHandle != nil {
+			r.journalHandle.Cancel()
 		}
 	}
+}
+
+func (r *activeRun) steer(prompt string, attachments []harness.Attachment) bool {
+	if r == nil {
+		return false
+	}
+	if r.run != nil {
+		return r.run.Steer(prompt, attachments)
+	}
+	if r.journalHandle != nil {
+		_, images, ok := legacySteerInputCompat(prompt, attachments)
+		if !ok {
+			return false
+		}
+		return r.journalHandle.Steer(prompt, images)
+	}
+	return false
+}
+
+func (r *activeRun) canSteer() bool {
+	if r == nil {
+		return false
+	}
+	if r.run != nil {
+		return true
+	}
+	return r.journalHandle != nil && r.journalHandle.CanSteer()
+}
+
+func (r *activeRun) stopTask(taskID string) bool {
+	if r == nil || taskID == "" {
+		return false
+	}
+	if r.run != nil {
+		return r.run.StopTask(taskID)
+	}
+	if r.journalHandle != nil {
+		return r.journalHandle.StopTask(taskID)
+	}
+	return false
 }
 
 // Engine is Cove's UI-agnostic workspace orchestrator.
@@ -133,11 +188,14 @@ type Engine struct {
 	approvals              []*Approval
 	activeRuns             map[string]*activeRun
 	removingWorktrees      map[string]bool
-	commandsByWorktree     map[string][]agent.SlashCommand
-	commandsByProvider     map[string][]agent.SlashCommand
-	runner                 agent.Runner
+	commandsByWorktree     map[string][]harness.SlashCommand
+	commandsByProvider     map[string][]harness.SlashCommand
+	harnesses              harness.Registry
+	hostMaintenance        HostMaintenance
 	attachmentCacheDir     string
-	hookServer             *agent.HookServer
+	resolvingRefs          map[harness.InteractionRef]bool
+	oobUnsubscribe         func()
+	outOfBandHandler       OutOfBandInteractionHandler
 	bus                    *EventBus
 	deltas                 *deltaCoalescer
 	notifier               Notifier
@@ -148,18 +206,17 @@ type Engine struct {
 	agentVersionCache      func(provider string) string
 	localizer              func(key string) string
 	observer               func(ev Event)
-	eventObserver          func(threadID, messageID string, ev agent.Event)
-	beforeTurn             func(ctx context.Context, threadID string, req *agent.RunRequest) (afterTurn func())
-	hookFallback           func(ev agent.HookEvent) bool
+	eventObserver          func(threadID, messageID string, ev harness.Event)
+	beforeTurn             func(ctx context.Context, threadID string, req *harness.TurnRequest) (afterTurn func())
 	onQueueSteer           func(ctx context.Context, threadID, messageID string) bool
 	diffObserver           func(threadID string, changes []git.FileChange)
 	diffThrottle           func(ctx context.Context) (release func(), err error)
 	sessionCacheGeneration string
-	onTurnStart            func(threadID, messageID string, req agent.RunRequest)
-	onTurnFinish           func(threadID, messageID string, outcome agent.TurnOutcome)
+	onTurnStart            func(threadID, messageID string, req harness.TurnRequest)
+	onTurnFinish           func(threadID, messageID string, outcome harness.Outcome)
 	onPlan                 func(threadID, messageID string, steps []PlanStep)
-	onBackgroundTasks      func(threadID string, tasks []agent.BackgroundTask)
-	onGoal                 func(threadID, messageID string, goal *agent.Goal, errText string)
+	onBackgroundTasks      func(threadID string, tasks []harness.BackgroundTask)
+	onGoal                 func(threadID, messageID string, goal *harness.Goal, errText string)
 	onToolFinished         func(threadID, messageID string, tool ToolCall)
 	closed                 bool
 	closeOnce              sync.Once
@@ -176,9 +233,13 @@ type Engine struct {
 	repoRevisions          sync.Map // map[string]*atomic.Uint64
 }
 
-// NewEngine loads persisted Cove preferences/threads, optionally starts the
-// loopback HookServer, and returns a ready headless Engine.
+// NewEngine loads persisted Cove preferences/threads, subscribes to adapter
+// out-of-band interactions for its lifetime, and returns a ready headless
+// Engine. Hosts own hook transport; Engine never starts an HTTP hook server.
 func NewEngine(opts Options) (*Engine, error) {
+	if opts.Harnesses == nil {
+		return nil, fmt.Errorf("%w: core.Options.Harnesses must be provided", ErrHarnessRegistryRequired)
+	}
 	prefs := config.DefaultPreferences()
 	if opts.InitialPrefs != nil {
 		prefs = *opts.InitialPrefs
@@ -213,12 +274,15 @@ func NewEngine(opts Options) (*Engine, error) {
 		ver = "dev"
 	}
 
-	runner := opts.Runner
-	if runner == nil && journalForNewTurns(opts.Journal) == nil && !opts.DisableDefaultRunner {
-		local := agent.NewExecRunner()
-		local.SetPreventSleep(prefs.PreventSleep)
-		runner = local
+	for _, st := range prefs.Threads {
+		if strings.TrimSpace(st.Provider) == "" {
+			continue
+		}
+		if _, err := resolveHarnessFromRegistry(opts.Harnesses, st.Provider); err != nil {
+			return nil, fmt.Errorf("load thread %q: %w", st.ID, err)
+		}
 	}
+	normalizePrefsHarnessSettings(&prefs, opts.Harnesses)
 
 	bus := opts.Bus
 	if bus == nil {
@@ -242,7 +306,9 @@ func NewEngine(opts Options) (*Engine, error) {
 		},
 		activeRuns:             map[string]*activeRun{},
 		dirtyThreads:           map[string]bool{},
-		runner:                 runner,
+		harnesses:              opts.Harnesses,
+		hostMaintenance:        opts.HostMaintenance,
+		resolvingRefs:          map[harness.InteractionRef]bool{},
 		attachmentCacheDir:     opts.AttachmentCacheDir,
 		bus:                    bus,
 		notifier:               opts.Notifier,
@@ -255,7 +321,7 @@ func NewEngine(opts Options) (*Engine, error) {
 		observer:               opts.Observer,
 		eventObserver:          opts.EventObserver,
 		beforeTurn:             opts.BeforeTurn,
-		hookFallback:           opts.HookFallback,
+		outOfBandHandler:       opts.OutOfBandInteractions,
 		onQueueSteer:           opts.OnQueueSteer,
 		diffObserver:           opts.DiffObserver,
 		diffThrottle:           opts.DiffThrottle,
@@ -292,57 +358,15 @@ func NewEngine(opts Options) (*Engine, error) {
 		}()
 	}
 
-	hookPort := strings.TrimSpace(opts.HookPort)
-	if hookPort == "" {
-		hookPort = prefs.HookPort
-	}
 	if e.journal != nil {
 		e.resumeJournals()
 	}
-	if journalForNewTurns(e.journal) == nil && !opts.DisableHookServer {
-		_ = e.startHookServer(hookPort)
-	}
+	// Subscribe to adapter out-of-band interactions for the Engine lifetime.
+	// Requests matching a Cove thread become canonical pending interactions;
+	// others route to the optional host handler or are rejected.
+	e.oobUnsubscribe = opts.Harnesses.SubscribeInteractions(e.handleOutOfBandInteraction)
 
 	return e, nil
-}
-
-// EnsureHookServer starts the Engine-owned loopback hook server when enabled
-// lazily (for example after a desktop Engine was created before live runtime
-// startup). It is idempotent and retains the single server for this Engine.
-func (e *Engine) EnsureHookServer(port string) error {
-	if e == nil {
-		return nil
-	}
-	port = strings.TrimSpace(port)
-	if port == "" {
-		e.mu.RLock()
-		port = strings.TrimSpace(e.prefs.HookPort)
-		e.mu.RUnlock()
-	}
-	return e.startHookServer(port)
-}
-
-func (e *Engine) startHookServer(port string) error {
-	e.mu.Lock()
-	if e.closed || journalForNewTurns(e.journal) != nil || e.hookServer != nil {
-		e.mu.Unlock()
-		return nil
-	}
-	e.mu.Unlock()
-
-	hs, err := agent.StartHookServer(port, e.handleHookEvent)
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	if e.closed || e.hookServer != nil {
-		e.mu.Unlock()
-		_ = hs.Close()
-		return nil
-	}
-	e.hookServer = hs
-	e.mu.Unlock()
-	return nil
 }
 
 // Close stops foreground runs, finalizes and persists in-flight transcripts,
@@ -357,8 +381,16 @@ func (e *Engine) closeLocked() error {
 	e.closeCancel()
 	e.mu.Lock()
 	e.closed = true
+	unsubscribe := e.oobUnsubscribe
+	e.oobUnsubscribe = nil
 	runs := make([]*activeRun, 0, len(e.activeRuns))
 	var persistErr error
+	var cleanupQuestions []Questionnaire
+	var cleanupApprovals []cleanupApproval
+	activeThreadIDs := make(map[string]bool, len(e.activeRuns))
+	for id := range e.activeRuns {
+		activeThreadIDs[id] = true
+	}
 	for id, run := range e.activeRuns {
 		runs = append(runs, run)
 		if th := e.findThreadLocked(id); th != nil {
@@ -370,10 +402,11 @@ func (e *Engine) closeLocked() error {
 				if msg.ID == run.messageID {
 					msg.IsStreaming = false
 					if msg.Outcome == "" {
-						msg.Outcome = string(agent.TurnCancelled)
+						msg.Outcome = string(harness.OutcomeCancelled)
 					}
 					removed := slices.Clone(msg.Questions)
 					cancelPendingQuestions(removed)
+					cleanupQuestions = append(cleanupQuestions, removed...)
 					msg.Questions = nil
 					if len(removed) > 0 {
 						e.recordSkippedQuestionsLocked(id, msg, removed)
@@ -391,12 +424,62 @@ func (e *Engine) closeLocked() error {
 		}
 		delete(e.activeRuns, id)
 	}
+	// Clear every pending approval on close and reject the backing adapter
+	// interactions after unlocking so no hook/RPC waiter is left hanging.
+	pendingApprovals := slices.Clone(e.approvals)
+	e.approvals = nil
+	for _, ap := range pendingApprovals {
+		if ap != nil && ap.Decision == "" {
+			cleanupApprovals = append(cleanupApprovals, cleanupApprovalFrom(ap))
+		}
+	}
+	// Clear blocking questionnaires on non-active threads (for example an
+	// out-of-band question) with skipped history.
+	for _, th := range e.threads {
+		if th == nil || activeThreadIDs[th.ID] {
+			continue
+		}
+		changed := th.Status == "waiting"
+		if changed {
+			th.Status = "ready"
+		}
+		for mi := range th.Messages {
+			msg := &th.Messages[mi]
+			if len(msg.Questions) == 0 {
+				continue
+			}
+			var removed []Questionnaire
+			kept := msg.Questions[:0]
+			for _, q := range msg.Questions {
+				if !q.Async {
+					removed = append(removed, q)
+					continue
+				}
+				kept = append(kept, q)
+			}
+			if len(removed) == 0 {
+				continue
+			}
+			msg.Questions = slices.Clone(kept)
+			appendSkippedQuestions(msg, removed)
+			cleanupQuestions = append(cleanupQuestions, removed...)
+			changed = true
+		}
+		if changed {
+			th.UpdatedAt = time.Now().UTC()
+			if err := e.persistThreadMessagesLocked(th); err != nil && persistErr == nil {
+				persistErr = err
+			}
+		}
+	}
 	if err := e.persistLocked(); err != nil && persistErr == nil {
 		persistErr = err
 	}
-	hs := e.hookServer
 	e.mu.Unlock()
 
+	if unsubscribe != nil {
+		unsubscribe()
+	}
 	for _, run := range runs {
 		if run.journal != nil {
 			// Detach the journal reader without cancelling the provider turn.
@@ -405,10 +488,9 @@ func (e *Engine) closeLocked() error {
 			run.stop()
 		}
 	}
+	rejectCleanupApprovals(cleanupApprovals)
+	cancelQuestionInteractions(cleanupQuestions)
 	var closeErr error
-	if hs != nil {
-		closeErr = hs.Close()
-	}
 	e.bgWG.Wait()
 	if e.deltas != nil {
 		e.deltas.stop()
@@ -482,27 +564,10 @@ func (e *Engine) Bus() *EventBus {
 	return e.bus
 }
 
-// HookServer returns the engine's loopback hook server (may be nil if bind failed).
-func (e *Engine) HookServer() *agent.HookServer {
-	if e == nil {
-		return nil
-	}
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.hookServer
-}
-
 // SetNotifier attaches or updates the push notifier (e.g. APNs client).
 func (e *Engine) SetNotifier(n Notifier) {
 	e.mu.Lock()
 	e.notifier = n
-	e.mu.Unlock()
-}
-
-// SetRunner installs or clears the agent runner used for subsequent turns.
-func (e *Engine) SetRunner(r agent.Runner) {
-	e.mu.Lock()
-	e.runner = r
 	e.mu.Unlock()
 }
 
@@ -575,12 +640,22 @@ func (e *Engine) SessionCacheGeneration() string {
 // SetThreadCacheGeneration rotates a thread's warm-worker generation (for
 // example after desktop TUI close) without touching canonical transcript state.
 func (e *Engine) SetThreadCacheGeneration(threadID, generation string) {
+	generation = strings.TrimSpace(generation)
+	var provider string
+	changed := false
 	e.mu.Lock()
 	if th := e.findThreadLocked(threadID); th != nil {
-		th.CacheGeneration = strings.TrimSpace(generation)
+		if th.CacheGeneration != generation {
+			changed = true
+			provider = th.Provider
+		}
+		th.CacheGeneration = generation
 		e.bumpThreadRevision(threadID)
 	}
 	e.mu.Unlock()
+	if changed && provider != "" {
+		e.releaseThreads(context.Background(), []string{threadID}, map[string]string{threadID: provider})
+	}
 }
 
 // SetSessionCacheGeneration rotates the host generation prefix for subsequent turns.
@@ -694,9 +769,9 @@ func (e *Engine) Repos() []Repo {
 
 // Snapshot returns a consistent copy of all repos, threads, pending/recent approvals, and current event seq.
 func (e *Engine) Snapshot() Snapshot {
-	// WSL CLI discovery may need to start a distribution. Keep it outside the
-	// engine lock so a snapshot cannot stall active turns and approvals.
-	cliMap := agent.DetectCLIs()
+	// Harness status/catalog probing stays outside the engine lock so a
+	// snapshot cannot stall active turns and approvals.
+	runtimeInfo := e.loadHarnessRuntimeInfo(context.Background(), harness.CatalogScope{})
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -720,7 +795,7 @@ func (e *Engine) Snapshot() Snapshot {
 	return Snapshot{
 		Host:      host,
 		Repos:     repos,
-		Agents:    e.agentCatalogLocked(cliMap),
+		Agents:    e.agentCatalogFromRuntimeLocked(runtimeInfo),
 		Threads:   threads,
 		Approvals: approvals,
 		EventSeq:  e.bus.Seq(),
@@ -835,87 +910,6 @@ func isGitDir(path string) bool {
 	return err == nil
 }
 
-var agentDefs = []struct {
-	id    agent.Provider
-	name  string
-	label string
-}{
-	{agent.ProviderClaude, "Claude", "Claude Code"},
-	{agent.ProviderCodex, "Codex", "Codex CLI"},
-	{agent.ProviderAntigravity, "Antigravity", "Antigravity"},
-	{agent.ProviderOpenCode, "OpenCode", "OpenCode"},
-	{agent.ProviderHermes, "Hermes", "Hermes"},
-	{agent.ProviderZCode, "ZCode", "ZCode"},
-	{agent.ProviderPi, "Pi", "Pi"},
-	{agent.ProviderGrok, "Grok Build", "Grok Build"},
-	{agent.ProviderMiMoCode, "MiMo Code", "MiMo Code"},
-	{agent.ProviderKimi, "Kimi", "Kimi Code"},
-	{agent.ProviderDSH, "DSH", "DeepSeek Harness"},
-	{agent.ProviderDroid, "Droid", "Factory Droid"},
-	{agent.ProviderOhMyPi, "Oh My Pi", "Oh My Pi"},
-	{agent.ProviderCodeBuddy, "CodeBuddy", "CodeBuddy"},
-	{agent.ProviderCursor, "Cursor Agent", "Cursor Agent"},
-	{agent.ProviderCopilot, "GitHub Copilot CLI", "GitHub Copilot CLI"},
-	{agent.ProviderQwen, "Qwen Code", "Qwen Code"},
-	{agent.ProviderKiro, "Kiro", "Kiro"},
-	{agent.ProviderCline, "Cline", "Cline"},
-}
-
-func agentDisplayLabel(p agent.Provider) string {
-	for _, d := range agentDefs {
-		if d.id == p {
-			return d.label
-		}
-	}
-	return ""
-}
-
-func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) []AgentInfo {
-	enabledSet := map[string]bool{}
-	for _, id := range e.prefs.EnabledAgents {
-		enabledSet[strings.ToLower(strings.TrimSpace(id))] = true
-	}
-	out := make([]AgentInfo, 0, len(agentDefs))
-	for _, d := range agentDefs {
-		idStr := string(d.id)
-		enabled := len(enabledSet) == 0 || enabledSet[idStr]
-		installed := cliMap[d.id].Installed
-		defModel := ""
-		if e.prefs.DefaultModels != nil {
-			defModel = e.prefs.DefaultModels[idStr]
-		}
-		out = append(out, AgentInfo{
-			ID:                idStr,
-			Name:              d.name,
-			Label:             d.label,
-			Enabled:           enabled,
-			Installed:         installed,
-			DefaultModel:      defModel,
-			Models:            ConvertAgentModels(agent.DefaultModels(d.id)),
-			Permissions:       ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
-			AvailableCommands: e.cachedCommandsLocked(idStr, ""),
-		})
-	}
-	return out
-}
-
-// ConvertPermissionChoices uses the same choices as the desktop composer.
-func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
-	return ConvertPermissions(agent.PermissionChoices(provider), translate)
-}
-
-func ConvertPermissions(choices []agent.PermissionOption, translate func(string) string) []PermissionOption {
-	out := make([]PermissionOption, 0, len(choices))
-	for _, choice := range choices {
-		label := choice.Label
-		if choice.LabelKey != "" {
-			label = translate(choice.LabelKey)
-		}
-		out = append(out, PermissionOption{ID: choice.ID, Label: label})
-	}
-	return out
-}
-
 // ThreadByID returns a full copy of thread id including full message transcript and diff metadata.
 func (e *Engine) ThreadByID(id string) (Thread, error) {
 	e.mu.RLock()
@@ -939,7 +933,11 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 // CreateThread creates a new task thread (with an isolated Git worktree when requested),
 // persists it, and launches the initial agent turn when Prompt is non-empty.
 func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread, error) {
-	provider := NormalizeProvider(in.Provider)
+	adapter, err := e.resolveHarness(in.Provider)
+	if err != nil {
+		return Thread{}, err
+	}
+	provider := adapter.ID()
 	workspaceMode := strings.TrimSpace(in.WorkspaceMode)
 	if workspaceMode == "" {
 		workspaceMode = "worktree"
@@ -1042,20 +1040,31 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		}
 	}
 
-	modelLabel := strings.TrimSpace(in.Model)
 	modelID := ""
 	if in.ModelID != nil {
 		modelID = strings.TrimSpace(*in.ModelID)
-		modelLabel = strings.TrimSpace(in.ModelLabel)
-		if modelLabel == "" {
-			modelLabel = modelID
-		}
 	}
-
 	serviceTier := ""
 	if in.ServiceTier != nil {
 		serviceTier = strings.TrimSpace(*in.ServiceTier)
 	}
+	selection, err := e.normalizeThreadSelection(ctx, adapter, harness.CatalogScope{WorkspaceDir: worktreePath}, harness.OptionSelection{
+		Model:          harness.ModelID(modelID),
+		Effort:         harness.EffortID(strings.TrimSpace(in.Effort)),
+		PermissionMode: harness.PermissionModeID(strings.TrimSpace(in.PermissionMode)),
+		ServiceTier:    harness.ServiceTierID(serviceTier),
+	}, true)
+	if err != nil {
+		return Thread{}, err
+	}
+	modelLabel := strings.TrimSpace(in.Model)
+	if in.ModelID != nil {
+		modelLabel = strings.TrimSpace(in.ModelLabel)
+		if modelLabel == "" {
+			modelLabel = string(selection.Model)
+		}
+	}
+	discoveredCommands := e.discoverCommandsForAdapter(ctx, adapter, worktreePath)
 	th := &Thread{
 		ID:             "th-" + randomHex(4),
 		RepoID:         repoID,
@@ -1068,20 +1077,20 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		Workspace:      workspaceMode,
 		Provider:       string(provider),
 		Model:          modelLabel,
-		ModelID:        modelID,
-		Effort:         strings.TrimSpace(in.Effort),
-		ServiceTier:    serviceTier,
-		serviceTier:    serviceTier,
-		PermissionMode: agent.DefaultPermissionMode(provider),
+		ModelID:        string(selection.Model),
+		Effort:         string(selection.Effort),
+		ServiceTier:    string(selection.ServiceTier),
+		serviceTier:    string(selection.ServiceTier),
+		PermissionMode: harness.PermissionModeID(selection.PermissionMode),
 		Status:         "ready",
 		UpdatedAt:      time.Now().UTC(),
 	}
 
-	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
-	}
-
 	e.mu.Lock()
+	if len(discoveredCommands) > 0 {
+		th.AvailableCommands = append([]harness.SlashCommand{}, discoveredCommands...)
+		e.recordCachedCommandsLocked(string(provider), worktreePath, discoveredCommands)
+	}
 	persistSnap := e.snapshotPersistLocked()
 	prevThreads := e.threads
 	e.threads = append([]*Thread{th}, e.threads...)
@@ -1172,6 +1181,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	transcriptChanged := false
 	var bumpedMessageIDs []string
 	resolvedQuestion := false
+	var asyncInteraction *Questionnaire
 	if isAsyncQuestionID(questionID) && len(th.Messages) > 0 {
 		answered := false
 		answeredMessageID := ""
@@ -1187,6 +1197,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 				text = replyText
 				th.Messages[mi].QuestionHistory = append(th.Messages[mi].QuestionHistory,
 					questionHistoryEntry(resolvedQ, answer.Answers, answer.Cancel))
+				if resolvedQ.interactionAdapter != nil && resolvedQ.interactionRef != nil {
+					copied := resolvedQ
+					asyncInteraction = &copied
+				}
 			}
 			break
 		}
@@ -1206,6 +1220,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			}
 			e.bumpMessageRevision(threadID, answeredMessageID)
 			e.mu.Unlock()
+			resolveQuestionInteraction(asyncInteraction, answer)
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 			return Message{}, nil
 		}
@@ -1221,7 +1236,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.mu.Unlock()
 			return Message{}, ErrQuestionAnswer
 		}
-		text = agent.FormatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
+		text = formatQuestionReply(question.Items, answer.Answers, e.localizeLocked("chat.questionOther"))
 		realLast := &th.Messages[len(th.Messages)-1]
 		realLast.QuestionHistory = append(realLast.QuestionHistory,
 			questionHistoryEntry(question, answer.Answers, false))
@@ -1243,17 +1258,26 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		}
 		attachedSummary = strings.Join(names, ", ")
 	}
+	var normalizedPermission harness.PermissionModeID
+	if strings.TrimSpace(in.PermissionMode) != "" {
+		adapter, resolveErr := resolveHarnessFromRegistry(e.harnesses, th.Provider)
+		if resolveErr != nil {
+			e.mu.Unlock()
+			return Message{}, resolveErr
+		}
+		mode, normErr := e.normalizePermissionInput(ctx, adapter, harness.CatalogScope{WorkspaceDir: th.WorktreePath}, in.PermissionMode)
+		if normErr != nil {
+			e.mu.Unlock()
+			return Message{}, normErr
+		}
+		normalizedPermission = mode
+	}
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: attachedSummary,
-		PermissionMode:  ParsePermissionMode(in.PermissionMode),
-	}
-	if strings.TrimSpace(in.PermissionMode) != "" {
-		userMsg.PermissionMode = agent.NormalizePermissionMode(NormalizeProvider(th.Provider), userMsg.PermissionMode)
-	} else {
-		userMsg.PermissionMode = ""
+		PermissionMode:  normalizedPermission,
 	}
 	if in.Handoff != nil {
 		userMsg.HandoffFrom = in.Handoff.From
@@ -1283,6 +1307,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			e.bumpMessageRevision(threadID, id)
 		}
 		e.mu.Unlock()
+		resolveQuestionInteraction(asyncInteraction, answer)
 		if resolvedQuestion {
 			e.publishEvent("question.resolved", map[string]string{"thread_id": threadID})
 		}
@@ -1290,18 +1315,21 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		return userMsg, nil
 	}
 	accepted = true
-	return userMsg, e.startTurnLocked(ctx, th, userMsg, in, attachments, resolvedQuestion, &threadSnap)
+	startErr := e.startTurnLocked(ctx, th, userMsg, in, attachments, resolvedQuestion, &threadSnap)
+	resolveQuestionInteraction(asyncInteraction, answer)
+	return userMsg, startErr
 }
 
 // startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
 func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment, resolvedQuestion bool, rollback *Thread) error {
 	newTurnJournal := journalForNewTurns(e.journal)
-	if e.runner == nil && newTurnJournal == nil {
+	adapter, err := e.resolveHarness(th.Provider)
+	if err != nil {
 		e.mu.Unlock()
 		if resolvedQuestion {
 			e.publishEvent("question.resolved", map[string]string{"thread_id": th.ID})
 		}
-		return errors.New("agent CLI is unavailable")
+		return err
 	}
 	threadSnap := cloneThreadForRollback(th)
 	if rollback != nil {
@@ -1322,6 +1350,8 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 			th.Messages[n-1].Questions = nil
 			appendSkippedQuestions(&th.Messages[n-1], removed)
 			skippedQuestionMessageID = th.Messages[n-1].ID
+			expired := slices.Clone(removed)
+			go cancelQuestionInteractions(expired)
 		}
 	}
 	th.Messages = append(th.Messages, userMsg, assistantMsg)
@@ -1329,27 +1359,27 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	th.Snippet = "工作中…"
 	th.UpdatedAt = time.Now().UTC()
 
-	provider := NormalizeProvider(th.Provider)
-	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+	if userMsg.PermissionMode != "" {
+		th.PermissionMode = userMsg.PermissionMode
 	}
 	forkSession := th.ForkPending && strings.TrimSpace(th.SessionID) != ""
 	if forkSession {
 		th.ForkPending = false
 	}
-	req := e.buildTurnRequest(th, userMsg, in, attachments, forkSession)
-	// Register the turn before Start, which may block or emit events synchronously.
+	req := e.buildTurnRequest(adapter, th, userMsg, in, attachments, forkSession)
+	// Register the turn before BeginTurn, which may block or emit events synchronously.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	run := &activeRun{
 		messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt,
 		input: in, userMsg: userMsg, attachments: attachments, forkSession: forkSession,
 	}
 	if newTurnJournal != nil {
-		req.HookURL = ""
-		run.journal = newJournalRun(req, run.startedAt)
+		legacyReq := e.legacyJournalRunRequest(adapter, req)
+		run.journal = newJournalRun(legacyReq, run.startedAt)
 		run.journalRunner = newTurnJournal
+	} else {
+		run.adapter = adapter
 	}
-	runner := e.runner
 	beforeTurn := e.beforeTurn
 	e.activeRuns[threadID] = run
 	e.bgWG.Add(1)
@@ -1385,12 +1415,12 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 
 	if run.journal != nil {
 		if hook := e.onTurnStart; hook != nil && beforeTurn == nil {
-			hook(threadID, assistantID, cloneRunRequest(req))
+			hook(threadID, assistantID, cloneTurnRequest(req))
 		}
 		journal := run.journalRunner
 		journalID := run.journal.ID
 		if journal == nil {
-			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: "run journal unavailable"})
+			e.applyTurnBeginError(threadID, assistantID, errors.New("run journal unavailable"))
 			e.finishTurn(threadID, run)
 			cancel()
 			e.bgWG.Done()
@@ -1400,8 +1430,9 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		// then persist the final decorated request before submitting it off the
 		// engine/UI caller thread. Failures surface through the normal lifecycle.
 		go func() {
+			currentAdapter := adapter
 			if beforeTurn != nil {
-				preview := cloneRunRequest(req)
+				preview := cloneTurnRequest(req)
 				after := beforeTurn(runCtx, threadID, &preview)
 				if after != nil {
 					e.mu.Lock()
@@ -1419,19 +1450,19 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 				e.mu.Lock()
 				var persistErr error
 				if cur := e.findThreadLocked(threadID); cur != nil {
-					req = e.buildTurnRequest(cur, run.userMsg, run.input, run.attachments, run.forkSession)
-					req.HookURL = ""
+					if resolved, resolveErr := e.resolveHarness(cur.Provider); resolveErr == nil {
+						currentAdapter = resolved
+					}
+					req = e.buildTurnRequest(currentAdapter, cur, run.userMsg, run.input, run.attachments, run.forkSession)
 					if e.activeRuns[threadID] == run && run.journal != nil {
 						threadSnap := cloneThreadForRollback(cur)
-						setJournalRunRequest(run.journal, req)
+						setJournalRunRequest(run.journal, e.legacyJournalRunRequest(currentAdapter, req))
 						persistErr = e.commitThreadLocked(cur, threadSnap, true)
 					}
-				} else {
-					req.HookURL = ""
 				}
 				e.mu.Unlock()
 				if persistErr != nil {
-					e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: persistErr.Error()})
+					e.applyTurnBeginError(threadID, assistantID, persistErr)
 					e.finishTurn(threadID, run)
 					cancel()
 					e.bgWG.Done()
@@ -1439,10 +1470,10 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 				}
 			}
 			if hook := e.onTurnStart; hook != nil && runCtx.Err() == nil {
-				hook(threadID, assistantID, cloneRunRequest(req))
+				hook(threadID, assistantID, cloneTurnRequest(req))
 			}
-			if err := journal.Submit(runCtx, journalID, req); err != nil {
-				e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+			if err := journal.Submit(runCtx, journalID, e.legacyJournalRunRequest(currentAdapter, req)); err != nil {
+				e.applyTurnBeginError(threadID, assistantID, err)
 				e.finishTurn(threadID, run)
 				cancel()
 				e.bgWG.Done()
@@ -1452,9 +1483,9 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		}()
 		return nil
 	}
-	launch := func(req agent.RunRequest) error {
+	launch := func(req harness.TurnRequest) error {
 		if beforeTurn != nil {
-			preview := cloneRunRequest(req)
+			preview := cloneTurnRequest(req)
 			after := beforeTurn(runCtx, threadID, &preview)
 			if after != nil {
 				e.mu.Lock()
@@ -1470,17 +1501,21 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 				return runCtx.Err()
 			}
 			// Rebuild after side-effect hooks (for example TUI close) so the
-			// Engine remains the only owner of request decoration.
+			// Engine remains the only owner of request construction.
 			e.mu.RLock()
 			if cur := e.findThreadLocked(threadID); cur != nil {
-				req = e.buildTurnRequest(cur, run.userMsg, run.input, run.attachments, run.forkSession)
+				curAdapter := adapter
+				if resolved, resolveErr := e.resolveHarness(cur.Provider); resolveErr == nil {
+					curAdapter = resolved
+				}
+				req = e.buildTurnRequest(curAdapter, cur, run.userMsg, run.input, run.attachments, run.forkSession)
 			}
 			e.mu.RUnlock()
 		}
 		if hook := e.onTurnStart; hook != nil && runCtx.Err() == nil {
-			hook(threadID, assistantID, cloneRunRequest(req))
+			hook(threadID, assistantID, cloneTurnRequest(req))
 		}
-		handle, err := runner.Start(runCtx, req, func(ev agent.Event) {
+		handle, err := adapter.BeginTurn(runCtx, req, func(ev harness.Event) {
 			e.mu.RLock()
 			messageID := ""
 			if cur := e.activeRuns[threadID]; cur == run {
@@ -1488,7 +1523,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 			}
 			e.mu.RUnlock()
 			if messageID != "" {
-				e.applyAgentEvent(threadID, messageID, ev)
+				e.applyEngineEvent(threadID, messageID, ev)
 			}
 		})
 		if err != nil {
@@ -1501,7 +1536,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 				}
 				e.mu.Unlock()
 			}
-			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+			e.applyTurnBeginError(threadID, assistantID, err)
 			e.finishTurn(threadID, run)
 			return err
 		}
@@ -1509,17 +1544,23 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		e.mu.Lock()
 		stillActive := e.activeRuns[threadID] == run
 		if stillActive {
-			run.handle = handle
+			run.run = handle
 		}
 		e.mu.Unlock()
-		if !stillActive {
+		if !stillActive && handle != nil {
 			handle.Cancel()
 		}
 
 		go func() {
 			defer e.bgWG.Done()
 			defer cancel()
-			<-handle.Done()
+			var completion harness.Completion
+			if handle != nil {
+				completion = <-handle.Done()
+			} else {
+				completion = harness.Completion{Outcome: harness.OutcomeFailed, Err: "harness returned nil run"}
+			}
+			e.applyCompletion(threadID, assistantID, run, completion)
 			e.finishTurn(threadID, run)
 		}()
 		return nil
@@ -1553,27 +1594,32 @@ func (e *Engine) CancelThread(threadID string) error {
 		messageID = run.messageID
 	}
 	threadSnap := cloneThreadForRollback(th)
+	prevApprovals := cloneApprovalsForRollback(e.approvals)
 	delete(e.activeRuns, threadID)
 	th.Status = "ready"
 	th.Snippet = "已取消运行"
 	th.Tasks = nil
 	th.UpdatedAt = time.Now().UTC()
 	bumpedMessageIDs := []string{}
+	var cancelledQuestions []Questionnaire
 	if len(th.Messages) > 0 {
 		message := &th.Messages[len(th.Messages)-1]
 		message.IsStreaming = false
 		removed := slices.Clone(message.Questions)
 		cancelPendingQuestions(removed)
+		cancelledQuestions = removed
 		message.Questions = nil
 		if len(removed) > 0 {
 			appendSkippedQuestions(message, removed)
 		}
 		bumpedMessageIDs = append(bumpedMessageIDs, message.ID)
 	}
+	cleanupApprovals := e.clearPendingApprovalsLocked(func(ap *Approval) bool { return ap.ThreadID == threadID })
 	if err := e.commitThreadLocked(th, threadSnap, true); err != nil {
 		if run != nil {
 			e.activeRuns[threadID] = run
 		}
+		e.approvals = prevApprovals
 		e.mu.Unlock()
 		return err
 	}
@@ -1586,6 +1632,8 @@ func (e *Engine) CancelThread(threadID string) error {
 	e.mu.Unlock()
 
 	run.stop()
+	rejectCleanupApprovals(cleanupApprovals)
+	cancelQuestionInteractions(cancelledQuestions)
 	e.deltas.flushThread(threadID)
 	e.publishEvent("thread.status", map[string]any{
 		"thread_id": threadID,
@@ -1601,7 +1649,7 @@ func (e *Engine) CancelThread(threadID string) error {
 		notifier.OnThreadStatusChanged(stopped, runCount, pendCount)
 	}
 	if messageID != "" && e.onTurnFinish != nil {
-		e.onTurnFinish(threadID, messageID, agent.TurnCancelled)
+		e.onTurnFinish(threadID, messageID, harness.OutcomeCancelled)
 	}
 	return nil
 }
@@ -1612,54 +1660,93 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 	if err := semanticContextErr(ctx); err != nil {
 		return Thread{}, err
 	}
-	e.mu.Lock()
+	e.mu.RLock()
 	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.RUnlock()
+		return Thread{}, ErrThreadNotFound
+	}
+	providerRaw, worktreePath := th.Provider, th.WorktreePath
+	e.mu.RUnlock()
+	adapter, err := e.resolveHarness(providerRaw)
+	if err != nil {
+		return Thread{}, err
+	}
+	scope := harness.CatalogScope{WorkspaceDir: worktreePath}
+	metaOnly := in.Unread != nil || in.Pinned != nil || in.CustomTitle != nil || in.PermissionMode != nil || in.ServiceTier != nil
+	var normalizedPermission *string
+	if in.PermissionMode != nil {
+		mode, err := e.normalizePermissionInput(ctx, adapter, scope, *in.PermissionMode)
+		if err != nil {
+			return Thread{}, err
+		}
+		value := string(mode)
+		normalizedPermission = &value
+	}
+	var normalizedTier *string
+	if in.ServiceTier != nil {
+		selection, err := normalizeHarnessSelection(ctx, adapter, scope, harness.OptionSelection{
+			ServiceTier: harness.ServiceTierID(strings.TrimSpace(*in.ServiceTier)),
+		})
+		if err != nil {
+			return Thread{}, err
+		}
+		value := string(selection.ServiceTier)
+		normalizedTier = &value
+	}
+	modelBlock := !metaOnly || strings.TrimSpace(in.ModelID) != "" || strings.TrimSpace(in.ModelLabel) != "" || strings.TrimSpace(in.Effort) != ""
+	var normalizedModelID, normalizedEffort string
+	if modelBlock {
+		selection, err := normalizeHarnessSelection(ctx, adapter, scope, harness.OptionSelection{
+			Model:  harness.ModelID(strings.TrimSpace(in.ModelID)),
+			Effort: harness.EffortID(strings.TrimSpace(in.Effort)),
+		})
+		if err != nil {
+			return Thread{}, err
+		}
+		normalizedModelID = string(selection.Model)
+		normalizedEffort = string(selection.Effort)
+	}
+
+	e.mu.Lock()
+	th = e.findThreadLocked(threadID)
 	if th == nil {
 		e.mu.Unlock()
 		return Thread{}, ErrThreadNotFound
 	}
 	threadSnap := cloneThreadForRollback(th)
-	metaOnly := false
 	if in.Unread != nil {
 		th.Unread = *in.Unread
-		metaOnly = true
 	}
 	if in.Pinned != nil {
 		th.Pinned = *in.Pinned
-		metaOnly = true
 	}
 	if in.CustomTitle != nil {
 		th.customTitle = strings.TrimSpace(*in.CustomTitle)
 		th.CustomTitle = th.customTitle
-		metaOnly = true
 	}
-	if in.PermissionMode != nil {
-		provider := NormalizeProvider(th.Provider)
-		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(*in.PermissionMode))
-		metaOnly = true
+	if normalizedPermission != nil {
+		th.PermissionMode = harness.PermissionModeID(*normalizedPermission)
 	}
-	if in.ServiceTier != nil {
-		metaOnly = true
-	}
-	if !metaOnly || in.ModelID != "" || in.ModelLabel != "" || in.Effort != "" {
-		if th.ModelID != strings.TrimSpace(in.ModelID) {
+	if modelBlock {
+		if th.ModelID != normalizedModelID {
 			th.serviceTier = ""
 			th.ServiceTier = ""
 		}
-		th.ModelID = strings.TrimSpace(in.ModelID)
+		th.Provider = string(adapter.ID())
+		th.ModelID = normalizedModelID
 		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
 			th.Model = lbl
 		} else if th.ModelID != "" {
 			th.Model = th.ModelID
-		} else if def := agentDisplayLabel(NormalizeProvider(th.Provider)); def != "" {
-			th.Model = def
+		} else {
+			th.Model = adapter.Display().Label
 		}
-		th.Effort = strings.TrimSpace(in.Effort)
+		th.Effort = normalizedEffort
 	}
-	if in.ServiceTier != nil {
-		tier := strings.TrimSpace(*in.ServiceTier)
-		th.serviceTier = tier
-		th.ServiceTier = tier
+	if normalizedTier != nil {
+		th.serviceTier = *normalizedTier
+		th.ServiceTier = *normalizedTier
 	}
 	if !metaOnly || in.CustomTitle != nil || in.PermissionMode != nil || in.ServiceTier != nil {
 		th.UpdatedAt = time.Now().UTC()
@@ -1756,6 +1843,12 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 	}
 	run := e.activeRuns[threadID]
 	delete(e.activeRuns, threadID)
+	releaseProviders := map[string]string{}
+	for _, t := range e.threads {
+		if removeIDs[t.ID] {
+			releaseProviders[t.ID] = t.Provider
+		}
+	}
 	e.threads = slices.DeleteFunc(e.threads, func(t *Thread) bool { return removeIDs[t.ID] })
 	e.prunePending = true
 	for id := range removeIDs {
@@ -1783,6 +1876,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 			closer.CloseThread(id)
 		}
 	}
+	e.releaseThreads(ctx, deletedIDs, releaseProviders)
 	e.publishEvent("workspace.updated", map[string]any{
 		"deleted_thread_id":  threadID,
 		"deleted_thread_ids": deletedIDs,
@@ -1790,47 +1884,74 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 	return nil
 }
 
-// ConvertAgentModels maps internal/agent.ModelChoice entries to mobile-friendly ModelOption DTOs.
-func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
-	out := make([]ModelOption, 0, len(choices))
-	for _, ch := range choices {
-		var efforts []string
-		for _, ef := range ch.Efforts {
-			if ef.Level != "" {
-				efforts = append(efforts, ef.Level)
-			}
-		}
-		out = append(out, ModelOption{
-			ID:            ch.ID,
-			Label:         ch.Label,
-			DefaultEffort: ch.DefaultEffort,
-			Efforts:       efforts,
-		})
+func (e *Engine) releaseThreads(ctx context.Context, threadIDs []string, providers map[string]string) {
+	if e == nil || e.harnesses == nil {
+		return
 	}
-	return out
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, threadID := range threadIDs {
+		provider := providers[threadID]
+		if strings.TrimSpace(provider) == "" {
+			continue
+		}
+		adapter, err := e.resolveHarness(provider)
+		if err != nil || adapter == nil {
+			continue
+		}
+		adapter.ReleaseThread(ctx, threadID)
+	}
 }
 
-// ResolveApproval answers an open PreToolUse hook or interactive runner approval gate.
+// ReleaseThread asks the thread's Harness adapter to release any pooled
+// process/state bound to threadID (for example after closing a TUI worker).
+func (e *Engine) ReleaseThread(threadID string) {
+	if e == nil || threadID == "" {
+		return
+	}
+	e.mu.RLock()
+	provider := ""
+	if th := e.findThreadLocked(threadID); th != nil {
+		provider = th.Provider
+	}
+	e.mu.RUnlock()
+	if provider == "" {
+		return
+	}
+	e.releaseThreads(context.Background(), []string{threadID}, map[string]string{threadID: provider})
+}
+
+// ResolveApproval answers an open interactive or out-of-band approval gate.
+// Adapter-backed approvals resolve through the opaque InteractionRef with
+// idempotent accepted/already-resolved/not-found status mapping; journal-backed
+// approvals deliver through their legacy control handle.
 func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
 	norm := normalizeDecision(decision)
-	agentDec := agent.ApprovalAllowOnce
+	journalDec := harness.LegacyApprovalAllowOnce
+	harnessDec := harness.ApprovalAllowOnce
 	approvedBool := true
 	switch norm {
 	case "always_allowed":
-		agentDec = agent.ApprovalAllowAlways
+		journalDec = harness.LegacyApprovalAllowAlways
+		harnessDec = harness.ApprovalAllowAlways
 	case "denied":
-		agentDec = agent.ApprovalDeny
+		journalDec = harness.LegacyApprovalDeny
+		harnessDec = harness.ApprovalDeny
 		approvedBool = false
 	}
 
-	e.mu.Lock()
-	var target *Approval
-	for _, a := range e.approvals {
-		if a.ID == approvalID || (a.HookApprovalID != "" && a.HookApprovalID == approvalID) {
-			target = a
-			break
+	findTarget := func() *Approval {
+		for _, a := range e.approvals {
+			if a.ID == approvalID {
+				return a
+			}
 		}
+		return nil
 	}
+
+	e.mu.Lock()
+	target := findTarget()
 	if target == nil {
 		e.mu.Unlock()
 		return Approval{}, ErrApprovalNotFound
@@ -1838,6 +1959,59 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	if target.Decision != "" {
 		e.mu.Unlock()
 		return Approval{}, ErrApprovalResolved
+	}
+	var (
+		interactionAdapter harness.Adapter
+		interactionRef     *harness.InteractionRef
+		journalHandle      *journalRunHandle
+	)
+	if target.interactionAdapter != nil && target.interactionRef != nil {
+		interactionAdapter = target.interactionAdapter
+		ref := *target.interactionRef
+		interactionRef = &ref
+	}
+	if run := e.activeRuns[target.ThreadID]; run != nil && run.journalHandle != nil {
+		journalHandle = run.journalHandle
+	}
+	if interactionAdapter != nil && interactionRef != nil {
+		e.resolvingRefs[*interactionRef] = true
+		e.mu.Unlock()
+		status, resolveErr := interactionAdapter.ResolveInteraction(context.Background(), *interactionRef, harness.InteractionResponse{
+			Approval: &harness.ApprovalResponse{Decision: harnessDec},
+		})
+		e.mu.Lock()
+		delete(e.resolvingRefs, *interactionRef)
+		if resolveErr != nil {
+			e.mu.Unlock()
+			return Approval{}, resolveErr
+		}
+		switch status {
+		case harness.ResolutionAccepted, harness.ResolutionAlreadyResolved:
+		case harness.ResolutionNotFound:
+			prevApprovals := cloneApprovalsForRollback(e.approvals)
+			persistSnap := e.snapshotPersistLocked()
+			e.approvals = slices.DeleteFunc(slices.Clone(e.approvals), func(a *Approval) bool { return a != nil && a.ID == approvalID })
+			if err := e.persistLocked(); err != nil {
+				e.approvals = prevApprovals
+				e.restorePersistLocked(persistSnap)
+				e.mu.Unlock()
+				return Approval{}, wrapPersistFailure(err)
+			}
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalNotFound
+		default:
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalNotFound
+		}
+		target = findTarget()
+		if target == nil {
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalNotFound
+		}
+		if target.Decision != "" {
+			e.mu.Unlock()
+			return Approval{}, ErrApprovalResolved
+		}
 	}
 	persistSnap := e.snapshotPersistLocked()
 	prevDecision := target.Decision
@@ -1848,16 +2022,11 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	}
 	target.Decision = norm
 	threadID := target.ThreadID
-	hookID := target.HookApprovalID
-	if hookID == "" {
-		hookID = approvalID
-	}
-	var handle *agent.RunHandle
-	if run := e.activeRuns[threadID]; run != nil {
-		handle = run.handle
-	}
-	hs := e.hookServer
 	resolved := *target
+	deliveryApprovalID := target.ID
+	if deliveryApprovalID == "" {
+		deliveryApprovalID = approvalID
+	}
 	outcome := "approved"
 	if norm == "denied" {
 		outcome = "denied"
@@ -1931,10 +2100,9 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	thSnap := e.findThreadSnapshotLocked(threadID)
 	e.mu.Unlock()
 
-	// Deliver decision to interactive runner first, then loopback hook server.
-	if handle == nil || !handle.ResolveApproval(approvalID, agentDec) {
-		if hs != nil {
-			hs.ResolveApproval(hookID, approvedBool)
+	if interactionAdapter == nil || interactionRef == nil {
+		if journalHandle != nil {
+			_ = journalHandle.ResolveApproval(deliveryApprovalID, journalDec)
 		}
 	}
 
@@ -2141,121 +2309,10 @@ func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PR
 // Internal Event & Hook Wiring
 // =========================================================================
 
-func (e *Engine) handleHookEvent(ev agent.HookEvent) {
-	resolveDeny := func() {
-		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
-		// called; always resolve denial on early returns so the CLI hook never deadlocks.
-		if !ev.Blocking || ev.ApprovalID == "" {
-			return
-		}
-		e.mu.RLock()
-		hs := e.hookServer
-		e.mu.RUnlock()
-		if hs != nil {
-			hs.ResolveApproval(ev.ApprovalID, false)
-		}
+func (e *Engine) registerApprovalWithInteraction(threadID, assistantID, approvalID, toolName, command, toolID string, ref *harness.InteractionRef, adapter harness.Adapter) bool {
+	if approvalID == "" && ref != nil {
+		approvalID = ref.ID
 	}
-	switch {
-	case strings.EqualFold(ev.EventName, "PreToolUse"):
-		e.mu.RLock()
-		hasThread := e.findThreadLocked(ev.ThreadID) != nil
-		fb := e.hookFallback
-		e.mu.RUnlock()
-		if fb != nil && (ev.SessionToken != "" || !hasThread) && fb(ev) {
-			return
-		}
-		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command, "") {
-			resolveDeny()
-		}
-	case strings.EqualFold(ev.EventName, "Stop"):
-		e.mu.Lock()
-		hasThread := e.findThreadLocked(ev.ThreadID) != nil
-		activeRun := e.activeRuns[ev.ThreadID] != nil
-		fb := e.hookFallback
-		var stopNotify *ThreadNotification
-		persistFailed := false
-		if hasThread && !activeRun {
-			th := e.findThreadLocked(ev.ThreadID)
-			threadSnap := cloneThreadForRollback(th)
-			th.Status = "ready"
-			th.Unread = true
-			if ev.Message != "" {
-				th.Snippet = ev.Message
-			}
-			th.UpdatedAt = time.Now().UTC()
-			if err := e.commitThreadLocked(th, threadSnap, false); err != nil {
-				persistFailed = true
-			} else {
-				thSnap := cloneThread(th, false)
-				var latest Message
-				for i := len(th.Messages) - 1; i >= 0; i-- {
-					if th.Messages[i].Role != "user" {
-						latest = cloneNotificationMessage(th.Messages[i])
-						break
-					}
-				}
-				if notifier := e.notifier; notifier != nil {
-					stopNotify = &ThreadNotification{
-						Kind:    ThreadNotificationCompleted,
-						Thread:  thSnap,
-						Message: latest,
-					}
-				}
-			}
-		}
-		runCount, pendCount := e.countsLocked()
-		notifier := e.notifier
-		thSnap := e.findThreadSnapshotLocked(ev.ThreadID)
-		e.mu.Unlock()
-		if persistFailed {
-			return
-		}
-		if activeRun {
-			// The stream runner owns completion while it still has a live turn,
-			// but desktop TUI session tokens still need their sidecar sync.
-			if ev.SessionToken != "" && fb != nil {
-				fb(ev)
-			}
-			return
-		}
-		if !hasThread {
-			if fb != nil && fb(ev) {
-				return
-			}
-		} else if ev.SessionToken != "" && fb != nil {
-			fb(ev)
-		}
-		if thSnap != nil {
-			e.deltas.flushThread(thSnap.ID)
-			e.publishEvent("thread.status", map[string]any{
-				"thread_id": thSnap.ID,
-				"status":    thSnap.Status,
-				"snippet":   thSnap.Snippet,
-			})
-			e.publishEvent("thread.finished", map[string]any{
-				"thread_id": thSnap.ID,
-				"status":    thSnap.Status,
-				"snippet":   thSnap.Snippet,
-			})
-			if notifier != nil {
-				notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
-			}
-		}
-		if stopNotify != nil && notifier != nil {
-			notifier.OnThreadNotification(*stopNotify)
-		}
-	default:
-		e.mu.RLock()
-		fb := e.hookFallback
-		e.mu.RUnlock()
-		if fb != nil && fb(ev) {
-			return
-		}
-		resolveDeny()
-	}
-}
-
-func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command, toolID string) bool {
 	if approvalID == "" {
 		approvalID = "appr-" + randomHex(4)
 	}
@@ -2273,7 +2330,7 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 		return false
 	}
 	th := e.findThreadLocked(threadID)
-	repoName, branch, relPath, provider := "cove", "main", ".", "claude"
+	repoName, branch, relPath, provider := "cove", "main", ".", ""
 	var thSnap *Thread
 	var threadSnap Thread
 	prevApprovals := cloneApprovalsForRollback(e.approvals)
@@ -2292,9 +2349,13 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 		th.UpdatedAt = time.Now().UTC()
 	}
 
+	runMessageID := assistantID
 	messageID := assistantID
-	if messageID == "" {
-		if run := e.activeRuns[threadID]; run != nil {
+	if run := e.activeRuns[threadID]; run != nil {
+		if runMessageID == "" {
+			runMessageID = run.messageID
+		}
+		if messageID == "" {
 			messageID = run.messageID
 		}
 	}
@@ -2313,6 +2374,12 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 		CreatedAt:            time.Now().UTC(),
 		MessageID:            messageID,
 		ToolID:               toolID,
+		runMessageID:         runMessageID,
+	}
+	if ref != nil {
+		copied := *ref
+		ap.interactionRef = &copied
+		ap.interactionAdapter = adapter
 	}
 	e.approvals = append([]*Approval{ap}, e.approvals...)
 	if th != nil {
@@ -2349,32 +2416,68 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 	return true
 }
 
-func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
-	if ev.Kind == agent.EventApproval {
-		// Real stream/ACP producers populate ApprovalHeadline and ApprovalParams
-		// rather than ToolLabel/ToolCommand, so extract both before falling back.
-		toolName := strings.TrimSpace(ev.ToolLabel)
-		cmd := strings.TrimSpace(ev.ToolCommand)
-		for _, p := range ev.ApprovalParams {
-			k := strings.ToLower(strings.TrimSpace(p.Key))
-			v := strings.TrimSpace(p.Value)
-			if v == "" {
-				continue
-			}
-			if toolName == "" && k == "tool" {
-				toolName = v
-			}
-			if cmd == "" && (k == "command" || k == "cmd") {
-				cmd = v
-			}
+func approvalToolAndCommand(req harness.ApprovalRequest) (toolName, cmd string) {
+	toolName = strings.TrimSpace(req.Headline)
+	cmd = strings.TrimSpace(req.Headline)
+	foundTool := false
+	foundCmd := false
+	for _, param := range req.Params {
+		key := strings.ToLower(strings.TrimSpace(param.Key))
+		value := strings.TrimSpace(param.Value)
+		if value == "" {
+			continue
 		}
-		if toolName == "" {
-			toolName = strings.TrimSpace(ev.ToolKind)
+		if key == "tool" && !foundTool {
+			toolName = value
+			foundTool = true
 		}
-		if cmd == "" {
-			cmd = strings.TrimSpace(ev.ApprovalHeadline)
+		if (key == "command" || key == "cmd") && !foundCmd {
+			cmd = value
+			foundCmd = true
 		}
-		e.registerApproval(threadID, assistantID, ev.ApprovalID, toolName, cmd, ev.ToolID)
+	}
+	if !foundTool && strings.TrimSpace(req.Headline) == "" {
+		toolName = ""
+	}
+	return toolName, cmd
+}
+
+func sessionTitleText(raw string) string {
+	title := strings.Join(strings.Fields(raw), " ")
+	if len([]rune(title)) <= 48 {
+		return title
+	}
+	return string([]rune(title)[:48]) + "…"
+}
+
+func (e *Engine) applyEngineEvent(threadID, assistantID string, ev harness.Event) {
+	if requested, ok := ev.(harness.InteractionRequested); ok && requested.Request.Kind == harness.InteractionApproval && requested.Request.Approval != nil {
+		req := requested.Request
+		toolName, cmd := approvalToolAndCommand(*req.Approval)
+		var adapter harness.Adapter
+		var journalBacked bool
+		e.mu.RLock()
+		if run := e.activeRuns[threadID]; run != nil {
+			adapter = run.adapter
+			journalBacked = run.journal != nil
+		}
+		e.mu.RUnlock()
+		if journalBacked {
+			adapter = nil
+		}
+		ref := req.Ref
+		registered := e.registerApprovalWithInteraction(threadID, assistantID, ref.ID, toolName, cmd, req.Approval.ToolID, &ref, adapter)
+		if !registered && adapter != nil {
+			// Never leave an adapter approval request hanging when canonical
+			// registration fails (for example after Engine close).
+			go rejectOutOfBandInteraction(func(response harness.InteractionResponse) (harness.ResolutionStatus, error) {
+				return adapter.ResolveInteraction(context.Background(), ref, response)
+			}, req)
+		}
+		return
+	}
+	if closed, ok := ev.(harness.InteractionClosed); ok {
+		e.applyInteractionClosed(closed.Ref)
 		return
 	}
 
@@ -2385,6 +2488,10 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		return
 	}
 	th := e.findThreadLocked(threadID)
+	if th == nil || len(th.Messages) == 0 {
+		e.mu.Unlock()
+		return
+	}
 	msg := &th.Messages[len(th.Messages)-1]
 	threadSnap := cloneThreadForRollback(th)
 
@@ -2394,9 +2501,9 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	var (
 		planHook       []PlanStep
 		planHookSet    bool
-		tasksHook      []agent.BackgroundTask
+		tasksHook      []harness.BackgroundTask
 		tasksSet       bool
-		goalHook       *agent.Goal
+		goalHook       *harness.Goal
 		goalHookErr    string
 		goalHookSet    bool
 		toolHook       ToolCall
@@ -2404,19 +2511,22 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		questionNotify *Questionnaire
 	)
 
-	switch ev.Kind {
-	case agent.EventSession:
-		if ev.SessionID != "" && applyThreadSessionLocked(th, ev.SessionID, false) {
+	switch typed := ev.(type) {
+	case harness.SessionBound:
+		if typed.Session.ID != "" && applyThreadSessionLocked(th, typed.Session.ID, false) {
 			persistIndex = true
 			pubKind = "thread.updated"
 			pubPayload = map[string]string{"thread_id": threadID}
 		}
-	case agent.EventSessionConfig:
-		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
-			changed := applyThreadSessionConfigLocked(e, th, *ev.SessionConfig)
+	case harness.SessionConfigChanged:
+		sessionMatches := typed.Session.ID == th.SessionID
+		if typed.Session.ID == "" && th.SessionID == "" {
+			sessionMatches = true
+		}
+		if sessionMatches {
+			changed := applyThreadSessionConfigLocked(e, th, typed)
 			msgDirty := false
-			if ev.SessionConfig.ContextWindow != nil && NormalizeProvider(th.Provider) == agent.ProviderCodeBuddy &&
-				msg.Usage != nil && th.ContextWindow > 0 && msg.Usage.ContextWindow != th.ContextWindow {
+			if typed.ContextWindow != nil && msg.Usage != nil && th.ContextWindow > 0 && msg.Usage.ContextWindow != th.ContextWindow {
 				msg.Usage.ContextWindow = th.ContextWindow
 				msgDirty = true
 				changed = true
@@ -2430,92 +2540,120 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 				pubPayload = map[string]string{"thread_id": threadID}
 			}
 		}
-	case agent.EventCommands:
-		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
-		e.recordCachedCommandsLocked(th.Provider, th.WorktreePath, ev.Commands)
+	case harness.CommandsChanged:
+		commands := slashCommandsFromHarness(typed.Commands)
+		th.AvailableCommands = append([]harness.SlashCommand{}, commands...)
+		e.recordCachedCommandsLocked(th.Provider, th.WorktreePath, commands)
 		persistIndex = true
 		pubKind = "thread.updated"
 		pubPayload = map[string]string{"thread_id": threadID}
-	case agent.EventUsage:
-		if ev.Usage != nil {
-			ctxUsed := ev.Usage.ContextUsed
-			ctxWin := ev.Usage.ContextWindow
-			if ctxWin == 0 && NormalizeProvider(th.Provider) == agent.ProviderCodeBuddy && th.ContextOptions != nil {
-				ctxWin = th.ContextWindow
+	case harness.UsageUpdated:
+		usage := typed.Usage
+		ctxUsed := usage.ContextUsed
+		ctxWin := usage.ContextWindow
+		if ctxWin == 0 && th.ContextWindow > 0 {
+			ctxWin = th.ContextWindow
+		}
+		if msg.Usage != nil {
+			if ctxUsed == 0 {
+				ctxUsed = msg.Usage.ContextUsed
 			}
-			if msg.Usage != nil {
-				if ctxUsed == 0 {
-					ctxUsed = msg.Usage.ContextUsed
-				}
-				if ctxWin == 0 {
-					ctxWin = msg.Usage.ContextWindow
-				}
+			if ctxWin == 0 {
+				ctxWin = msg.Usage.ContextWindow
 			}
-			msg.Usage = &config.SavedUsage{
-				InputTokens:    ev.Usage.InputTokens,
-				OutputTokens:   ev.Usage.OutputTokens,
-				CachedTokens:   ev.Usage.CachedTokens,
-				ThinkingTokens: ev.Usage.ThinkingTokens,
-				TotalTokens:    ev.Usage.TotalTokens,
-				ContextUsed:    ctxUsed,
-				ContextWindow:  ctxWin,
-				CostUSD:        ev.Usage.CostUSD,
-			}
-			if ctxUsed > 0 {
-				th.ContextUsed = ctxUsed
-			}
-			if ctxWin > 0 {
-				th.ContextWindow = ctxWin
-			}
+		}
+		msg.Usage = &config.SavedUsage{
+			InputTokens:    usage.InputTokens,
+			OutputTokens:   usage.OutputTokens,
+			CachedTokens:   usage.CachedTokens,
+			ThinkingTokens: usage.ThinkingTokens,
+			TotalTokens:    usage.TotalTokens,
+			ContextUsed:    ctxUsed,
+			ContextWindow:  ctxWin,
+			CostUSD:        usage.CostUSD,
+		}
+		if ctxUsed > 0 {
+			th.ContextUsed = ctxUsed
+		}
+		if ctxWin > 0 {
+			th.ContextWindow = ctxWin
+		}
+		pubKind = "thread.updated"
+		pubPayload = map[string]string{"thread_id": threadID}
+	case harness.SuggestionsUpdated:
+		if len(typed.Suggestions) > 0 {
+			msg.Suggestions = slices.Clone(typed.Suggestions)
 			pubKind = "thread.updated"
 			pubPayload = map[string]string{"thread_id": threadID}
 		}
-	case agent.EventSuggestions:
-		if len(ev.Suggestions) > 0 {
-			msg.Suggestions = slices.Clone(ev.Suggestions)
-			pubKind = "thread.updated"
-			pubPayload = map[string]string{"thread_id": threadID}
-		}
-	case agent.EventBackgroundTasks:
-		th.Tasks = slices.Clone(ev.Tasks)
+	case harness.BackgroundTasksChanged:
+		th.Tasks = slices.Clone(typed.Tasks)
 		tasksHook = slices.Clone(th.Tasks)
 		tasksSet = true
 		pubKind = "thread.updated"
 		pubPayload = map[string]string{"thread_id": threadID}
-	case agent.EventSessionInfo:
-		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
-			th.Title = title
-			persistIndex = true
-			if th.customTitle == "" {
-				pubKind = "thread.updated"
+	case harness.SessionInfo:
+		sessionMatches := typed.Session == nil || typed.Session.ID == "" || typed.Session.ID == th.SessionID
+		if sessionMatches {
+			if title := sessionTitleText(typed.Title); title != "" && title != th.Title {
+				th.Title = title
+				persistIndex = true
+				if th.customTitle == "" {
+					pubKind = "thread.updated"
+					pubPayload = map[string]string{"thread_id": threadID}
+				}
+			}
+		}
+	case harness.ReasoningDelta:
+		if run.applyReasoning(msg, typed) {
+			pubKind = "message.thinking"
+			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": strings.TrimSpace(typed.Text)}
+		}
+	case harness.TextDelta:
+		run.applyText(msg, typed)
+		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
+		pubKind = "message.delta"
+		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": typed.Text}
+	case harness.InteractionRequested:
+		req := typed.Request
+		if req.Kind == harness.InteractionQuestion && req.Question != nil {
+			var ref *harness.InteractionRef
+			if req.Ref.ID != "" {
+				copied := req.Ref
+				ref = &copied
+			}
+			adapter := run.adapter
+			if run.journal != nil {
+				// Journal runs keep their detached control seam (#68 migrates it).
+				adapter = nil
+			}
+			if adapter == nil && run.journal == nil && req.Ref.Harness != "" {
+				if resolved, err := e.resolveHarness(string(req.Ref.Harness)); err == nil {
+					adapter = resolved
+				}
+			}
+			var journalResponder harness.QuestionResponder
+			if adapter == nil && ref != nil && run.journalQuestions != nil {
+				journalResponder = run.journalQuestions[ref.ID]
+				if journalResponder == nil {
+					journalResponder = run.journalQuestions[req.Ref.ID]
+				}
+			}
+			q, added := e.applyQuestionRequestLocked(th, msg, req.Question, ref, adapter, journalResponder, "", len(msg.Text))
+			if added {
+				questionNotify = &q
+				th.Unread = true
+				persistTranscript = true
+				persistIndex = true
+			}
+			if len(req.Question.Items) > 0 {
+				pubKind = "question.updated"
 				pubPayload = map[string]string{"thread_id": threadID}
 			}
 		}
-	case agent.EventThinking:
-		if run.applyReasoning(msg, ev) {
-			pubKind = "message.thinking"
-			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": strings.TrimSpace(ev.Text)}
-		}
-	case agent.EventText:
-		run.applyText(msg, ev)
-		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
-		pubKind = "message.delta"
-		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
-	case agent.EventQuestions:
-		q, added := e.applyQuestionLocked(th, msg, ev)
-		if len(ev.Questions) > 0 {
-			if added {
-				questionNotify = &q
-			}
-			th.Unread = true
-			persistTranscript = true
-			persistIndex = true
-		}
-		pubKind = "question.updated"
-		pubPayload = map[string]string{"thread_id": threadID}
-	case agent.EventPlan:
-		steps := make([]PlanStep, 0, len(ev.PlanSteps))
-		for i, st := range ev.PlanSteps {
+	case harness.PlanUpdated:
+		steps := make([]PlanStep, 0, len(typed.Steps))
+		for i, st := range typed.Steps {
 			steps = append(steps, PlanStep{
 				ID:     fmt.Sprintf("step-%d", i+1),
 				Title:  st.Title,
@@ -2527,46 +2665,46 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		planHookSet = true
 		pubKind = "message.plan"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "plan_steps": steps}
-	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
-		if tool, ok := run.applyTool(msg, ev); ok {
-			switch ev.Kind {
-			case agent.EventToolStart:
+	case harness.ToolEvent:
+		if tool, ok := run.applyTool(msg, typed); ok {
+			switch typed.Phase {
+			case harness.ToolStarted:
 				th.Snippet = "执行 " + truncate(tool.Label, 48)
 				pubKind = "tool.started"
-			case agent.EventToolUpdate:
+			case harness.ToolUpdated:
 				pubKind = "tool.updated"
-			case agent.EventToolEnd:
+			case harness.ToolFinished:
 				pubKind = "tool.finished"
 				toolHook = tool
 				toolHookSet = true
 			}
 			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": tool}
 		}
-	case agent.EventToolDiscard:
-		msg.Tools = slices.DeleteFunc(msg.Tools, func(tool ToolCall) bool { return tool.ID == ev.ToolID })
+	case harness.ToolDiscarded:
+		msg.Tools = slices.DeleteFunc(msg.Tools, func(tool ToolCall) bool { return tool.ID == typed.ID })
 		pubKind = "thread.updated"
 		pubPayload = map[string]string{"thread_id": threadID}
-	case agent.EventStatus:
-		label := strings.TrimSpace(ev.Text)
-		if ev.StatusKey != "" {
-			label = i18n.Tf(e.prefs.Locale, ev.StatusKey, ev.StatusArgs)
+	case harness.StatusNote:
+		label := strings.TrimSpace(typed.Text)
+		if typed.Key != "" {
+			label = i18n.Tf(e.prefs.Locale, typed.Key, typed.Args)
 		}
 		if label != "" {
-			run.appendActivity(msg, ToolCall{ID: "status-" + randomHex(6), Kind: "status", Label: label, Output: ev.ToolDetail})
+			run.appendActivity(msg, ToolCall{ID: "status-" + randomHex(6), Kind: "status", Label: label, Output: typed.Detail})
 			pubKind = "thread.updated"
 			pubPayload = map[string]string{"thread_id": threadID}
 		}
-	case agent.EventGoal:
-		if ev.SessionID != "" && ev.SessionID == th.SessionID {
+	case harness.GoalChanged:
+		if typed.Session != nil && typed.Session.ID != "" && typed.Session.ID == th.SessionID {
 			goalHookSet = true
-			goalHookErr = ev.Err
-			if ev.Goal != nil {
-				copy := agent.Goal(*ev.Goal)
+			goalHookErr = typed.Err
+			if typed.Goal != nil {
+				copy := *typed.Goal
 				goalHook = &copy
 			}
 			var next *config.SavedGoal
-			if ev.Goal != nil {
-				cp := config.SavedGoal(*ev.Goal)
+			if typed.Goal != nil {
+				cp := config.SavedGoal(*typed.Goal)
 				next = &cp
 			}
 			if applyThreadGoalLocked(th, next) {
@@ -2575,50 +2713,13 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 				pubPayload = map[string]string{"thread_id": threadID}
 			}
 		}
-	case agent.EventGoalFallback:
-		run.outcome = agent.TurnFailed
+	case harness.GoalUnsupported:
+		run.outcome = harness.OutcomeFailed
 		fallback := i18n.T(e.prefs.Locale, "goal.tuiOnly")
 		msg.Text = fallback
 		th.Snippet = truncate(fallback, 64)
 		pubKind = "message.delta"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": fallback}
-	case agent.EventDone:
-		if ev.Outcome != "" || run.outcome == "" {
-			run.outcome = ev.Outcome
-		}
-		if strings.TrimSpace(ev.Text) != "" {
-			run.reason = strings.TrimSpace(ev.Text)
-		}
-		msg.Outcome = string(run.outcome)
-	case agent.EventError:
-		if ev.Outcome != "" {
-			run.outcome = ev.Outcome
-		} else if run.outcome == "" {
-			run.outcome = agent.TurnFailed
-		}
-		if strings.TrimSpace(ev.Err) != "" {
-			run.errText = strings.TrimSpace(ev.Err)
-		}
-		msg.Outcome = string(run.outcome)
-		msg.IsStreaming = false
-		// Decline any pending blocking question responders before clearing
-		// msg.Questions so provider RPCs never hang after an error.
-		removedQuestions := slices.Clone(msg.Questions)
-		cancelPendingQuestions(removedQuestions)
-		msg.Questions = nil
-		if len(removedQuestions) > 0 {
-			e.recordSkippedQuestionsLocked(threadID, msg, removedQuestions)
-		}
-		if ev.Err != "" {
-			if msg.Text != "" {
-				msg.Text += "\n\n"
-			}
-			msg.Text += "Error: " + ev.Err
-		}
-		th.Status = "ready"
-		th.Snippet = "执行失败: " + truncate(ev.Err, 48)
-		pubKind = "thread.error"
-		pubPayload = map[string]any{"thread_id": threadID, "error": ev.Err}
 	}
 	th.UpdatedAt = time.Now().UTC()
 	if persistTranscript || persistIndex {
@@ -2645,7 +2746,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	e.mu.Unlock()
 
 	if evObs != nil {
-		evObs(threadID, assistantID, cloneAgentEvent(ev))
+		evObs(threadID, assistantID, cloneHarnessEvent(ev))
 	}
 	if planHookSet && planObs != nil {
 		planObs(threadID, assistantID, slices.Clone(planHook))
@@ -2654,7 +2755,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		tasksObs(threadID, slices.Clone(tasksHook))
 	}
 	if goalHookSet && goalObs != nil {
-		var copy *agent.Goal
+		var copy *harness.Goal
 		if goalHook != nil {
 			g := *goalHook
 			copy = &g
@@ -2688,6 +2789,256 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	}
 }
 
+func (e *Engine) applyInteractionClosed(ref harness.InteractionRef) {
+	if ref.ID == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.interactionResolvingLocked(ref) {
+		e.mu.Unlock()
+		return
+	}
+	var (
+		th             *Thread
+		changed        bool
+		persistIndex   bool
+		messageID      string
+		publishKind    string
+		publishPayload any
+	)
+	for _, candidate := range e.threads {
+		if candidate == nil {
+			continue
+		}
+		for mi := range candidate.Messages {
+			msg := &candidate.Messages[mi]
+			idx := -1
+			for i, q := range msg.Questions {
+				if q.Async {
+					// Non-blocking follow-up items stay actionable until the next
+					// user prompt even after the originating turn closes.
+					continue
+				}
+				if q.interactionRef != nil && *q.interactionRef == ref {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				continue
+			}
+			q := msg.Questions[idx]
+			cancelPendingQuestions([]Questionnaire{q})
+			threadSnap := cloneThreadForRollback(candidate)
+			msg.Questions = slices.Delete(slices.Clone(msg.Questions), idx, idx+1)
+			appendSkippedQuestions(msg, []Questionnaire{q})
+			if !msg.hasPendingQuestion() && candidate.Status == "waiting" && !e.hasPendingApprovalLocked(candidate.ID) {
+				if e.activeRuns[candidate.ID] != nil {
+					candidate.Status = "running"
+				} else {
+					candidate.Status = "ready"
+				}
+			}
+			candidate.UpdatedAt = time.Now().UTC()
+			if err := e.commitThreadLocked(candidate, threadSnap, true); err != nil {
+				e.mu.Unlock()
+				return
+			}
+			e.bumpMessageRevision(candidate.ID, msg.ID)
+			th = candidate
+			changed = true
+			messageID = msg.ID
+			publishKind = "question.resolved"
+			publishPayload = map[string]string{"thread_id": candidate.ID}
+			goto questionClosed
+		}
+	}
+questionClosed:
+	_ = messageID
+	if !changed {
+		// Pending approvals are removed when the adapter closes an unresolved
+		// interaction (for example at turn completion/cancellation).
+		for i, a := range e.approvals {
+			if a.interactionRef != nil && *a.interactionRef == ref && a.Decision == "" {
+				prevApprovals := cloneApprovalsForRollback(e.approvals)
+				persistSnap := e.snapshotPersistLocked()
+				e.approvals = append(append([]*Approval{}, e.approvals[:i]...), e.approvals[i+1:]...)
+				th = e.findThreadLocked(a.ThreadID)
+				var threadSnap Thread
+				if th != nil {
+					threadSnap = cloneThreadForRollback(th)
+					if th.Status == "waiting" && !e.hasPendingApprovalLocked(th.ID) &&
+						!(len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion()) {
+						if e.activeRuns[th.ID] != nil {
+							th.Status = "running"
+						} else {
+							th.Status = "ready"
+						}
+						th.UpdatedAt = time.Now().UTC()
+					}
+				}
+				var persistErr error
+				if th != nil {
+					persistErr = e.commitThreadLocked(th, threadSnap, false)
+				} else {
+					persistErr = e.persistLocked()
+				}
+				if persistErr != nil {
+					e.approvals = prevApprovals
+					e.restorePersistLocked(persistSnap)
+				} else {
+					changed = true
+					persistIndex = true
+					publishKind = "thread.updated"
+					publishPayload = map[string]string{"thread_id": a.ThreadID}
+				}
+				break
+			}
+		}
+	}
+	_ = persistIndex
+	var thSnap *Thread
+	if changed && th != nil {
+		thSnap = e.findThreadSnapshotLocked(th.ID)
+		runCount, pendCount := e.countsLocked()
+		notifier := e.notifier
+		e.mu.Unlock()
+		if publishKind != "" {
+			e.publishEvent(publishKind, publishPayload)
+		}
+		if thSnap != nil && notifier != nil {
+			notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
+		}
+		return
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) applyCompletion(threadID, assistantID string, run *activeRun, completion harness.Completion) {
+	e.mu.Lock()
+	if e.activeRuns[threadID] != run {
+		e.mu.Unlock()
+		return
+	}
+	th := e.findThreadLocked(threadID)
+	if th == nil || len(th.Messages) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	msg := &th.Messages[len(th.Messages)-1]
+	if msg.ID != assistantID {
+		e.mu.Unlock()
+		return
+	}
+	var publishKind string
+	var publishPayload any
+	var cancelQuestions []Questionnaire
+	switch completion.Outcome {
+	case harness.OutcomeFailed:
+		run.outcome = harness.OutcomeFailed
+		errText := firstNonEmptyStr(completion.Err, completion.Reason)
+		if errText == "" {
+			errText = "agent turn failed"
+		}
+		run.errText = errText
+		cancelQuestions = e.applyFailureLocked(threadID, th, msg)
+		if strings.TrimSpace(errText) != "" {
+			if msg.Text != "" {
+				msg.Text += "\n\n"
+			}
+			msg.Text += "Error: " + errText
+		}
+		th.Snippet = "执行失败: " + truncate(errText, 48)
+		publishKind = "thread.error"
+		publishPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "error": errText}
+	case harness.OutcomeCancelled:
+		if run.outcome == "" {
+			run.outcome = harness.OutcomeCancelled
+		}
+		if completion.Reason != "" {
+			run.reason = strings.TrimSpace(completion.Reason)
+		}
+		if msg.Outcome == "" {
+			msg.Outcome = string(run.outcome)
+		}
+	case harness.OutcomeInterrupted:
+		if run.outcome == "" {
+			run.outcome = harness.OutcomeInterrupted
+		}
+		if completion.Reason != "" {
+			run.reason = strings.TrimSpace(completion.Reason)
+		}
+		if msg.Outcome == "" {
+			msg.Outcome = string(run.outcome)
+		}
+	default:
+		if run.outcome == "" {
+			if completion.Reason != "" {
+				run.reason = strings.TrimSpace(completion.Reason)
+			}
+		} else if msg.Outcome == "" {
+			msg.Outcome = string(run.outcome)
+		}
+	}
+	th.UpdatedAt = time.Now().UTC()
+	if publishKind == "thread.error" {
+		e.bumpMessageRevision(threadID, assistantID)
+	}
+	e.mu.Unlock()
+	cancelQuestionInteractions(cancelQuestions)
+	if publishKind != "" {
+		e.deltas.flushThread(threadID)
+		e.publishEvent(publishKind, publishPayload)
+	}
+}
+
+func (e *Engine) applyFailureLocked(threadID string, th *Thread, msg *Message) []Questionnaire {
+	msg.Outcome = string(harness.OutcomeFailed)
+	msg.IsStreaming = false
+	removedQuestions := slices.Clone(msg.Questions)
+	cancelPendingQuestions(removedQuestions)
+	msg.Questions = nil
+	if len(removedQuestions) > 0 {
+		e.recordSkippedQuestionsLocked(threadID, msg, removedQuestions)
+	}
+	th.Status = "ready"
+	return removedQuestions
+}
+
+func (e *Engine) applyTurnBeginError(threadID, assistantID string, err error) {
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	run := e.activeRuns[threadID]
+	if th == nil || len(th.Messages) == 0 || run == nil || run.messageID != assistantID {
+		e.mu.Unlock()
+		return
+	}
+	msg := &th.Messages[len(th.Messages)-1]
+	if msg.ID != assistantID {
+		e.mu.Unlock()
+		return
+	}
+	errText := "agent turn failed"
+	if err != nil {
+		errText = err.Error()
+	}
+	run.outcome = harness.OutcomeFailed
+	run.errText = errText
+	cancelQuestions := e.applyFailureLocked(threadID, th, msg)
+	if errText != "" {
+		if msg.Text != "" {
+			msg.Text += "\n\n"
+		}
+		msg.Text += "Error: " + errText
+	}
+	th.Snippet = "执行失败: " + truncate(errText, 48)
+	th.UpdatedAt = time.Now().UTC()
+	e.bumpMessageRevision(threadID, assistantID)
+	e.mu.Unlock()
+	cancelQuestionInteractions(cancelQuestions)
+	e.deltas.flushThread(threadID)
+	e.publishEvent("thread.error", map[string]any{"thread_id": threadID, "error": errText})
+}
 func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	e.mu.Lock()
 	if e.activeRuns[threadID] != run {
@@ -2703,6 +3054,8 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		return
 	}
 	threadSnap := cloneThreadForRollback(th)
+	prevApprovals := cloneApprovalsForRollback(e.approvals)
+	cleanupApprovals := e.clearRunApprovalsLocked(threadID, run.messageID)
 	// A failed or explicitly cancelled turn leaves its follow-ups paused.
 	advance := !e.closed && len(th.queue) > 0 && run.outcome == "" && th.Status == "running" && !e.hasPendingApprovalLocked(threadID)
 	message := &th.Messages[len(th.Messages)-1]
@@ -2739,6 +3092,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	if len(removedQuestions) > 0 {
 		appendSkippedQuestions(message, removedQuestions)
 	}
+	adapterQuestionsToCancel := slices.Clone(removedQuestions)
 	th.UpdatedAt = time.Now().UTC()
 	var (
 		next         queuedMessage
@@ -2755,13 +3109,13 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		th.queue = slices.Delete(th.queue, 0, 1)
 		hasNext = true
 	} else {
-		if run.outcome != agent.TurnCancelled {
+		if run.outcome != harness.OutcomeCancelled {
 			th.Unread = true
 			if notifier != nil {
 				var n ThreadNotification
 				if run.outcome == "" {
-					if parsed, ok := agent.ExtractQuestionPrompt(message.Text); ok &&
-						message.Role == "assistant" && NormalizeProvider(th.Provider) != agent.ProviderCodex {
+					if parsed, ok := harness.ExtractQuestionPrompt(message.Text); ok &&
+						message.Role == "assistant" {
 						q := Questionnaire{ID: message.ID + "-text", Items: parsed.Questions}
 						n = ThreadNotification{
 							Kind:     ThreadNotificationQuestion,
@@ -2781,7 +3135,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 					}
 				} else {
 					kind := ThreadNotificationFailed
-					if run.outcome == agent.TurnInterrupted {
+					if run.outcome == harness.OutcomeInterrupted {
 						kind = ThreadNotificationInterrupted
 					}
 					n = ThreadNotification{
@@ -2801,6 +3155,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	saveErr = e.commitThreadLocked(th, threadSnap, true)
 	if saveErr != nil {
 		e.activeRuns[threadID] = run
+		e.approvals = prevApprovals
 		e.mu.Unlock()
 		return
 	}
@@ -2808,6 +3163,8 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	thSnap = cloneThread(th, false)
 	runCount, pendCount = e.countsLocked()
 	e.mu.Unlock()
+	rejectCleanupApprovals(cleanupApprovals)
+	cancelQuestionInteractions(adapterQuestionsToCancel)
 
 	if advance {
 		// Finish the desktop turn hooks for the completed run before starting
@@ -2890,6 +3247,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 		})
 	}
 	for _, st := range p.Threads {
+		e.normalizeSavedThreadOptions(&st)
 		repoName := st.RepoID
 		for _, r := range e.repos {
 			if r.ID == st.RepoID {
@@ -2936,7 +3294,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 					Images:       slices.Clone(tl.Images),
 					ExitCode:     tl.ExitCode,
 					TextOffset:   tl.TextOffset,
-					Action:       agent.ToolAction(tl.Action),
+					Action:       harness.ToolAction(tl.Action),
 				})
 			}
 			var changedFiles []DiffFile
@@ -3063,7 +3421,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			ExternalID:        st.ExternalID,
 			ExternalUpdatedAt: st.ExternalUpdatedAt,
 			ExternalMsgCount:  st.ExternalMsgCount,
-			PermissionMode:    savedThreadMode(st),
+			PermissionMode:    harness.PermissionModeID(strings.TrimSpace(st.ModeKey)),
 			SessionID:         st.SessionID,
 			TUIStartedAt:      st.TUIStartedAt,
 			Unread:            st.Unread,
@@ -3377,7 +3735,7 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 			qm.QuotedFiles = slices.Clone(queued.input.QuotedFiles)
 		}
 		if qm.PermissionMode == "" && strings.TrimSpace(queued.input.PermissionMode) != "" {
-			qm.PermissionMode = ParsePermissionMode(queued.input.PermissionMode)
+			qm.PermissionMode = parseLegacyPermissionMode(queued.input.PermissionMode)
 		}
 		cp.QueuedMessages = append(cp.QueuedMessages, qm)
 	}
@@ -3423,68 +3781,17 @@ func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body st
 	return PRResult{Number: num, URL: urlStr}, nil
 }
 
-func NormalizeProvider(raw string) agent.Provider {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "codex":
-		return agent.ProviderCodex
-	case "antigravity", "agy":
-		return agent.ProviderAntigravity
-	case "opencode":
-		return agent.ProviderOpenCode
-	case "hermes":
-		return agent.ProviderHermes
-	case "zcode":
-		return agent.ProviderZCode
-	case "pi":
-		return agent.ProviderPi
-	case "grok":
-		return agent.ProviderGrok
-	case "mimocode", "mimo":
-		return agent.ProviderMiMoCode
-	case "kimi", "kimi-code", "kimicode":
-		return agent.ProviderKimi
-	case "dsh", "deepseek", "deepseek-harness":
-		return agent.ProviderDSH
-	case "droid", "factory", "factory-droid", "factorydroid":
-		return agent.ProviderDroid
-	case "ohmypi", "oh-my-pi", "oh my pi", "omp":
-		return agent.ProviderOhMyPi
-	case "codebuddy", "codebuddy-code", "cbc":
-		return agent.ProviderCodeBuddy
-	case "cursor", "cursor-agent", "cursor agent":
-		return agent.ProviderCursor
-	case "copilot", "github copilot", "github copilot cli", "github-copilot":
-		return agent.ProviderCopilot
-	case "qwen", "qwen code", "qwen-code", "qwencode":
-		return agent.ProviderQwen
-	case "kiro", "kiro-cli", "kiro cli":
-		return agent.ProviderKiro
-	case "cline":
-		return agent.ProviderCline
-	default:
-		return agent.ProviderClaude
-	}
-}
-
-func ParsePermissionMode(raw string) agent.PermissionMode {
+func parseLegacyPermissionMode(raw string) harness.PermissionModeID {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "auto_edit", "autoedit", "auto":
-		return agent.ModeAuto
+		return "auto"
 	case "plan_only", "plan":
-		return agent.ModePlan
+		return "plan"
 	case "ask":
-		return agent.ModeAsk
+		return "ask"
 	default:
-		return agent.PermissionMode(strings.TrimSpace(raw))
+		return harness.PermissionModeID(strings.TrimSpace(raw))
 	}
-}
-
-func savedThreadMode(thread config.SavedThread) agent.PermissionMode {
-	provider := NormalizeProvider(thread.Provider)
-	if thread.ModeKey != "" {
-		return agent.NormalizePermissionMode(provider, agent.PermissionMode(thread.ModeKey))
-	}
-	return agent.PermissionModeFromLegacyInt(provider, thread.Mode)
 }
 
 func normalizeDecision(raw string) string {

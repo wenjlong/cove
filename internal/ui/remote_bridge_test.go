@@ -274,7 +274,6 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 		<-runCtx.Done()
 	}
 	app.Runner = apRunner
-	app.Engine.SetRunner(apRunner)
 	apSendReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/threads/th-live-1/messages",
 		strings.NewReader(`{"text":"trigger approval"}`))
 	apSendReq.Header.Set("Authorization", "Bearer "+token)
@@ -913,7 +912,7 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	}
 	first.finish()
 	second := waitTurn()
-	wantMode := agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only"))
+	wantMode := agent.NormalizePermissionMode(agent.ProviderCodex, agent.ParsePermissionMode("plan_only"))
 	waitUntil(t, "queued follow-up drained into Engine turn", func() bool {
 		snap, err := eng.ThreadByID(created.ID)
 		return err == nil && len(snap.QueuedMessages) == 0 && snap.PermissionMode == wantMode && len(snap.Messages) >= 4
@@ -1078,7 +1077,7 @@ func TestDesktopThreadUnreadSync(t *testing.T) {
 	defer app.Close()
 	dir := t.TempDir()
 	app.PrefsPath = filepath.Join(dir, "preferences.json")
-	thread := &Thread{ID: "synthetic-thread", ModelID: "synthetic-model", Workspace: WorkspaceQuick}
+	thread := &Thread{ID: "synthetic-thread", Provider: ProviderCodex, ModelID: "synthetic-model", Workspace: WorkspaceQuick}
 	setTestThreads(app, thread)
 	auth, err := remote.NewAuthStore(filepath.Join(dir, "devices.json"))
 	if err != nil {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"cove/internal/agent"
+	"cove/internal/harness"
 )
 
 var ErrThreadBusy = errors.New("thread is busy")
@@ -68,7 +68,23 @@ func (e *Engine) stageMessageAttachments(in SendMessageInput) ([]StagedAttachmen
 	return attachments, cleanup, nil
 }
 
-func buildIncomingUserMessage(th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) Message {
+func (e *Engine) normalizedMessagePermission(ctx context.Context, th *Thread, raw string) (harness.PermissionModeID, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	adapter, err := resolveHarnessFromRegistry(e.harnesses, th.Provider)
+	if err != nil {
+		return "", err
+	}
+	mode, err := e.normalizePermissionInput(ctx, adapter, harness.CatalogScope{WorkspaceDir: th.WorktreePath}, raw)
+	if err != nil {
+		return "", err
+	}
+	return harness.PermissionModeID(mode), nil
+}
+
+func (e *Engine) buildIncomingUserMessage(ctx context.Context, th *Thread, text string, in SendMessageInput, attachments []StagedAttachment) (Message, error) {
 	text = strings.TrimSpace(text)
 	attachedSummary := strings.TrimSpace(in.AttachedSummary)
 	if attachedSummary == "" && len(attachments) > 0 {
@@ -80,17 +96,16 @@ func buildIncomingUserMessage(th *Thread, text string, in SendMessageInput, atta
 		}
 		attachedSummary = strings.Join(names, ", ")
 	}
+	permissionMode, err := e.normalizedMessagePermission(ctx, th, in.PermissionMode)
+	if err != nil {
+		return Message{}, err
+	}
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: attachedSummary,
-		PermissionMode:  ParsePermissionMode(in.PermissionMode),
-	}
-	if strings.TrimSpace(in.PermissionMode) != "" {
-		userMsg.PermissionMode = agent.NormalizePermissionMode(NormalizeProvider(th.Provider), userMsg.PermissionMode)
-	} else {
-		userMsg.PermissionMode = ""
+		PermissionMode:  permissionMode,
 	}
 	if in.Handoff != nil {
 		userMsg.HandoffFrom = in.Handoff.From
@@ -103,7 +118,7 @@ func buildIncomingUserMessage(th *Thread, text string, in SendMessageInput, atta
 			userMsg.AttachmentFiles = append(userMsg.AttachmentFiles, attachment.Path)
 		}
 	}
-	return userMsg
+	return userMsg, nil
 }
 
 func (e *Engine) validateEditableThreadLocked(th *Thread) error {
@@ -193,11 +208,11 @@ func (e *Engine) EditMessage(ctx context.Context, threadID, messageID string, in
 		e.mu.Unlock()
 		return Thread{}, errors.New("only the latest user message can be edited")
 	}
-	if e.runner == nil && journalForNewTurns(e.journal) == nil {
+	userMsg, err := e.buildIncomingUserMessage(ctx, th, text, sendIn, attachments)
+	if err != nil {
 		e.mu.Unlock()
-		return Thread{}, errors.New("agent CLI is unavailable")
+		return Thread{}, err
 	}
-	userMsg := buildIncomingUserMessage(th, text, sendIn, attachments)
 	origSnap := cloneThreadForRollback(th)
 	th.Messages = slices.Clone(th.Messages[:idx])
 	th.SessionID = ""
@@ -305,15 +320,15 @@ func (e *Engine) RetryMessage(ctx context.Context, threadID, messageID string, i
 		e.mu.Unlock()
 		return Thread{}, errors.New("only the latest user message can be retried")
 	}
-	if e.runner == nil && journalForNewTurns(e.journal) == nil {
-		e.mu.Unlock()
-		return Thread{}, errors.New("agent CLI is unavailable")
-	}
-	userMsg := buildIncomingUserMessage(th, text, SendMessageInput{
+	userMsg, err := e.buildIncomingUserMessage(ctx, th, text, SendMessageInput{
 		Text:            sendIn.Text,
 		AttachedSummary: sendIn.AttachedSummary,
 		PermissionMode:  sendIn.PermissionMode,
 	}, localAtts)
+	if err != nil {
+		e.mu.Unlock()
+		return Thread{}, err
+	}
 	// A retried prompt never repeats the original cross-agent switch marker.
 	userMsg.HandoffFrom, userMsg.HandoffTo = "", ""
 	startErr := e.startTurnLocked(ctx, th, userMsg, sendIn, localAtts, false, nil)

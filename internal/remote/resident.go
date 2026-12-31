@@ -105,6 +105,7 @@ type startup struct {
 	threads         []config.SavedThread
 	addr            string
 	manual          bool
+	hookPort        string
 	repos           []string
 	settings        SyncSettings
 }
@@ -117,7 +118,10 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		return nil, err
 	}
 	runs := newDesktopRuns(filepath.Join(client.root, "runs"), runner)
-	runs.hooks, err = agent.StartHookServer(opts.HookPort, runs.hook)
+	// The resident owns this loopback server for the detached desktop-run
+	// protocol (which still runs legacy agent.Runner requests). Engine turns
+	// use the registry-owned harness.HookTransport instead.
+	runs.hooks, err = agent.StartHookServer(init.hookPort, runs.hook)
 	if err != nil {
 		ln.Close()
 		lock.Close()

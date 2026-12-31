@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"cove/internal/agent"
-	"cove/internal/core"
 )
 
 // threadViewCache stores composed transient thread views keyed by canonical
@@ -193,6 +192,7 @@ func (a *App) syncThreadView(id string, force bool) *Thread {
 		return nil
 	}
 	th := applyEngineThreadHeader(cached, header)
+	a.refreshThreadGoalSupport(th)
 	sc.syncFromView(th)
 	a.syncThreadMessages(id, sc, th, force)
 	sc.syncFromView(th)
@@ -360,7 +360,7 @@ func (a *App) publishNewThread(th *Thread, in threadCreationInput) *Thread {
 		}
 		if in.Provider != "" && len(in.Permissions) == 0 {
 			if catalog := a.modeCatalog(Provider(in.Provider), a.creationWorkDir(in)); catalog != nil && len(catalog.modes) > 0 {
-				in.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(in.Provider), catalog.modes), a.t)
+				in.Permissions = convertPermissions(agent.WorkspacePermissions(agent.Provider(in.Provider), catalog.modes), a.t)
 			}
 		}
 		in.PreferEngine = a.Runner != nil || a.usingBackgroundClient()

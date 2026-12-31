@@ -1,137 +1,19 @@
-package agent
+package harness
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode/utf8"
 )
-
-// QuestionOption represents one selectable choice inside an agent questionnaire.
-type QuestionOption struct {
-	Number      int    `json:"number"`
-	Label       string `json:"label"`
-	LabelKey    string `json:"label_key,omitempty"`
-	Description string `json:"description"`
-	Recommended bool   `json:"recommended"`
-	Value       string `json:"-"` // Original label when the protocol expects it verbatim.
-}
-
-// QuestionItem represents a single clarifying question with selectable choices.
-type QuestionItem struct {
-	Prompt      string             `json:"prompt"`
-	MultiSelect bool               `json:"multi_select"`
-	Options     []QuestionOption   `json:"options"`
-	HasOther    bool               `json:"has_other"` // Suppresses the card's additional free-text option.
-	Required    bool               `json:"required"`
-	IsSecret    bool               `json:"is_secret,omitempty"`
-	Number      *QuestionNumber    `json:"number,omitempty"`
-	TextInput   *QuestionTextInput `json:"text_input,omitempty"`
-}
-
-type QuestionTextInput struct {
-	Placeholder string `json:"placeholder,omitempty"`
-	Prefill     string `json:"prefill,omitempty"`
-	Multiline   bool   `json:"multiline,omitempty"`
-}
-
-type QuestionNumber struct {
-	Integer bool     `json:"integer,omitempty"`
-	Minimum *float64 `json:"minimum,omitempty"`
-	Maximum *float64 `json:"maximum,omitempty"`
-}
-
-func (n QuestionNumber) Parse(text string) (any, bool) {
-	text = strings.TrimSpace(text)
-	if !json.Valid([]byte(text)) {
-		return nil, false
-	}
-	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) ||
-		(n.Minimum != nil && value < *n.Minimum) || (n.Maximum != nil && value > *n.Maximum) {
-		return nil, false
-	}
-	if n.Integer {
-		i, err := strconv.ParseInt(text, 10, 64)
-		return i, err == nil
-	}
-	return value, true
-}
-
-func yesNoOptions() []QuestionOption {
-	return []QuestionOption{
-		{Number: 1, Label: "Yes", LabelKey: "chat.questionYes"},
-		{Number: 2, Label: "No", LabelKey: "chat.questionNo"},
-	}
-}
-
-func questionPrompt(parts ...string) string {
-	var lines []string
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" && !slices.Contains(lines, part) {
-			lines = append(lines, part)
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-type QuestionAnswer struct {
-	Selected []int  `json:"selected"` // Zero-based positions in QuestionItem.Options.
-	Other    string `json:"other"`
-}
 
 // QuestionResponder belongs to the agent turn that emitted it. A nil answer
 // declines the request without granting any tool permission.
 type QuestionResponder interface {
 	Pending() bool
 	Reply([]QuestionAnswer) bool
-}
-
-type questionRequest struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	closed  atomic.Bool
-	prepare func([]QuestionAnswer) (any, bool)
-	out     chan any
-}
-
-func newQuestionRequest(ctx context.Context, prepare func([]QuestionAnswer) (any, bool), send func(any)) *questionRequest {
-	ctx, cancel := context.WithCancel(ctx)
-	q := &questionRequest{ctx: ctx, cancel: cancel, prepare: prepare, out: make(chan any, 1)}
-	go func() {
-		defer cancel()
-		select {
-		case response := <-q.out:
-			send(response)
-		case <-ctx.Done():
-		}
-	}()
-	return q
-}
-
-func (q *questionRequest) Pending() bool {
-	return q != nil && !q.closed.Load() && q.ctx.Err() == nil
-}
-
-func (q *questionRequest) Reply(answers []QuestionAnswer) bool {
-	if !q.Pending() {
-		return false
-	}
-	response, ok := q.prepare(answers)
-	return ok && q.offer(response)
-}
-
-func (q *questionRequest) offer(response any) bool {
-	if !q.Pending() || !q.closed.CompareAndSwap(false, true) {
-		return false
-	}
-	q.out <- response
-	return true
 }
 
 // QuestionPrompt holds a structured questionnaire extracted from an assistant
@@ -707,4 +589,39 @@ func FormatAsyncReply(items []QuestionItem, answers []QuestionAnswer) string {
 		}
 	}
 	return strings.Join(blocks, "\n\n")
+}
+
+func updateFenceState(line string, fenceChar *byte, fenceLen *int) {
+	spaces := 0
+	for spaces < len(line) && spaces < 4 && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces >= 4 || spaces >= len(line) {
+		return
+	}
+	rest := line[spaces:]
+	ch := rest[0]
+	if ch != '`' && ch != '~' {
+		return
+	}
+	n := 0
+	for n < len(rest) && rest[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return
+	}
+	tail := rest[n:]
+	if *fenceLen == 0 {
+		if ch == '`' && strings.ContainsRune(tail, '`') {
+			return
+		}
+		*fenceChar = ch
+		*fenceLen = n
+		return
+	}
+	if ch == *fenceChar && n >= *fenceLen && strings.Trim(tail, " \t") == "" {
+		*fenceChar = 0
+		*fenceLen = 0
+	}
 }

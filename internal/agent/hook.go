@@ -7,24 +7,19 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/harness"
 )
 
 // HookEvent is emitted by HookServer when a local agent invokes Cove's
-// loopback hook endpoint (PreToolUse, Notification, or Stop).
-type HookEvent struct {
-	ThreadID     string
-	EventName    string // "PreToolUse", "Notification", "Stop"
-	SessionID    string
-	SessionToken string
-	ToolName     string
-	Command      string
-	Message      string
-	ApprovalID   string
-	Blocking     bool
-}
+// loopback hook endpoint (PreToolUse, Notification, or Stop). The neutral
+// definition lives in internal/harness so hosts consume the optional
+// harness.HookTransport capability without importing concrete agent types.
+type HookEvent = harness.HookEvent
 
 // HookServer listens on 127.0.0.1 for local CLI agent hook callbacks and
 // supports both fire-and-forget status notifications and interactive blocking
@@ -96,6 +91,18 @@ func (s *HookServer) ThreadURL(threadID string) string {
 		return ""
 	}
 	return fmt.Sprintf("http://%s/hook/%s", s.addr, threadID)
+}
+
+// ThreadURLFor returns a provider-qualified per-thread hook callback URL.
+func (s *HookServer) ThreadURLFor(provider, threadID string) string {
+	if s == nil {
+		return ""
+	}
+	base := s.ThreadURL(threadID)
+	if strings.TrimSpace(provider) == "" {
+		return base
+	}
+	return base + "?provider=" + url.QueryEscape(strings.TrimSpace(provider))
 }
 
 // ResolveApproval unblocks a waiting PreToolUse hook request with approve/deny.
@@ -179,6 +186,7 @@ func (s *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
 	if s.onHook != nil {
 		s.onHook(HookEvent{
 			ThreadID:     threadID,
+			Provider:     r.URL.Query().Get("provider"),
 			EventName:    evName,
 			SessionID:    p.SessionID,
 			SessionToken: r.URL.Query().Get("tui"),

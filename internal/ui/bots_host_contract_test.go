@@ -18,6 +18,7 @@ import (
 	"cove/internal/core"
 	"cove/internal/remote"
 
+	"cove/internal/agent/agenttest"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -216,11 +217,10 @@ func newContractEnv(t *testing.T, isRemote, dark bool, locale string, withSeed b
 	}
 
 	env.name = "remote"
-	eng, err := core.NewEngine(core.Options{
+	eng, err := core.NewEngine(core.Options{Harnesses: agenttest.NewRegistry(),
 		PrefsPath: filepath.Join(tmp, "prefs.json"),
 		HostName:  "Contract Remote",
 		Version:   "v0.99.0",
-		HookPort:  "0",
 	})
 	if err != nil {
 		t.Fatal(err)

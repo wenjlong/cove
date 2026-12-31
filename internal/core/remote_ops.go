@@ -13,11 +13,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/harness"
 )
 
 const (
@@ -119,36 +118,28 @@ func (e *Engine) SteerThread(threadID, prompt string) bool {
 	}
 	e.mu.RLock()
 	run := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if run != nil {
-		handle = run.handle
-	}
 	e.mu.RUnlock()
-	if handle == nil || !handle.CanSteer() {
+	if run == nil || !run.canSteer() {
 		return false
 	}
-	return handle.Steer(prompt, nil)
+	return run.steer(prompt, nil)
 }
 
 // StopTask asks the active run on threadID to stop one background task.
 func (e *Engine) StopTask(threadID, taskID string) bool {
 	e.mu.RLock()
 	run := e.activeRuns[threadID]
-	var handle *agent.RunHandle
-	if run != nil {
-		handle = run.handle
-	}
 	e.mu.RUnlock()
-	if handle == nil {
+	if run == nil {
 		return false
 	}
-	return handle.StopTask(taskID)
+	return run.stopTask(taskID)
 }
 
 // RemoveRepo unregisters a repository from the workspace without deleting files
 // on disk. Threads that belong to the removed repository are removed from the
 // canonical index as well so desktop and remote views never show orphans.
-func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
+func (e *Engine) RemoveRepo(ctx context.Context, repoID string) error {
 	e.mu.Lock()
 	idx := -1
 	for i, r := range e.repos {
@@ -171,12 +162,14 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 	removedRepo := e.repos[idx]
 	e.repos = append(e.repos[:idx], e.repos[idx+1:]...)
 	var removedThreadIDs []string
+	releaseProviders := map[string]string{}
 	var stoppedRuns []*activeRun
-	removeThread := func(id string) {
+	removeThread := func(id, provider string) {
 		if id == "" {
 			return
 		}
 		removedThreadIDs = append(removedThreadIDs, id)
+		releaseProviders[id] = provider
 		if run := e.activeRuns[id]; run != nil {
 			stoppedRuns = append(stoppedRuns, run)
 		}
@@ -187,7 +180,7 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 		matches := t.RepoID == removedRepo.ID || t.RepoID == repoID ||
 			(removedRepo.Name != "" && (t.RepoName == removedRepo.Name || t.RepoID == removedRepo.Name))
 		if matches {
-			removeThread(t.ID)
+			removeThread(t.ID, t.Provider)
 		}
 		return matches
 	})
@@ -214,6 +207,7 @@ func (e *Engine) RemoveRepo(_ context.Context, repoID string) error {
 			closer.CloseThread(id)
 		}
 	}
+	e.releaseThreads(ctx, removedThreadIDs, releaseProviders)
 	e.publishEvent("repo.removed", map[string]string{"repo_id": removedRepo.ID})
 	if len(removedThreadIDs) > 0 {
 		slices.Sort(removedThreadIDs)
@@ -728,7 +722,10 @@ func BuildHostSettings(prefs config.Preferences) HostSettings {
 	}
 }
 
-// ApplyHostSettingsUpdate applies partial HostSettingsUpdate changes onto prefs.
+// ApplyHostSettingsUpdate applies partial HostSettingsUpdate changes onto prefs
+// without Harness identity normalization. Deprecated: hosts should use
+// Engine.UpdateHostSettings so Harness Registry aliases and model catalogs are
+// validated.
 func ApplyHostSettingsUpdate(prefs *config.Preferences, in HostSettingsUpdate) {
 	if in.WorktreeRoot != nil {
 		prefs.WorktreeRoot = strings.TrimSpace(*in.WorktreeRoot)
@@ -739,7 +736,7 @@ func ApplyHostSettingsUpdate(prefs *config.Preferences, in HostSettingsUpdate) {
 	if in.EnabledAgents != nil {
 		next := make([]string, 0, len(in.EnabledAgents))
 		for _, id := range in.EnabledAgents {
-			next = append(next, string(NormalizeProvider(id)))
+			next = append(next, strings.TrimSpace(id))
 		}
 		prefs.EnabledAgents = next
 	}
@@ -748,18 +745,67 @@ func ApplyHostSettingsUpdate(prefs *config.Preferences, in HostSettingsUpdate) {
 			prefs.DefaultModels = make(map[string]string)
 		}
 		for k, v := range in.DefaultModels {
-			prefs.DefaultModels[string(NormalizeProvider(k))] = strings.TrimSpace(v)
+			prefs.DefaultModels[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
 }
 
-// UpdateHostSettings applies partial updates to host workspace/agent settings.
-func (e *Engine) UpdateHostSettings(_ context.Context, in HostSettingsUpdate) (HostSettings, error) {
+// UpdateHostSettings applies partial updates to host workspace/agent settings,
+// resolving Harness aliases and validating default model IDs through adapter
+// catalogs.
+func (e *Engine) UpdateHostSettings(ctx context.Context, in HostSettingsUpdate) (HostSettings, error) {
+	normalized := in
+	if in.EnabledAgents != nil {
+		next := make([]string, 0, len(in.EnabledAgents))
+		for _, raw := range in.EnabledAgents {
+			adapter, err := e.resolveHarness(raw)
+			if err != nil {
+				return HostSettings{}, err
+			}
+			next = append(next, string(adapter.ID()))
+		}
+		normalized.EnabledAgents = next
+	}
+	if in.DefaultModels != nil {
+		models := make(map[string]string, len(in.DefaultModels))
+		for rawID, rawModel := range in.DefaultModels {
+			adapter, err := e.resolveHarness(rawID)
+			if err != nil {
+				return HostSettings{}, err
+			}
+			value := strings.TrimSpace(rawModel)
+			if value != "" {
+				selection, err := normalizeHarnessSelection(ctx, adapter, harness.CatalogScope{}, harness.OptionSelection{Model: harness.ModelID(value)})
+				if err != nil {
+					return HostSettings{}, err
+				}
+				value = string(selection.Model)
+			}
+			models[string(adapter.ID())] = value
+		}
+		normalized.DefaultModels = models
+	}
 	e.mu.Lock()
 	persistSnap := e.snapshotPersistLocked()
 	prevPrefs := e.prefs
 	prevDefaultModels := maps.Clone(e.prefs.DefaultModels)
-	ApplyHostSettingsUpdate(&e.prefs, in)
+	if normalized.WorktreeRoot != nil {
+		e.prefs.WorktreeRoot = strings.TrimSpace(*normalized.WorktreeRoot)
+	}
+	if normalized.RunSetupScript != nil {
+		e.prefs.RunSetupScript = *normalized.RunSetupScript
+	}
+	if normalized.EnabledAgents != nil {
+		e.prefs.EnabledAgents = slices.Clone(normalized.EnabledAgents)
+	}
+	if normalized.DefaultModels != nil {
+		if e.prefs.DefaultModels == nil {
+			e.prefs.DefaultModels = make(map[string]string, len(normalized.DefaultModels))
+		}
+		for k, v := range normalized.DefaultModels {
+			e.prefs.DefaultModels[k] = v
+		}
+	}
 	if err := e.persistLocked(); err != nil {
 		e.prefs = prevPrefs
 		e.prefs.DefaultModels = prevDefaultModels
@@ -775,29 +821,19 @@ func (e *Engine) UpdateHostSettings(_ context.Context, in HostSettingsUpdate) (H
 
 // HostAgents returns detailed agent CLI installation and configuration status on the host.
 func (e *Engine) HostAgents(ctx context.Context) ([]HostAgentStatus, error) {
-	cliMap := agent.DetectCLIs()
+	infos := e.loadHarnessRuntimeInfo(ctx, harness.CatalogScope{})
 	e.mu.RLock()
-	catalog := e.agentCatalogLocked(cliMap)
+	catalog := e.agentCatalogFromRuntimeLocked(infos)
 	updateCache := e.agentUpdateCache
 	versionCache := e.agentVersionCache
+	maintenance := e.hostMaintenance
 	e.mu.RUnlock()
 
-	return BuildHostAgentStatuses(ctx, catalog, cliMap, updateCache, versionCache), nil
-}
-
-// BuildHostAgentStatuses builds HostAgentStatus entries from catalog metadata,
-// probing installed CLI versions when cachedVersion does not already supply one.
-func BuildHostAgentStatuses(
-	ctx context.Context,
-	catalog []AgentInfo,
-	cliMap map[agent.Provider]agent.CLIStatus,
-	updateCache func(provider string) (latestVersion string, updateAvailable bool),
-	cachedVersion func(provider string) string,
-) []HostAgentStatus {
-	updater := agent.NewCLIUpdater()
+	if maintenance != nil {
+		return maintenance.HostAgents(ctx, catalog, updateCache, versionCache)
+	}
 	out := make([]HostAgentStatus, 0, len(catalog))
 	for _, info := range catalog {
-		prov := NormalizeProvider(info.ID)
 		st := HostAgentStatus{
 			ID:           info.ID,
 			Name:         info.Name,
@@ -808,17 +844,8 @@ func BuildHostAgentStatuses(
 			Models:       info.Models,
 			Permissions:  info.Permissions,
 		}
-		if cachedVersion != nil {
-			st.Version = strings.TrimSpace(cachedVersion(info.ID))
-		}
-		if st.Version == "" {
-			if cli, ok := cliMap[prov]; ok && cli.Installed {
-				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				if ver, err := updater.ProbeInstalledVersion(probeCtx, prov, cli.Path); err == nil {
-					st.Version = ver
-				}
-				cancel()
-			}
+		if versionCache != nil {
+			st.Version = strings.TrimSpace(versionCache(info.ID))
 		}
 		if updateCache != nil {
 			if latest, avail := updateCache(info.ID); latest != "" || avail {
@@ -828,81 +855,37 @@ func BuildHostAgentStatuses(
 		}
 		out = append(out, st)
 	}
-	return out
+	return out, nil
 }
 
 // HostAgentAction installs or updates a CLI agent on the host and returns its log output.
 func (e *Engine) HostAgentAction(ctx context.Context, providerID, action string) (string, error) {
-	prov := NormalizeProvider(providerID)
-	updater := agent.NewCLIUpdater()
-	var plan agent.UpdatePlan
-	var err error
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "install":
-		plan, err = agent.ResolveInstallPlan(prov, nil)
-	case "update":
-		cliMap := agent.DetectCLIs()
-		cli := cliMap[prov]
-		method := agent.DetectInstallMethod(cli.Path)
-		plan, err = agent.ResolveUpdatePlan(prov, cli.Path, method, nil)
-	default:
-		return "", fmt.Errorf("unsupported agent action %q", action)
-	}
+	adapter, err := e.resolveHarness(providerID)
 	if err != nil {
 		return "", err
 	}
-	var logBuf strings.Builder
-	err = updater.RunUpdate(ctx, plan, func(line string) {
-		logBuf.WriteString(line)
-		logBuf.WriteByte('\n')
-	})
-	e.publishEvent("settings.updated", map[string]any{"provider": string(prov)})
-	return logBuf.String(), err
+	e.mu.RLock()
+	maintenance := e.hostMaintenance
+	e.mu.RUnlock()
+	if maintenance == nil {
+		return "", fmt.Errorf("%w: cannot %s %s", ErrHostMaintenanceUnavailable, action, adapter.ID())
+	}
+	logs, err := maintenance.HostAgentAction(ctx, string(adapter.ID()), action)
+	if err == nil || strings.TrimSpace(logs) != "" {
+		e.publishEvent("settings.updated", map[string]any{"provider": string(adapter.ID())})
+	}
+	return logs, err
 }
 
 // HostQuota queries account usage/quota for installed quota-capable agents on the host.
 func (e *Engine) HostQuota(ctx context.Context) ([]HostQuotaEntry, error) {
-	cliMap := agent.DetectCLIs()
+	infos := e.loadHarnessRuntimeInfo(ctx, harness.CatalogScope{})
 	e.mu.RLock()
-	catalog := e.agentCatalogLocked(cliMap)
+	catalog := e.agentCatalogFromRuntimeLocked(infos)
+	maintenance := e.hostMaintenance
 	e.mu.RUnlock()
-	out := make([]HostQuotaEntry, 0, 4)
-	for _, info := range catalog {
-		prov := NormalizeProvider(info.ID)
-		if !agent.SupportsQuota(prov) {
-			continue
-		}
-		cli := cliMap[prov]
-		if !cli.Installed {
-			continue
-		}
-		entry := HostQuotaEntry{
-			Provider: info.ID,
-			Label:    info.Label,
-		}
-		qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		q, err := agent.ReadQuota(qCtx, cli)
-		cancel()
-		if err != nil {
-			entry.Status = "unavailable"
-			entry.Error = err.Error()
-		} else {
-			entry.Status = "ok"
-			if len(q.Windows) > 0 {
-				w := q.Windows[0]
-				entry.UsedPercent = w.UsedPercent
-				entry.Summary = fmt.Sprintf("%.0f%%", w.UsedPercent)
-				if q.Plan != "" {
-					entry.Summary = q.Plan + " · " + entry.Summary
-				}
-				if !w.ResetsAt.IsZero() {
-					entry.ResetText = w.ResetsAt.Local().Format("15:04")
-				}
-			} else if len(q.Details) > 0 {
-				entry.Summary = strings.Join(q.Details, " · ")
-			}
-		}
-		out = append(out, entry)
+	if maintenance == nil {
+		return []HostQuotaEntry{}, nil
 	}
-	return out, nil
+	return maintenance.HostQuota(ctx, catalog)
 }

@@ -207,7 +207,7 @@ func TestWorkspaceClientWrites(t *testing.T) {
 
 func TestWorkspaceClientWithHeadlessHost(t *testing.T) {
 	dir := t.TempDir()
-	eng, err := core.NewEngine(core.Options{PrefsPath: filepath.Join(dir, "prefs.json"), HostName: "Example", HookPort: "0", Runner: stubRunner{}})
+	eng, err := core.NewEngine(core.Options{Harnesses: remoteScriptedRegistry(nil), PrefsPath: filepath.Join(dir, "prefs.json"), HostName: "Example"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,24 +10,21 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
-func ensureEngineOwnedHookServer(t *testing.T, a *App) *agent.HookServer {
+func ensureEngineOwnedHookServer(t *testing.T, a *App) *syntheticHookTransport {
 	t.Helper()
 	a.HookPort = "0"
 	eng := a.ensureEngineWithHooks(true)
 	if eng == nil {
 		t.Fatal("ensureEngineWithHooks returned nil")
 	}
-	hs := eng.HookServer()
-	if hs == nil {
-		t.Fatal("expected Engine to own the loopback hook server")
-	}
-	if got := a.hookServer(); got != hs {
-		t.Fatalf("App hook server = %p, want Engine hook server %p", got, hs)
+	hs := testHookTransport(a)
+	if hs == nil || hs.HookTransportURL() == "" {
+		t.Fatal("expected registry-owned hook transport capability")
 	}
 	return hs
 }
 
-func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
+func TestDesktopSurfacesShareHostHookURL(t *testing.T) {
 	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(false, "en")
 	defer app.Close()
@@ -37,17 +34,18 @@ func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
 	}
 	app.EnableLiveRuntime()
 
-	hs := app.hookServer()
-	if hs == nil {
-		t.Fatal("expected Engine-owned hook server after EnableLiveRuntime")
+	hs := testHookTransport(app)
+	if hs == nil || hs.HookTransportURL() == "" {
+		t.Fatal("expected registry-owned hook transport after EnableLiveRuntime")
 	}
-	if hs != app.ensureEngine().HookServer() {
-		t.Fatal("App and remote views must resolve the same Engine hook server")
+	baseURL := hs.HookTransportURL()
+	if app.ensureEngine() == nil {
+		t.Fatal("expected Engine")
 	}
-	// Repeated live-runtime setup keeps the single Engine-owned server.
+	// Repeated live-runtime setup keeps the single registry transport.
 	app.EnableLiveRuntime()
-	if app.hookServer() != hs || app.ensureEngine().HookServer() != hs {
-		t.Fatal("EnableLiveRuntime replaced or duplicated the Engine hook server")
+	if testHookTransport(app) != hs || hs.HookTransportURL() != baseURL {
+		t.Fatal("EnableLiveRuntime replaced or duplicated the hook transport")
 	}
 
 	th := &Thread{
@@ -60,9 +58,9 @@ func TestDesktopSurfacesShareEngineHookURL(t *testing.T) {
 	}
 	setTestThreads(app, th)
 	app.ActiveThreadID = th.ID
-	wantURL := hs.ThreadURL(th.ID)
-	if got := app.hookThreadURL(th.ID); got != wantURL {
-		t.Fatalf("hookThreadURL = %q, want %q", got, wantURL)
+	wantURL := app.hookThreadURLFor(string(th.Provider), th.ID)
+	if got := app.hookThreadURLFor(string(th.Provider), th.ID); got != wantURL || wantURL == "" {
+		t.Fatalf("hookThreadURLFor = %q, want %q", got, wantURL)
 	}
 
 	envCh := make(chan []string, 1)

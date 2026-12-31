@@ -25,27 +25,6 @@ type SessionTranscript struct {
 	Turns     []SessionTurn
 }
 
-// SessionTurn represents one user or assistant message in a CLI session.
-type SessionTurn struct {
-	IsUser   bool
-	Text     string
-	Thinking []string
-	Tools    []SessionToolCall
-	Usage    *UsageStats
-}
-
-// SessionToolCall represents one completed tool call recovered from a CLI session.
-type SessionToolCall struct {
-	ID      string
-	Kind    string
-	Action  ToolAction
-	Target  string
-	Summary string
-	Label   string
-	Detail  string
-	Failed  bool
-}
-
 // SessionHistoryRequest identifies the provider session to read or discover.
 type SessionHistoryRequest struct {
 	Provider     Provider
@@ -139,10 +118,10 @@ func (b *transcriptBuilder) appendThinking(text string) {
 		return
 	}
 	t := b.ensureAssistant()
-	if len(t.Thinking) > 0 && t.Thinking[len(t.Thinking)-1] == trimmed {
+	if len(t.Reasoning) > 0 && t.Reasoning[len(t.Reasoning)-1] == trimmed {
 		return
 	}
-	t.Thinking = append(t.Thinking, trimmed)
+	t.Reasoning = append(t.Reasoning, trimmed)
 }
 
 func (b *transcriptBuilder) addOrUpdateTool(tc SessionToolCall) {
@@ -220,7 +199,7 @@ func (b *transcriptBuilder) build() []SessionTurn {
 		if t.IsUser && t.Text == "" {
 			continue
 		}
-		if !t.IsUser && t.Text == "" && len(t.Thinking) == 0 && len(t.Tools) == 0 {
+		if !t.IsUser && t.Text == "" && len(t.Reasoning) == 0 && len(t.Tools) == 0 {
 			continue
 		}
 		out = append(out, t)

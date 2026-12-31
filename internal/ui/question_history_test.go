@@ -69,8 +69,8 @@ func TestBackgroundQuestionSidebar(t *testing.T) {
 	a.BackgroundRuns = true
 	client := &scriptedJournal{
 		watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Choose one."}})
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-block", Questions: mockAsyncQuestion().Questions}, StructuredQuestion: true})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "Choose one."}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventQuestions, QuestionID: "mock-block", Questions: mockAsyncQuestion().Questions}, StructuredQuestion: true})
 			<-ctx.Done()
 			return ctx.Err()
 		},

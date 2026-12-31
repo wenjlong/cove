@@ -362,12 +362,7 @@ func newResident(opts core.Options, auth *AuthStore, runner agent.Runner) (*resi
 	if err != nil {
 		return nil, err
 	}
-	prefs, err := config.Load(opts.PrefsPath)
-	if err != nil {
-		lock.Close()
-		return nil, err
-	}
-	return startResident(opts, auth, runner, lock, startup{threads: prefs.Threads, addr: "127.0.0.1:0"})
+	return startResident(opts, auth, runner, lock, startup{addr: "127.0.0.1:0"})
 }
 
 func TestResidentRecoversPendingSubmission(t *testing.T) {
@@ -505,7 +500,7 @@ func TestResidentParallelApprovalsAcrossHandoff(t *testing.T) {
 		reader, stop := context.WithCancel(ctx)
 		var key string
 		err := h.client.Watch(reader, run.ID, func(ev DesktopEvent) {
-			if ev.Agent != nil && ev.Agent.Kind == agent.EventApproval {
+			if ev.Agent != nil && ev.Agent.Kind == core.JournalEventApproval {
 				key = ev.Agent.ApprovalID
 				stop()
 			}
@@ -515,11 +510,11 @@ func TestResidentParallelApprovalsAcrossHandoff(t *testing.T) {
 			t.Fatalf("approval changed on attach: %q -> %q (%v)", ids[th.ID], key, err)
 		}
 		if th.ID == "alpha" {
-			if err := h.client.Action(ctx, run.ID, DesktopAction{ApprovalID: ids["beta"], Decision: agent.ApprovalAllowOnce}); err != ErrDesktopActionUnavailable {
+			if err := h.client.Action(ctx, run.ID, DesktopAction{ApprovalID: ids["beta"], Decision: core.JournalApprovalAllowOnce}); err != ErrDesktopActionUnavailable {
 				t.Fatalf("wrong-run approval: %v", err)
 			}
 		}
-		if err := h.client.Action(ctx, run.ID, DesktopAction{ApprovalID: key, Decision: agent.ApprovalAllowOnce}); err != nil {
+		if err := h.client.Action(ctx, run.ID, DesktopAction{ApprovalID: key, Decision: core.JournalApprovalAllowOnce}); err != nil {
 			t.Fatal(err)
 		}
 		var resolved string

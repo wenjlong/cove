@@ -144,7 +144,7 @@ func (r *activeRun) steer(prompt string, attachments []harness.Attachment) bool 
 		return r.run.Steer(prompt, attachments)
 	}
 	if r.journalHandle != nil {
-		_, images, ok := legacySteerInputCompat(prompt, attachments)
+		_, images, ok := journalSteerInput(prompt, attachments)
 		if !ok {
 			return false
 		}
@@ -1374,7 +1374,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		input: in, userMsg: userMsg, attachments: attachments, forkSession: forkSession,
 	}
 	if newTurnJournal != nil {
-		legacyReq := e.legacyJournalRunRequest(adapter, req)
+		legacyReq := e.journalRunRequest(adapter, req)
 		run.journal = newJournalRun(legacyReq, run.startedAt)
 		run.journalRunner = newTurnJournal
 	} else {
@@ -1456,7 +1456,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 					req = e.buildTurnRequest(currentAdapter, cur, run.userMsg, run.input, run.attachments, run.forkSession)
 					if e.activeRuns[threadID] == run && run.journal != nil {
 						threadSnap := cloneThreadForRollback(cur)
-						setJournalRunRequest(run.journal, e.legacyJournalRunRequest(currentAdapter, req))
+						setJournalRunRequest(run.journal, e.journalRunRequest(currentAdapter, req))
 						persistErr = e.commitThreadLocked(cur, threadSnap, true)
 					}
 				}
@@ -1472,7 +1472,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 			if hook := e.onTurnStart; hook != nil && runCtx.Err() == nil {
 				hook(threadID, assistantID, cloneTurnRequest(req))
 			}
-			if err := journal.Submit(runCtx, journalID, e.legacyJournalRunRequest(currentAdapter, req)); err != nil {
+			if err := journal.Submit(runCtx, journalID, e.journalRunRequest(currentAdapter, req)); err != nil {
 				e.applyTurnBeginError(threadID, assistantID, err)
 				e.finishTurn(threadID, run)
 				cancel()
@@ -1928,15 +1928,15 @@ func (e *Engine) ReleaseThread(threadID string) {
 // approvals deliver through their legacy control handle.
 func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
 	norm := normalizeDecision(decision)
-	journalDec := harness.LegacyApprovalAllowOnce
+	journalDec := JournalApprovalAllowOnce
 	harnessDec := harness.ApprovalAllowOnce
 	approvedBool := true
 	switch norm {
 	case "always_allowed":
-		journalDec = harness.LegacyApprovalAllowAlways
+		journalDec = JournalApprovalAllowAlways
 		harnessDec = harness.ApprovalAllowAlways
 	case "denied":
-		journalDec = harness.LegacyApprovalDeny
+		journalDec = JournalApprovalDeny
 		harnessDec = harness.ApprovalDeny
 		approvedBool = false
 	}

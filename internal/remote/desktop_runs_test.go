@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/core"
 )
 
 type approvalRunner struct {
@@ -77,7 +78,7 @@ func TestDesktopRunReplaysAfterDisconnect(t *testing.T) {
 	}
 	if got := request(t.Context(), http.MethodPost, path+"/action", DesktopAction{
 		ApprovalID: "synthetic-approval",
-		Decision:   agent.ApprovalAllowOnce,
+		Decision:   core.JournalApprovalAllowOnce,
 	}); got.Code != http.StatusNoContent {
 		t.Fatalf("approval: %d %s", got.Code, got.Body)
 	}
@@ -95,10 +96,10 @@ func TestDesktopRunReplaysAfterDisconnect(t *testing.T) {
 	}
 	if len(events) != 5 ||
 		events[0].Agent.Text != "before approval" ||
-		events[1].Agent.Kind != agent.EventApproval ||
+		events[1].Agent.Kind != core.JournalEventApproval ||
 		events[2].ApprovalID != "synthetic-approval" ||
 		events[3].Agent.Text != " after approval" ||
-		events[4].Agent.Kind != agent.EventDone {
+		events[4].Agent.Kind != core.JournalEventDone {
 		t.Fatalf("unexpected replay: %+v", events)
 	}
 	if runner.starts.Load() != 1 {

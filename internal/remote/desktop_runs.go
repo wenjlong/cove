@@ -53,11 +53,9 @@ type desktopQuestionRequest struct {
 }
 
 type desktopRun struct {
-	legacy    *DesktopClient
-	available int64
-	file      *os.File
-	cancel    context.CancelFunc
-	ready     chan struct{}
+	file   *os.File
+	cancel context.CancelFunc
+	ready  chan struct{}
 
 	steerMu     sync.Mutex
 	mu          sync.Mutex
@@ -238,13 +236,13 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		if ev.Kind == agent.EventApproval && ev.ApprovalID != "" {
 			run.approvals[ev.ApprovalID] = false
 		}
-		run.emit(DesktopEvent{Agent: &ev, StructuredQuestion: structured})
+		run.emit(DesktopEvent{Agent: agentEventToJournal(&ev), StructuredQuestion: structured})
 	})
 	run.mu.Lock()
 	run.handle = handle
 	close(run.ready)
 	if err != nil {
-		run.append(DesktopEvent{Agent: &agent.Event{Kind: agent.EventError, Err: err.Error()}})
+		run.append(DesktopEvent{Agent: agentEventToJournal(&agent.Event{Kind: agent.EventError, Err: err.Error()})})
 		last = agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed}
 	}
 	run.mu.Unlock()
@@ -263,7 +261,7 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		last.Outcome = agent.TurnCancelled
 	}
 	run.finished = true
-	run.append(DesktopEvent{Agent: &last})
+	run.append(DesktopEvent{Agent: agentEventToJournal(&last)})
 	_ = run.file.Close()
 	run.mu.Unlock()
 	s.mu.Unlock()
@@ -357,17 +355,6 @@ func (s *desktopRuns) events(w http.ResponseWriter, r *http.Request) {
 			changed = run.changed
 			active = !run.finished && run.writeErr == nil
 		}
-		// The legacy writer does not share run.mu. Only read frames its
-		// event stream has confirmed are complete.
-		if active && run.legacy != nil && sequence >= run.available {
-			run.mu.Unlock()
-			select {
-			case <-changed:
-				continue
-			case <-r.Context().Done():
-				return
-			}
-		}
 		line, err := reader.ReadBytes('\n')
 		if run != nil {
 			run.mu.Unlock()
@@ -380,15 +367,15 @@ func (s *desktopRuns) events(w http.ResponseWriter, r *http.Request) {
 			}
 			sequence++
 			var ev DesktopEvent
-			if json.Unmarshal(line, &ev) != nil || ev.Agent != nil && ev.Agent.Kind == agent.EventDone {
+			if json.Unmarshal(line, &ev) != nil || ev.Agent != nil && ev.Agent.Kind == core.JournalEventDone {
 				return
 			}
 			continue
 		}
 		if !active || !errors.Is(err, io.EOF) {
 			// A prior service may have exited before it could record completion.
-			_ = json.NewEncoder(w).Encode(DesktopEvent{Agent: &agent.Event{
-				Kind: agent.EventDone, Outcome: agent.TurnInterrupted,
+			_ = json.NewEncoder(w).Encode(DesktopEvent{Agent: &core.JournalAgentEvent{
+				Kind: core.JournalEventDone, Outcome: agent.TurnInterrupted,
 			}})
 			return
 		}
@@ -411,20 +398,6 @@ func (s *desktopRuns) action(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if run == nil {
 		http.NotFound(w, r)
-		return
-	}
-	if run.legacy != nil {
-		err := run.legacy.sendAction(r.Context(), r.PathValue("id"), action)
-		switch {
-		case errors.Is(err, ErrDesktopActionUnavailable):
-			http.Error(w, err.Error(), http.StatusConflict)
-		case errors.Is(err, ErrDesktopRunMissing):
-			http.NotFound(w, r)
-		case err != nil:
-			http.Error(w, err.Error(), http.StatusBadGateway)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
 		return
 	}
 	if action.Cancel {
@@ -470,20 +443,21 @@ func (s *desktopRuns) applyAction(run *desktopRun, action DesktopAction) bool {
 	switch {
 	case action.ApprovalID != "":
 		hook, pending := run.approvals[action.ApprovalID]
-		if !pending || action.Decision < agent.ApprovalAllowOnce || action.Decision > agent.ApprovalDeny {
+		decision, ok := approvalDecisionFromJournal(action.Decision)
+		if !pending || !ok {
 			return false
 		}
 		var accepted bool
 		if hook {
-			accepted = s.hooks.ResolveApproval(action.ApprovalID, action.Decision != agent.ApprovalDeny)
+			accepted = s.hooks.ResolveApproval(action.ApprovalID, decision != agent.ApprovalDeny)
 		} else {
-			accepted = run.handle.ResolveApproval(action.ApprovalID, action.Decision)
+			accepted = run.handle.ResolveApproval(action.ApprovalID, decision)
 		}
 		if !accepted {
 			return false
 		}
 		delete(run.approvals, action.ApprovalID)
-		run.emit(DesktopEvent{ApprovalID: action.ApprovalID, Decision: action.Decision})
+		run.emit(DesktopEvent{ApprovalID: action.ApprovalID, Decision: approvalDecisionToJournal(decision)})
 		return true
 	case action.QuestionID != "":
 		var answers []agent.QuestionAnswer
@@ -524,14 +498,14 @@ func (s *desktopRuns) hook(ev agent.HookEvent) {
 	switch {
 	case ev.Blocking:
 		run.approvals[ev.ApprovalID] = true
-		run.emit(DesktopEvent{Agent: &agent.Event{
-			Kind: agent.EventApproval, ApprovalID: ev.ApprovalID, ApprovalRisk: "high",
+		run.emit(DesktopEvent{Agent: &core.JournalAgentEvent{
+			Kind: core.JournalEventApproval, ApprovalID: ev.ApprovalID, ApprovalRisk: "high",
 			ApprovalHeadline: strings.TrimSpace(ev.ToolName + " " + ev.Command),
 		}})
 	case strings.EqualFold(ev.EventName, "Stop"):
 		// The streaming runner owns completion and the provider session ID.
 	default:
-		run.emit(DesktopEvent{Agent: &agent.Event{Kind: agent.EventLog, Text: ev.Message}})
+		run.emit(DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventLog, Text: ev.Message}})
 	}
 }
 
@@ -562,9 +536,7 @@ func (s *desktopRuns) closeThread(w http.ResponseWriter, r *http.Request) {
 	delete(s.hookThreads, s.hookTokens[id])
 	delete(s.hookTokens, id)
 	s.mu.Unlock()
-	if run != nil && run.legacy != nil {
-		run.legacy.CloseThread(id)
-	} else if run != nil {
+	if run != nil {
 		run.cancel()
 	}
 	if closer, ok := s.runner.(interface{ CloseThread(string) }); ok {

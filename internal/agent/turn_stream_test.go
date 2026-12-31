@@ -22,7 +22,7 @@ type fakeTurn struct {
 }
 
 func (t *fakeTurn) applyText(ev Event) {
-	t.text = t.stream.ApplyText(t.text, ev, len(t.items), func(i int) (string, string, *int) {
+	t.text = t.stream.ApplyTextDelta(t.text, ev.TextID, ev.BlockID, ev.Text, ev.ReplaceBlock, len(t.items), func(i int) (string, string, *int) {
 		return t.items[i].kind, t.items[i].afterBlock, &t.items[i].offset
 	})
 }
@@ -41,7 +41,7 @@ func (t *fakeTurn) appendTool(blockID, label string) {
 }
 
 func (t *fakeTurn) applyReasoning(ev Event) bool {
-	return t.stream.ApplyReasoning(len(t.text), ev, ReasoningOps{
+	return t.stream.ApplyReasoningDelta(len(t.text), ev.BlockID, ev.Text, ev.ReplaceBlock, ReasoningOps{
 		Count: func() int { return len(t.items) },
 		Item: func(i int) ReasoningItem {
 			it := t.items[i]

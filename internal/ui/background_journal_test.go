@@ -30,15 +30,15 @@ func (b *journalBackgroundFixture) Start(_ context.Context, _ string, req remote
 }
 
 func (b *journalBackgroundFixture) Watch(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "journal first"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "journal-approval", ApprovalHeadline: "Run journal check"}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "journal first"}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventApproval, ApprovalID: "journal-approval", ApprovalHeadline: "Run journal check"}})
 	select {
 	case <-b.approved:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " journal second"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: " journal second"}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 	return nil
 }
 
@@ -75,8 +75,8 @@ func (b *instantJournalFixture) Start(_ context.Context, _ string, req remote.De
 }
 
 func (b *instantJournalFixture) Watch(_ context.Context, _ string, emit func(remote.DesktopEvent)) error {
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "instant journal reply"}})
-	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "instant journal reply"}})
+	emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 	return nil
 }
 
@@ -374,20 +374,20 @@ func TestBackgroundJournalEventsMatchNormalEngineTurn(t *testing.T) {
 	questionAction := make(chan remote.DesktopAction, 1)
 	client := &scriptedJournal{
 		watchFn: func(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "parity reply"}})
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventToolStart, ToolID: "tool-parity", ToolKind: "command", ToolLabel: "Run parity", ToolCommand: "echo parity"}})
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventToolEnd, ToolID: "tool-parity", ToolKind: "command", ToolLabel: "Run parity", ToolCommand: "echo parity", ToolDetail: "ok", ToolExitCode: &zero}})
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "parity-approval", ApprovalHeadline: "Approve parity", ToolLabel: "Bash", ToolCommand: "echo parity"}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "parity reply"}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventToolStart, ToolID: "tool-parity", ToolKind: "command", ToolLabel: "Run parity", ToolCommand: "echo parity"}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventToolEnd, ToolID: "tool-parity", ToolKind: "command", ToolLabel: "Run parity", ToolCommand: "echo parity", ToolDetail: "ok", ToolExitCode: &zero}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventApproval, ApprovalID: "parity-approval", ApprovalHeadline: "Approve parity", ToolLabel: "Bash", ToolCommand: "echo parity"}})
 			select {
 			case action := <-approvalAction:
 				emit(remote.DesktopEvent{ApprovalID: "parity-approval", Decision: action.Decision})
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " after approval"}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: " after approval"}})
 			emit(remote.DesktopEvent{
-				Agent: &agent.Event{
-					Kind:       agent.EventQuestions,
+				Agent: &core.JournalAgentEvent{
+					Kind:       core.JournalEventQuestions,
 					QuestionID: "parity-question",
 					Questions: []agent.QuestionItem{{
 						Prompt: "Pick parity", Required: true,
@@ -401,8 +401,8 @@ func TestBackgroundJournalEventsMatchNormalEngineTurn(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: " after question"}})
-			emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: " after question"}})
+			emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 			return nil
 		},
 		actionFn: func(_ context.Context, _ string, action remote.DesktopAction) error {

@@ -77,8 +77,8 @@ func TestTurnCreationEntryPointsLightAndDark(t *testing.T) {
 							journalMu.Lock()
 							req := journalReq[id]
 							journalMu.Unlock()
-							emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "reply " + req.Prompt}})
-							emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventDone}})
+							emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventText, Text: "reply " + req.Prompt}})
+							emit(remote.DesktopEvent{Agent: &core.JournalAgentEvent{Kind: core.JournalEventDone}})
 							return nil
 						},
 					}

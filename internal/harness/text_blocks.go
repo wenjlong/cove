@@ -12,14 +12,17 @@ type TextStream struct {
 	lastID string
 }
 
-func (s *TextStream) Append(text string, ev LegacyEvent, count int, activity func(int) (string, *int)) string {
-	if ev.Text == "" {
+// AppendDelta appends delta to text, preserving paragraph breaks across
+// interruptions and shifting status/same-message activity anchors before the
+// interrupted paragraph so prose stays contiguous.
+func (s *TextStream) AppendDelta(text, textID, delta string, count int, activity func(int) (string, *int)) string {
+	if delta == "" {
 		return text
 	}
 	previousID := s.lastID
-	s.lastID = ev.TextID
-	if count == 0 || text == "" || strings.HasSuffix(text, "\n") || strings.HasPrefix(ev.Text, "\n") {
-		return text + ev.Text
+	s.lastID = textID
+	if count == 0 || text == "" || strings.HasSuffix(text, "\n") || strings.HasPrefix(delta, "\n") {
+		return text + delta
 	}
 
 	first := count
@@ -33,19 +36,19 @@ func (s *TextStream) Append(text string, ev LegacyEvent, count int, activity fun
 		first--
 	}
 	if first == count || strings.TrimSpace(text) == "" {
-		return text + ev.Text
+		return text + delta
 	}
 
 	// A hook or parallel command can arrive between two deltas of one message.
 	// Without message IDs, only join a word interrupted by status updates.
-	continues := previousID != "" && previousID == ev.TextID
-	if previousID == "" && ev.TextID == "" && statusOnly {
+	continues := previousID != "" && previousID == textID
+	if previousID == "" && textID == "" && statusOnly {
 		left, _ := utf8.DecodeLastRuneInString(text)
-		right, _ := utf8.DecodeRuneInString(ev.Text)
+		right, _ := utf8.DecodeRuneInString(delta)
 		continues = unicode.IsLetter(left) && unicode.IsLetter(right)
 	}
 	if !continues {
-		return text + "\n\n" + ev.Text
+		return text + "\n\n" + delta
 	}
 
 	// Move the whole interruption before the paragraph so the Markdown renderer
@@ -59,7 +62,7 @@ func (s *TextStream) Append(text string, ev LegacyEvent, count int, activity fun
 		_, offset := activity(i)
 		*offset = start
 	}
-	return text + ev.Text
+	return text + delta
 }
 
 type textBlock struct {
@@ -71,20 +74,22 @@ type textBlock struct {
 // TextBlocks assembles provider text blocks that can be corrected by a final snapshot.
 type TextBlocks []textBlock
 
-func (b *TextBlocks) Apply(current string, ev LegacyEvent) string {
-	index, found := slices.BinarySearchFunc(*b, ev.BlockID, compareTextBlockID)
-	if !ev.ReplaceBlock && found && index == len(*b)-1 && (*b)[index].text != "" {
-		(*b)[index].text += ev.Text
-		current += ev.Text
+// ApplyDelta appends or replaces the keyed block identified by blockID and
+// returns the reassembled text while updating each block's end boundary.
+func (b *TextBlocks) ApplyDelta(current, blockID, delta string, replace bool) string {
+	index, found := slices.BinarySearchFunc(*b, blockID, compareTextBlockID)
+	if !replace && found && index == len(*b)-1 && (*b)[index].text != "" {
+		(*b)[index].text += delta
+		current += delta
 		(*b)[index].end = len(current)
 		return current
 	}
 	if !found {
-		*b = slices.Insert(*b, index, textBlock{id: ev.BlockID, text: ev.Text})
-	} else if ev.ReplaceBlock {
-		(*b)[index].text = ev.Text
+		*b = slices.Insert(*b, index, textBlock{id: blockID, text: delta})
+	} else if replace {
+		(*b)[index].text = delta
 	} else {
-		(*b)[index].text += ev.Text
+		(*b)[index].text += delta
 	}
 
 	var text strings.Builder
@@ -128,29 +133,29 @@ func compareTextBlockID(block textBlock, id string) int {
 }
 
 // TextBuffer tracks streamed text or thinking output across both append-only
-// deltas (BlockID == "") and keyed snapshot replacements (BlockID != "" or
-// ReplaceBlock == true, including empty retry resets).
+// deltas (blockID == "") and keyed snapshot replacements (blockID != "" or
+// replace == true, including empty retry resets).
 type TextBuffer struct {
 	blocks TextBlocks
 	text   string
 }
 
-// Apply incorporates ev into the buffer and reports whether the accumulated
-// text changed.
-func (b *TextBuffer) Apply(ev LegacyEvent) bool {
-	if ev.Text == "" && !ev.ReplaceBlock {
+// ApplyDelta incorporates a text delta or snapshot replacement into the buffer
+// and reports whether the accumulated text changed.
+func (b *TextBuffer) ApplyDelta(blockID, text string, replace bool) bool {
+	if text == "" && !replace {
 		return false
 	}
 	var next string
-	if ev.BlockID == "" && ev.ReplaceBlock {
+	if blockID == "" && replace {
 		// An unkeyed replacement resets the whole buffer instead of leaving
 		// stale keyed blocks behind.
 		b.blocks = nil
-		if ev.Text != "" {
-			next = b.blocks.Apply("", ev)
+		if text != "" {
+			next = b.blocks.ApplyDelta("", "", text, true)
 		}
 	} else {
-		next = b.blocks.Apply(b.text, ev)
+		next = b.blocks.ApplyDelta(b.text, blockID, text, replace)
 	}
 	if next == b.text {
 		return false
@@ -173,21 +178,29 @@ type FinalTextCollector struct {
 	sawTool   bool
 }
 
-// Apply processes stream events, resetting the post-tool buffer whenever a tool
-// call starts or finishes so only text emitted after the final tool call is kept.
-func (c *FinalTextCollector) Apply(ev LegacyEvent) {
-	switch ev.Kind {
-	case LegacyEventToolStart, LegacyEventToolEnd:
-		// Reset on both start and end: providers like Pi can emit a final
-		// snapshot for the pre-tool message between proposed tool start and
-		// tool_execution_end, and resetting on end discards that stale narration.
-		c.sawTool = true
-		c.afterTool = TextBuffer{}
-	case LegacyEventText:
-		c.all.Apply(ev)
-		if c.sawTool {
-			c.afterTool.Apply(ev)
-		}
+// OnToolStart resets the post-tool buffer when a tool call begins.
+func (c *FinalTextCollector) OnToolStart() {
+	c.resetAfterTool()
+}
+
+// OnToolEnd resets the post-tool buffer when a tool call finishes. Providers
+// like Pi can emit a final snapshot for the pre-tool message between proposed
+// tool start and tool_execution_end, so resetting on end discards that stale
+// narration.
+func (c *FinalTextCollector) OnToolEnd() {
+	c.resetAfterTool()
+}
+
+func (c *FinalTextCollector) resetAfterTool() {
+	c.sawTool = true
+	c.afterTool = TextBuffer{}
+}
+
+// ApplyText incorporates an assistant text delta or snapshot replacement.
+func (c *FinalTextCollector) ApplyText(blockID, text string, replace bool) {
+	c.all.ApplyDelta(blockID, text, replace)
+	if c.sawTool {
+		c.afterTool.ApplyDelta(blockID, text, replace)
 	}
 }
 

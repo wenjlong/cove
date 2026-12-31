@@ -40,15 +40,15 @@ func journalForNewTurns(j RunJournal) RunJournal {
 
 // JournalEvent is one frame of a background run's replayable agent stream.
 type JournalEvent struct {
-	Agent              *harness.LegacyEvent           `json:"agent,omitempty"`
-	ApprovalID         string                         `json:"approval_id,omitempty"`
-	Decision           harness.LegacyApprovalDecision `json:"decision,omitempty"`
-	QuestionID         string                         `json:"question_id,omitempty"`
-	Answers            []harness.QuestionAnswer       `json:"answers,omitempty"`
-	QuestionReply      bool                           `json:"question_reply,omitempty"`
-	StructuredQuestion bool                           `json:"structured_question,omitempty"`
-	Steered            *JournalSteer                  `json:"steered,omitempty"`
-	Baseline           *JournalDiffBaseline           `json:"baseline,omitempty"`
+	Agent              *JournalAgentEvent       `json:"agent,omitempty"`
+	ApprovalID         string                   `json:"approval_id,omitempty"`
+	Decision           JournalApprovalDecision  `json:"decision,omitempty"`
+	QuestionID         string                   `json:"question_id,omitempty"`
+	Answers            []harness.QuestionAnswer `json:"answers,omitempty"`
+	QuestionReply      bool                     `json:"question_reply,omitempty"`
+	StructuredQuestion bool                     `json:"structured_question,omitempty"`
+	Steered            *JournalSteer            `json:"steered,omitempty"`
+	Baseline           *JournalDiffBaseline     `json:"baseline,omitempty"`
 }
 
 type JournalDiffBaseline struct {
@@ -66,16 +66,16 @@ type JournalSteer struct {
 
 // JournalAction controls a run owned by the desktop's local serve process.
 type JournalAction struct {
-	StopTask   string                         `json:"stop_task,omitempty"`
-	ApprovalID string                         `json:"approval_id,omitempty"`
-	Decision   harness.LegacyApprovalDecision `json:"decision,omitempty"`
-	QuestionID string                         `json:"question_id,omitempty"`
-	Answers    []harness.QuestionAnswer       `json:"answers,omitempty"`
-	Answer     string                         `json:"answer,omitempty"`
-	Cancel     bool                           `json:"cancel,omitempty"`
-	Prompt     string                         `json:"prompt,omitempty"`
-	Images     []string                       `json:"images,omitempty"`
-	Steer      *JournalSteer                  `json:"steer,omitempty"`
+	StopTask   string                   `json:"stop_task,omitempty"`
+	ApprovalID string                   `json:"approval_id,omitempty"`
+	Decision   JournalApprovalDecision  `json:"decision,omitempty"`
+	QuestionID string                   `json:"question_id,omitempty"`
+	Answers    []harness.QuestionAnswer `json:"answers,omitempty"`
+	Answer     string                   `json:"answer,omitempty"`
+	Cancel     bool                     `json:"cancel,omitempty"`
+	Prompt     string                   `json:"prompt,omitempty"`
+	Images     []string                 `json:"images,omitempty"`
+	Steer      *JournalSteer            `json:"steer,omitempty"`
 }
 
 func newJournalRun(req JournalRunRequest, started time.Time) *config.SavedAgentRun {
@@ -164,7 +164,7 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 				_ = journal.Action(context.Background(), id, JournalAction{Cancel: true})
 			}
 		},
-		resolveApproval: func(key string, decision harness.LegacyApprovalDecision) bool {
+		resolveApproval: func(key string, decision JournalApprovalDecision) bool {
 			return action(JournalAction{ApprovalID: key, Decision: decision})
 		},
 		resolveUserInput: func(key, text string) bool {
@@ -226,13 +226,13 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 					adapterID = resolved.ID()
 				}
 				switch ev.Kind {
-				case harness.LegacyEventError:
-					e.applyJournalLegacyError(threadID, messageID, ev.Err, ev.Outcome)
-				case harness.LegacyEventDone:
-					e.applyJournalLegacyDone(threadID, messageID, run, ev)
-				case harness.LegacyEventTurnCompleted:
+				case JournalEventError:
+					e.applyJournalError(threadID, messageID, ev.Err, ev.Outcome)
+				case JournalEventDone:
+					e.applyJournalDone(threadID, messageID, run, ev)
+				case JournalEventTurnCompleted:
 				default:
-					if converted := legacyEventToHarness(adapterID, ev); converted != nil {
+					if converted := journalEventToHarness(adapterID, ev); converted != nil {
 						e.applyEngineEvent(threadID, messageID, converted)
 					}
 				}
@@ -247,13 +247,13 @@ func (e *Engine) attachReader(ctx context.Context, threadID string, run *activeR
 			e.mu.RLock()
 			messageID := run.messageID
 			e.mu.RUnlock()
-			e.applyJournalLegacyError(threadID, messageID, err.Error(), harness.TurnFailed)
+			e.applyJournalError(threadID, messageID, err.Error(), harness.TurnFailed)
 		}
 		e.finishTurn(threadID, run)
 	}()
 }
 
-func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, outcome harness.TurnOutcome) {
+func (e *Engine) applyJournalError(threadID, messageID, errText string, outcome harness.TurnOutcome) {
 	e.mu.Lock()
 	if e.activeRuns[threadID] == nil || e.activeRuns[threadID].messageID != messageID {
 		e.mu.Unlock()
@@ -266,7 +266,7 @@ func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, ou
 		return
 	}
 	msg := &th.Messages[len(th.Messages)-1]
-	mapped := legacyTurnOutcomeCompat(outcome)
+	mapped := journalTurnOutcome(outcome)
 	if mapped != "" {
 		run.outcome = mapped
 	} else if run.outcome == "" {
@@ -300,7 +300,7 @@ func (e *Engine) applyJournalLegacyError(threadID, messageID, errText string, ou
 	e.mu.Unlock()
 }
 
-func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeRun, ev harness.LegacyEvent) {
+func (e *Engine) applyJournalDone(threadID, messageID string, run *activeRun, ev JournalAgentEvent) {
 	e.mu.Lock()
 	if e.activeRuns[threadID] != run || run.messageID != messageID {
 		e.mu.Unlock()
@@ -311,7 +311,7 @@ func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeR
 		e.mu.Unlock()
 		return
 	}
-	mapped := legacyTurnOutcomeCompat(ev.Outcome)
+	mapped := journalTurnOutcome(ev.Outcome)
 	if mapped != "" || run.outcome == "" {
 		run.outcome = mapped
 	}
@@ -324,7 +324,7 @@ func (e *Engine) applyJournalLegacyDone(threadID, messageID string, run *activeR
 
 type journalRunHandle struct {
 	cancel           func()
-	resolveApproval  func(string, harness.LegacyApprovalDecision) bool
+	resolveApproval  func(string, JournalApprovalDecision) bool
 	resolveUserInput func(string, string) bool
 	steer            func(string, []string) bool
 	canSteer         func() bool
@@ -337,7 +337,7 @@ func (h *journalRunHandle) Cancel() {
 	}
 }
 
-func (h *journalRunHandle) ResolveApproval(id string, decision harness.LegacyApprovalDecision) bool {
+func (h *journalRunHandle) ResolveApproval(id string, decision JournalApprovalDecision) bool {
 	return h != nil && h.resolveApproval != nil && h.resolveApproval(id, decision)
 }
 
@@ -399,9 +399,9 @@ func (e *Engine) applyJournalUpdate(threadID string, run *activeRun, frame Journ
 	if frame.ApprovalID != "" {
 		decision := "approved"
 		switch frame.Decision {
-		case harness.LegacyApprovalDeny:
+		case JournalApprovalDeny:
 			decision = "denied"
-		case harness.LegacyApprovalAllowAlways:
+		case JournalApprovalAllowAlways:
 			decision = "always_allowed"
 		}
 		for _, a := range e.approvals {

@@ -28,57 +28,39 @@ func (s *TurnStream) UsedBlocks() bool {
 	return s.usedBlocks
 }
 
-// ApplyText applies an LegacyEventText to current and updates Activity Text Anchors.
+// ApplyTextDelta applies a text delta or snapshot replacement to current and
+// updates Activity Text Anchors.
 //
-// On an unkeyed ReplaceBlock (ev.BlockID == "" && ev.ReplaceBlock), keyed state
-// is cleared, current is replaced verbatim with ev.Text, and offsets past
-// len(ev.Text) are clamped.
+// On an unkeyed replace (blockID == "" && replace), keyed state is cleared,
+// current is replaced verbatim with text, and offsets past len(text) are
+// clamped.
 //
-// Once any keyed Content Block has been seen, text events route through
+// Once any keyed Content Block has been seen, text deltas route through
 // TextBlocks and every Activity with a non-empty anchor is re-anchored via
-// TextBlocks.EndAt. Otherwise, TextStream.Append preserves paragraph breaks and
-// keeps interrupted prose contiguous.
-// ApplyTextDelta applies a neutral harness text delta.
+// TextBlocks.EndAt. Otherwise, TextStream.AppendDelta preserves paragraph breaks
+// and keeps interrupted prose contiguous.
 func (s *TurnStream) ApplyTextDelta(
 	current, textID, blockID, text string,
 	replace bool,
 	count int,
 	activity func(i int) (kind string, anchor string, offset *int),
 ) string {
-	return s.ApplyText(current, LegacyEvent{
-		Kind: LegacyEventText, TextID: textID, BlockID: blockID, Text: text, ReplaceBlock: replace,
-	}, count, activity)
-}
-
-// ApplyReasoningDelta applies a neutral harness reasoning delta.
-func (s *TurnStream) ApplyReasoningDelta(textLen int, blockID, text string, replace bool, ops ReasoningOps) bool {
-	return s.ApplyReasoning(textLen, LegacyEvent{
-		Kind: LegacyEventThinking, BlockID: blockID, Text: text, ReplaceBlock: replace,
-	}, ops)
-}
-
-func (s *TurnStream) ApplyText(
-	current string,
-	ev LegacyEvent,
-	count int,
-	activity func(i int) (kind string, anchor string, offset *int),
-) string {
-	if ev.Text == "" && !ev.ReplaceBlock {
+	if text == "" && !replace {
 		return current
 	}
 	switch {
-	case ev.BlockID == "" && ev.ReplaceBlock:
+	case blockID == "" && replace:
 		s.Reset()
 		for i := range count {
 			_, _, offset := activity(i)
-			if *offset > len(ev.Text) {
-				*offset = len(ev.Text)
+			if *offset > len(text) {
+				*offset = len(text)
 			}
 		}
-		return ev.Text
-	case ev.BlockID != "" || s.usedBlocks:
+		return text
+	case blockID != "" || s.usedBlocks:
 		s.usedBlocks = true
-		next := s.textBlocks.Apply(current, ev)
+		next := s.textBlocks.ApplyDelta(current, blockID, text, replace)
 		for i := range count {
 			_, anchor, offset := activity(i)
 			if anchor != "" {
@@ -87,7 +69,7 @@ func (s *TurnStream) ApplyText(
 		}
 		return next
 	default:
-		return s.textStream.Append(current, ev, count, func(i int) (string, *int) {
+		return s.textStream.AppendDelta(current, textID, text, count, func(i int) (string, *int) {
 			kind, _, offset := activity(i)
 			return kind, offset
 		})
@@ -131,8 +113,8 @@ func (s *TurnStream) AnchorActivity(
 	return afterBlock, textOffset, count
 }
 
-// ReasoningItem exposes the fields TurnStream.ApplyReasoning inspects for an
-// existing Activity entry.
+// ReasoningItem exposes the fields TurnStream.ApplyReasoningDelta inspects for
+// an existing Activity entry.
 type ReasoningItem struct {
 	IsReasoning bool
 	BlockID     string
@@ -140,7 +122,8 @@ type ReasoningItem struct {
 	TextOffset  int
 }
 
-// ReasoningOps connects TurnStream.ApplyReasoning to a consumer's Activity slice.
+// ReasoningOps connects TurnStream.ApplyReasoningDelta to a consumer's Activity
+// slice.
 type ReasoningOps struct {
 	Count  func() int
 	Item   func(i int) ReasoningItem
@@ -149,24 +132,24 @@ type ReasoningOps struct {
 	Insert func(insertAt int, blockID, afterBlock string, textOffset int, text string)
 }
 
-// ApplyReasoning reduces an LegacyEventThinking into a consumer's Activity slice and
-// reports whether the slice changed.
+// ApplyReasoningDelta reduces a reasoning delta or snapshot replacement into a
+// consumer's Activity slice and reports whether the slice changed.
 //
 // Rules:
-//   - Empty non-replace events are ignored.
-//   - Unkeyed ReplaceBlock clears all existing Reasoning Blocks (keeping other
+//   - Empty non-replace deltas are ignored.
+//   - Unkeyed replace clears all existing Reasoning Blocks (keeping other
 //     Activities in place) and inserts a single replacement block if non-blank.
-//   - Keyed events match existing (IsReasoning, BlockID) entries; updates in
-//     place (suppressing identical ReplaceBlock writes), deletes on empty
-//     ReplaceBlock, and ignores blank text when inserting a new block.
+//   - Keyed deltas match existing (IsReasoning, BlockID) entries; updates in
+//     place (suppressing identical replace writes), deletes on empty replace,
+//     and ignores blank text when inserting a new block.
 //   - Unkeyed deltas coalesce into the trailing Activity only when it is an
 //     unkeyed Reasoning Block at the current textLen; blank new blocks are
 //     ignored.
-func (s *TurnStream) ApplyReasoning(textLen int, ev LegacyEvent, ops ReasoningOps) bool {
-	if ev.Text == "" && !ev.ReplaceBlock {
+func (s *TurnStream) ApplyReasoningDelta(textLen int, blockID, text string, replace bool, ops ReasoningOps) bool {
+	if text == "" && !replace {
 		return false
 	}
-	if ev.BlockID == "" && ev.ReplaceBlock {
+	if blockID == "" && replace {
 		count := ops.Count()
 		reasoningCount := 0
 		singleIdx := -1
@@ -176,12 +159,12 @@ func (s *TurnStream) ApplyReasoning(textLen int, ev LegacyEvent, ops ReasoningOp
 				singleIdx = i
 			}
 		}
-		if reasoningCount == 0 && strings.TrimSpace(ev.Text) == "" {
+		if reasoningCount == 0 && strings.TrimSpace(text) == "" {
 			return false
 		}
 		if reasoningCount == 1 {
 			item := ops.Item(singleIdx)
-			if item.BlockID == "" && item.Text == ev.Text && strings.TrimSpace(ev.Text) != "" {
+			if item.BlockID == "" && item.Text == text && strings.TrimSpace(text) != "" {
 				return false
 			}
 		}
@@ -192,11 +175,11 @@ func (s *TurnStream) ApplyReasoning(textLen int, ev LegacyEvent, ops ReasoningOp
 				changed = true
 			}
 		}
-		if strings.TrimSpace(ev.Text) != "" {
+		if strings.TrimSpace(text) != "" {
 			afterBlock, offset, insertAt := s.AnchorActivity(textLen, "", ops.Count(), func(i int) string {
 				return ops.Item(i).BlockID
 			})
-			ops.Insert(insertAt, "", afterBlock, offset, ev.Text)
+			ops.Insert(insertAt, "", afterBlock, offset, text)
 			changed = true
 		}
 		return changed
@@ -204,10 +187,10 @@ func (s *TurnStream) ApplyReasoning(textLen int, ev LegacyEvent, ops ReasoningOp
 
 	count := ops.Count()
 	index := -1
-	if ev.BlockID != "" {
+	if blockID != "" {
 		for i := range count {
 			item := ops.Item(i)
-			if item.IsReasoning && item.BlockID == ev.BlockID {
+			if item.IsReasoning && item.BlockID == blockID {
 				index = i
 				break
 			}
@@ -220,30 +203,30 @@ func (s *TurnStream) ApplyReasoning(textLen int, ev LegacyEvent, ops ReasoningOp
 	}
 
 	if index < 0 {
-		if strings.TrimSpace(ev.Text) == "" {
+		if strings.TrimSpace(text) == "" {
 			return false
 		}
-		afterBlock, offset, insertAt := s.AnchorActivity(textLen, ev.BlockID, count, func(i int) string {
+		afterBlock, offset, insertAt := s.AnchorActivity(textLen, blockID, count, func(i int) string {
 			return ops.Item(i).BlockID
 		})
-		ops.Insert(insertAt, ev.BlockID, afterBlock, offset, ev.Text)
+		ops.Insert(insertAt, blockID, afterBlock, offset, text)
 		return true
 	}
 
-	if ev.ReplaceBlock {
-		if ev.Text == "" {
+	if replace {
+		if text == "" {
 			ops.Delete(index)
 			return true
 		}
-		if ops.Item(index).Text == ev.Text {
+		if ops.Item(index).Text == text {
 			return false
 		}
-		ops.Set(index, ev.Text)
+		ops.Set(index, text)
 		return true
 	}
-	if ev.Text == "" {
+	if text == "" {
 		return false
 	}
-	ops.Set(index, ops.Item(index).Text+ev.Text)
+	ops.Set(index, ops.Item(index).Text+text)
 	return true
 }

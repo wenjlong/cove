@@ -955,8 +955,12 @@ func NewUnattendedExecutor(cfg UnattendedExecutorConfig) AgentExecutor {
 				outMu.Lock()
 				defer outMu.Unlock()
 				switch ev.Kind {
-				case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
-					outBuf.Apply(ev)
+				case agent.EventText:
+					outBuf.ApplyText(ev.BlockID, ev.Text, ev.ReplaceBlock)
+				case agent.EventToolStart:
+					outBuf.OnToolStart()
+				case agent.EventToolEnd:
+					outBuf.OnToolEnd()
 				case agent.EventGoalFallback:
 					lastErr = goalFallback
 					outcome = agent.TurnFailed

@@ -617,7 +617,7 @@ func (m *BotMessage) applyThinkingWith(stream *agent.TurnStream, ev agent.Event)
 	if len(m.Worklog) == 0 && (strings.TrimSpace(m.Thinking) != "" || len(m.ToolCalls) > 0) {
 		m.seedWorklogFromLegacy()
 	}
-	changed := stream.ApplyReasoning(len(m.Text), ev, agent.ReasoningOps{
+	changed := stream.ApplyReasoningDelta(len(m.Text), ev.BlockID, ev.Text, ev.ReplaceBlock, agent.ReasoningOps{
 		Count: func() int { return len(m.Worklog) },
 		Item: func(i int) agent.ReasoningItem {
 			it := m.Worklog[i]
@@ -880,7 +880,7 @@ func (t *BotStreamTracker) ApplyText(m *BotMessage, ev agent.Event) bool {
 		return false
 	}
 	prev := m.Text
-	m.Text = t.stream.ApplyText(m.Text, ev, len(m.Worklog), func(i int) (string, string, *int) {
+	m.Text = t.stream.ApplyTextDelta(m.Text, ev.TextID, ev.BlockID, ev.Text, ev.ReplaceBlock, len(m.Worklog), func(i int) (string, string, *int) {
 		kind := "tool"
 		if m.Worklog[i].Kind == WorklogKindThinking {
 			kind = "reasoning"

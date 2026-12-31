@@ -914,6 +914,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	tab.ComposerInput = "Now add unit test"
 	// Re-render frame after async EventDone switched Stop back to Send.
 	tester.SetLocale("en")
+	tester.Frame()
 	if err := tester.Click("Send"); err != nil {
 		t.Fatalf("click Send follow-up: %v", err)
 	}

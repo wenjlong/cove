@@ -361,7 +361,7 @@ struct ReviewNotesSheet: View {
     }
 
     private func defaultPath() -> String {
-        if let selected = thread.map({ store.selectedDiffFile(for: $0) })?.path, !selected.isEmpty {
+        if let selected = thread.flatMap({ store.selectedDiffFile(for: $0) })?.path, !selected.isEmpty {
             return selected
         }
         return thread?.diffs.first?.path ?? ""

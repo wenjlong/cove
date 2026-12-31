@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/harness"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -20,7 +21,15 @@ import (
 // the first seeded thread, and mounts a fresh headless tester.
 func newWorkspaceHeadlessApp(t *testing.T, dark bool, locale string, threads ...*Thread) (*App, *ui.Tester) {
 	t.Helper()
+	return newWorkspaceHeadlessAppWithHarnesses(t, dark, locale, nil, threads...)
+}
+
+func newWorkspaceHeadlessAppWithHarnesses(t *testing.T, dark bool, locale string, registry harness.Registry, threads ...*Thread) (*App, *ui.Tester) {
+	t.Helper()
 	app, _ := newHeadlessApp(dark, locale)
+	if registry != nil {
+		app.Harnesses = registry
+	}
 	app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
 	app.clearDemoData()
 	setTestThreads(app, threads...)
@@ -793,7 +802,8 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id
 						Provider: prov, Mode: agent.ModeOpenCodeBuild,
 						WorktreePath: workDir, Workspace: WorkspaceWorktree, Branch: "feat/modes", Status: StatusReady,
 					}
-					app, tester := newWorkspaceHeadlessApp(t, locale != "en", locale, seed)
+					registry := agent.NewHarnessRegistry(agent.RegistryOptions{DisableWSLProbe: true})
+					app, tester := newWorkspaceHeadlessAppWithHarnesses(t, locale != "en", locale, registry, seed)
 					defer app.Close()
 					app.RefreshCLIStatus()
 					app.Sync()

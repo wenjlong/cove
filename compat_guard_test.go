@@ -25,8 +25,6 @@ var legacySourceFileAllowlist = map[string]bool{
 	"internal/harness/legacy_text_blocks.go": true,
 	"internal/harness/legacy_turn_stream.go": true,
 	"internal/harness/legacy_types.go":       true,
-	"internal/remote/legacy_runs.go":         true,
-	"internal/remote/legacy_runs_test.go":    true,
 }
 
 // harnessLegacyRefAllowlist is a strict one-way ratchet of per-file references

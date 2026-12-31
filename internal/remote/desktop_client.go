@@ -161,8 +161,7 @@ func (c *DesktopClient) Action(ctx context.Context, id string, action DesktopAct
 	return c.sendAction(ctx, id, action)
 }
 
-// The private wire and journals retain the original provider ID so that
-// actions can also be forwarded unchanged to a v0.30 helper.
+// The private wire and journals retain the original provider ID.
 func (c *DesktopClient) sendAction(ctx context.Context, id string, action DesktopAction) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()

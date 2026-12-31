@@ -297,7 +297,7 @@ func (a *App) applyStreamFixtureEvent(th *Thread, msg *Message, ev agent.Event, 
 		}
 
 	case agent.EventSessionInfo:
-		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
+		if title := fixtureTitleForSession(ev, th.SessionID); title != "" && title != th.Title {
 			if updated, ok := a.commitThreadMutation(th, func(ws workspaceMutator) (core.Thread, error) {
 				return ws.SetThreadGeneratedTitle(context.Background(), th.ID, title)
 			}); ok {
@@ -530,12 +530,23 @@ func refreshStreamFixtureStatus(t *Thread) {
 	}
 }
 
+func fixtureTitleForSession(ev agent.Event, sessionID string) string {
+	if ev.SessionID != "" && sessionID != "" && ev.SessionID != sessionID {
+		return ""
+	}
+	s := strings.TrimSpace(strings.Join(strings.Fields(ev.SessionTitle), " "))
+	if r := []rune(s); len(r) > 48 {
+		return string(r[:48]) + "…"
+	}
+	return s
+}
+
 func (m *Message) applyText(ev agent.Event) {
 	var items []*ToolCallItem
 	if m.Tools != nil {
 		items = m.Tools.Items
 	}
-	m.Text = m.stream.ApplyText(m.Text, ev, len(items), func(i int) (string, string, *int) {
+	m.Text = m.stream.ApplyTextDelta(m.Text, ev.TextID, ev.BlockID, ev.Text, ev.ReplaceBlock, len(items), func(i int) (string, string, *int) {
 		return items[i].Kind, items[i].afterBlock, &items[i].textOffset
 	})
 }
@@ -547,7 +558,7 @@ func (a *App) applyThinking(th *Thread, msg *Message, ev agent.Event) bool {
 		}
 		return len(msg.Tools.Items)
 	}
-	changed := msg.stream.ApplyReasoning(len(msg.Text), ev, agent.ReasoningOps{
+	changed := msg.stream.ApplyReasoningDelta(len(msg.Text), ev.BlockID, ev.Text, ev.ReplaceBlock, agent.ReasoningOps{
 		Count: itemCount,
 		Item: func(i int) agent.ReasoningItem {
 			it := msg.Tools.Items[i]

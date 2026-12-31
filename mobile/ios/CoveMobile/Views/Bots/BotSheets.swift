@@ -1535,6 +1535,7 @@ private func sheetInputBox(pal: CovePalette) -> some View {
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
 }
 
+@MainActor
 private func sheetErrorBanner(_ message: String, pal: CovePalette) -> some View {
     HStack(alignment: .top, spacing: 8) {
         Image(systemName: "exclamationmark.triangle.fill")

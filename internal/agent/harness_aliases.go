@@ -9,8 +9,8 @@ import (
 )
 
 // Shared neutral value types. The Harness contract package is the source of
-// truth for both contract and legacy wire helper shapes; internal/agent
-// aliases them so existing callers and tests keep compiling unchanged.
+// truth for these shapes; internal/agent aliases them so existing callers and
+// tests keep compiling unchanged.
 type PlanStep = harness.PlanStep
 type UsageStats = harness.Usage
 type ToolAction = harness.ToolAction
@@ -31,9 +31,6 @@ type ContextWindowConfig = harness.ContextWindowConfig
 type ServiceTier = harness.ServiceTier
 type SessionConfig = harness.SessionConfig
 type ApprovalParam = harness.ApprovalParam
-type ApprovalDecision = harness.LegacyApprovalDecision
-type EventKind = harness.LegacyEventKind
-type Event = harness.LegacyEvent
 type QuestionPrompt = harness.QuestionPrompt
 type QuestionResponder = harness.QuestionResponder
 type TurnStream = harness.TurnStream
@@ -63,34 +60,6 @@ const (
 	TurnFailed      = harness.TurnFailed
 	TurnCancelled   = harness.TurnCancelled
 	TurnInterrupted = harness.TurnInterrupted
-
-	ApprovalAllowOnce   = harness.LegacyApprovalAllowOnce
-	ApprovalAllowAlways = harness.LegacyApprovalAllowAlways
-	ApprovalDeny        = harness.LegacyApprovalDeny
-
-	EventSession         = harness.LegacyEventSession
-	EventThinking        = harness.LegacyEventThinking
-	EventText            = harness.LegacyEventText
-	EventToolStart       = harness.LegacyEventToolStart
-	EventToolUpdate      = harness.LegacyEventToolUpdate
-	EventToolEnd         = harness.LegacyEventToolEnd
-	EventPlan            = harness.LegacyEventPlan
-	EventQuestions       = harness.LegacyEventQuestions
-	EventUsage           = harness.LegacyEventUsage
-	EventStatus          = harness.LegacyEventStatus
-	EventApproval        = harness.LegacyEventApproval
-	EventLog             = harness.LegacyEventLog
-	EventDone            = harness.LegacyEventDone
-	EventError           = harness.LegacyEventError
-	EventTurnCompleted   = harness.LegacyEventTurnCompleted
-	EventCommands        = harness.LegacyEventCommands
-	EventSessionInfo     = harness.LegacyEventSessionInfo
-	EventSuggestions     = harness.LegacyEventSuggestions
-	EventToolDiscard     = harness.LegacyEventToolDiscard
-	EventSessionConfig   = harness.LegacyEventSessionConfig
-	EventBackgroundTasks = harness.LegacyEventBackgroundTasks
-	EventGoal            = harness.LegacyEventGoal
-	EventGoalFallback    = harness.LegacyEventGoalFallback
 )
 
 // Question helpers re-exported for existing agent callers and tests.

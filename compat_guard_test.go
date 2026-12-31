@@ -32,9 +32,7 @@ var legacySourceFileAllowlist = map[string]bool{
 // LegacyApprovalDecision, and their constants) across production code, tests,
 // and type-alias re-exports. Counts may only decrease: tighten or delete
 // entries whenever references are removed; never add files or raise counts.
-var harnessLegacyRefAllowlist = map[string]int{
-	"internal/agent/harness_aliases.go": 29,
-}
+var harnessLegacyRefAllowlist = map[string]int{}
 
 func TestLegacyCompatGuard(t *testing.T) {
 	root, err := os.Getwd()

@@ -476,7 +476,13 @@ func TestBackgroundJournalEventsMatchNormalEngineTurn(t *testing.T) {
 		t.Fatalf("background journal starts/acks = %d/%d", len(starts), len(acks))
 	}
 
-	if got, want := normalizedContractEvents(bgCollected), normalizedContractEvents(normalCollected); !slices.Equal(got, want) {
+	got, want := normalizedContractEvents(bgCollected), normalizedContractEvents(normalCollected)
+	// Approval/question resolution publishes status transitions and follow-up
+	// deltas from concurrent UI callbacks; compare the emitted event multiset
+	// rather than depending on that scheduling order.
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
 		t.Fatalf("background events differ from normal turn:\n got=%v\nwant=%v", got, want)
 	}
 	if !slices.Equal(bgPersisted, normalPersisted) {

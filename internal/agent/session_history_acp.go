@@ -316,6 +316,13 @@ func loadACPSessionTranscriptWithProcess(
 		case rep := <-ch:
 			return rep.result, rep.err
 		case rErr := <-readDone:
+			// The reader delivers the reply before signaling EOF; prefer an
+			// already-queued reply over the stream ending on the same turn.
+			select {
+			case rep := <-ch:
+				return rep.result, rep.err
+			default:
+			}
 			if rErr != nil {
 				return nil, rErr
 			}

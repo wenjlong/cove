@@ -349,6 +349,12 @@ func attachSyntheticRemoteBots(app *App, snap remote.BotsSnapshot) *remoteWorksp
 	rh.loaded = true
 	rh.unsupported = false
 	rh.applySnapshot(snap)
+	// Stop the synthetic host's background connect retries so they cannot
+	// interleave UI updates (or reset hover/transition state) while a test
+	// drives deterministic frames against the injected snapshot.
+	if r.cancel != nil {
+		r.cancel()
+	}
 	app.setActivePage("bots")
 	return r
 }

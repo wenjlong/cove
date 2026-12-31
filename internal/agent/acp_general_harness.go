@@ -677,6 +677,9 @@ func (a *acpGeneralAdapter) normalizePermissionMode(raw harness.PermissionModeID
 }
 
 func (a *acpGeneralAdapter) normalizeServiceTier(ctx context.Context, raw harness.ServiceTierID, workspaceDir string, catalog harness.Catalog) (harness.ServiceTierID, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return "", nil
+	}
 	switch a.provider {
 	case ProviderHermes:
 		return normalizeHermesServiceTier(raw, catalog)

@@ -266,7 +266,20 @@ func TestBackgroundJournalStructuredQuestionUsesEngineLifecycle(t *testing.T) {
 				t.Fatalf("submit question: %v", err)
 			}
 			frameUntil(t, tester, "journal question answered", func() bool {
-				return th.Status == StatusRunning && tester.HasText("follow-up")
+				canonical, err := app.workspaceReader().ThreadByID(th.ID)
+				if err != nil || canonical.Status != "running" {
+					return false
+				}
+				_, _, actions, _, _, _ := client.snapshot()
+				if len(actions) != 1 {
+					return false
+				}
+				for _, msg := range canonical.Messages {
+					if strings.Contains(msg.Text, "follow-up") {
+						return true
+					}
+				}
+				return false
 			})
 			canonical, err := app.workspaceReader().ThreadByID(th.ID)
 			if err != nil || len(canonical.Messages) != 2 {

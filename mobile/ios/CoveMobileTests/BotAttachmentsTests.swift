@@ -259,7 +259,7 @@ struct BotAttachmentsTests {
         #expect(chatMessage.attachments[0].name == "report.pdf")
         #expect(chatMessage.attachments[0].index == 0)
         #expect(chatMessage.attachments[0].mimeType == "application/pdf")
-        #expect(chatMessage.attachments[0].url.lastPathComponent == "0")
+        #expect(URL(string: chatMessage.attachments[0].url)?.lastPathComponent == "0")
         #expect(!chatMessage.attachments[0].isImage)
         #expect(chatMessage.attachments[1].isImage)
         #expect(chatMessage.imageAttachments.map(\.name) == ["chart.png"])

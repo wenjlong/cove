@@ -161,6 +161,23 @@ func TestOpenCodeHarnessCatalogWorkspaceModesAndLegacyMapping(t *testing.T) {
 	}
 }
 
+func TestGeneralACPNormalizeOptionsAllowsEmptyServiceTier(t *testing.T) {
+	rt := &adapterRuntime{resolveCLI: func(bin string) (string, error) { return "/synthetic/bin/" + bin, nil }}
+	adapter := newOpenCodeHarnessAdapter(opencodeAdapterOptions{
+		runtime:             rt,
+		probeWorkspaceModes: func(context.Context, string, string) ([]PermissionOption, error) { return nil, nil },
+	})
+	got, err := adapter.NormalizeOptions(t.Context(), harness.CatalogScope{WorkspaceDir: t.TempDir()}, harness.OptionSelection{
+		PermissionMode: "opencode:yolo",
+	})
+	if err != nil {
+		t.Fatalf("NormalizeOptions: %v", err)
+	}
+	if got.PermissionMode != "opencode:yolo" || got.ServiceTier != "" {
+		t.Fatalf("NormalizeOptions = %+v", got)
+	}
+}
+
 func TestGeneralACPReviewFallbackHonorsNativeCommand(t *testing.T) {
 	workspace := t.TempDir()
 	var mu sync.Mutex

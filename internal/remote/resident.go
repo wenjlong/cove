@@ -102,7 +102,6 @@ func listenPrivate(dir string) (net.Listener, error) {
 
 type startup struct {
 	botsDesktopOnly bool
-	threads         []config.SavedThread
 	addr            string
 	manual          bool
 	hookPort        string
@@ -127,7 +126,6 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		lock.Close()
 		return nil, err
 	}
-	runs.followLegacy(client.root, init.threads)
 	opts.Journal = runJournal{client}
 	var botsMgr *bots.Manager
 	var hub *botsHub

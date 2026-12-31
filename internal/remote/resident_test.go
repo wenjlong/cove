@@ -362,12 +362,7 @@ func newResident(opts core.Options, auth *AuthStore, runner agent.Runner) (*resi
 	if err != nil {
 		return nil, err
 	}
-	prefs, err := config.Load(opts.PrefsPath)
-	if err != nil {
-		lock.Close()
-		return nil, err
-	}
-	return startResident(opts, auth, runner, lock, startup{threads: prefs.Threads, addr: "127.0.0.1:0"})
+	return startResident(opts, auth, runner, lock, startup{addr: "127.0.0.1:0"})
 }
 
 func TestResidentRecoversPendingSubmission(t *testing.T) {

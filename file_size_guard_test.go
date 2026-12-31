@@ -80,7 +80,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/remote/server.go":                               884,
 	"internal/ui/agent_update.go":                             1066,
 	"internal/ui/app_test.go":                                 5847,
-	"internal/ui/bots.go":                                     3941,
 	"internal/ui/bots_host_contract_test.go":                  938,
 	"internal/ui/bots_host_local.go":                          1100,
 	"internal/ui/bots_host_remote.go":                         928,
@@ -166,7 +165,18 @@ var splitTargetByteFiles = map[string][]string{
 	},
 
 	// Ticket #82: internal/ui/bots.go split outputs.
-	"internal/ui/bots.go": {},
+	"internal/ui/bots.go": {
+		"internal/ui/bots.go",
+		"internal/ui/bots_actions.go",
+		"internal/ui/bots_cards.go",
+		"internal/ui/bots_mention.go",
+		"internal/ui/bots_message.go",
+		"internal/ui/bots_nav.go",
+		"internal/ui/bots_page.go",
+		"internal/ui/bots_stage.go",
+		"internal/ui/bots_transcript.go",
+		"internal/ui/bots_worker_group.go",
+	},
 }
 
 func TestFileSizeGuard(t *testing.T) {

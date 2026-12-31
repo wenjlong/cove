@@ -190,19 +190,10 @@ jobs:
     name: iOS Unit Tests
     needs: changes
     if: needs.changes.outputs.ios == 'true'
-    runs-on: macos-15-intel
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Select latest installed Xcode
-        shell: bash
-        run: |
-          set -euo pipefail
-          XCODE_APP="$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort | tail -n 1)"
-          if [ -n "${XCODE_APP}" ]; then
-            sudo xcode-select -s "${XCODE_APP}"
-          fi
 
       - name: Run CoveMobileTests on iPhone simulator
         working-directory: mobile/ios

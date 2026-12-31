@@ -38,7 +38,7 @@ cove/
 
 ## Desktop UI highlights
 
-- `internal/ui/app.go`: root App state, shortcuts, layout, and actions.
+- `internal/ui/app.go`, `app_*.go`: root App state, persistence (`app_persistence.go`), actions/shortcuts/terminals (`app_actions.go`), layout/navigation (`app_view.go`), messaging/queue (`app_messages.go`), thread creation/worktree modals (`app_thread_create.go`, `app_worktree_modals.go`), and cleanup/slug helpers (`app_cleanup.go`).
 - `internal/ui/workspace.go`: UI-owned `workspaceReader` / `workspaceMutator` seam contracts, Engine adapter, and typed mutation inputs/results. Reads expose ordered indexes plus per-ID immutable pulls and revisions; mutations are typed semantic operations only.
 - `internal/ui/workspace_composite.go`: composite ID router (`compositeWorkspace`) that routes reads/writes by ownership between the Engine adapter and the UI-local Demo Fixture adapter and merges demo values only at the read seam.
 - `internal/ui/workspace_demo.go`, `workspace_demo_seed.go`: UI-local Demo Fixture adapter and synthetic onboarding/demo fixtures. Demo values never enter Engine state, persistence, snapshots, remote sync, or notifications.

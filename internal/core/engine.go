@@ -1928,15 +1928,15 @@ func (e *Engine) ReleaseThread(threadID string) {
 // approvals deliver through their legacy control handle.
 func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
 	norm := normalizeDecision(decision)
-	journalDec := harness.LegacyApprovalAllowOnce
+	journalDec := JournalApprovalAllowOnce
 	harnessDec := harness.ApprovalAllowOnce
 	approvedBool := true
 	switch norm {
 	case "always_allowed":
-		journalDec = harness.LegacyApprovalAllowAlways
+		journalDec = JournalApprovalAllowAlways
 		harnessDec = harness.ApprovalAllowAlways
 	case "denied":
-		journalDec = harness.LegacyApprovalDeny
+		journalDec = JournalApprovalDeny
 		harnessDec = harness.ApprovalDeny
 		approvedBool = false
 	}

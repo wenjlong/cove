@@ -131,7 +131,7 @@ func (c *DesktopClient) watch(ctx context.Context, id string, emit func(DesktopE
 					}
 					offset++
 					emit(ev)
-					if ev.Agent != nil && ev.Agent.Kind == agent.EventDone {
+					if ev.Agent != nil && ev.Agent.Kind == core.JournalEventDone {
 						response.Body.Close()
 						return nil
 					}

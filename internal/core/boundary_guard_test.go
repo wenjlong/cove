@@ -261,14 +261,9 @@ var coreLegacyFileAllowlist = map[string]bool{}
 
 // coreHarnessLegacyRefAllowlist is a strict one-way ratchet of per-file
 // references to harness.Legacy* symbols inside internal/core (including tests
-// and type-alias re-exports). Counts may only decrease.
-var coreHarnessLegacyRefAllowlist = map[string]int{
-	"engine.go":                   3,
-	"journal.go":                  12,
-	"journal_events.go":           26,
-	"journal_test.go":             23,
-	"session_import_sync_test.go": 3,
-}
+// and type-alias re-exports). It is empty by design; internal/core must not
+// reference harness.Legacy* symbols.
+var coreHarnessLegacyRefAllowlist = map[string]int{}
 
 var skippedCoreGuardDirs = map[string]bool{
 	".git":       true,

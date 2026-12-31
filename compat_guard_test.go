@@ -33,12 +33,7 @@ var legacySourceFileAllowlist = map[string]bool{
 // and type-alias re-exports. Counts may only decrease: tighten or delete
 // entries whenever references are removed; never add files or raise counts.
 var harnessLegacyRefAllowlist = map[string]int{
-	"internal/agent/harness_aliases.go":         29,
-	"internal/core/engine.go":                   3,
-	"internal/core/journal.go":                  12,
-	"internal/core/journal_events.go":           26,
-	"internal/core/journal_test.go":             23,
-	"internal/core/session_import_sync_test.go": 3,
+	"internal/agent/harness_aliases.go": 29,
 }
 
 func TestLegacyCompatGuard(t *testing.T) {

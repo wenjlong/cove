@@ -61,30 +61,30 @@ func (e *Engine) legacyJournalRunRequest(adapter harness.Adapter, req harness.Tu
 	return legacy
 }
 
-func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.Event {
+func journalEventToHarness(adapterID harness.ID, ev JournalAgentEvent) harness.Event {
 	switch ev.Kind {
-	case harness.LegacyEventSession:
+	case JournalEventSession:
 		if ev.SessionID == "" {
 			return nil
 		}
 		return harness.SessionBound{Session: harness.SessionRef{Harness: adapterID, ID: ev.SessionID}}
-	case harness.LegacyEventSessionInfo:
+	case JournalEventSessionInfo:
 		var session *harness.SessionRef
 		if ev.SessionID != "" {
 			ref := harness.SessionRef{Harness: adapterID, ID: ev.SessionID}
 			session = &ref
 		}
 		return harness.SessionInfo{Session: session, Title: ev.SessionTitle}
-	case harness.LegacyEventThinking:
+	case JournalEventThinking:
 		return harness.ReasoningDelta{BlockID: ev.BlockID, Text: ev.Text, Replace: ev.ReplaceBlock}
-	case harness.LegacyEventText:
+	case JournalEventText:
 		return harness.TextDelta{TextID: ev.TextID, BlockID: ev.BlockID, Text: ev.Text, Replace: ev.ReplaceBlock}
-	case harness.LegacyEventToolStart, harness.LegacyEventToolUpdate, harness.LegacyEventToolEnd:
+	case JournalEventToolStart, JournalEventToolUpdate, JournalEventToolEnd:
 		phase := harness.ToolStarted
 		switch ev.Kind {
-		case harness.LegacyEventToolUpdate:
+		case JournalEventToolUpdate:
 			phase = harness.ToolUpdated
-		case harness.LegacyEventToolEnd:
+		case JournalEventToolEnd:
 			phase = harness.ToolFinished
 		}
 		return harness.ToolEvent{
@@ -105,11 +105,11 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 			Failed:   ev.ToolError,
 			Images:   slices.Clone(ev.ToolImages),
 		}
-	case harness.LegacyEventToolDiscard:
+	case JournalEventToolDiscard:
 		return harness.ToolDiscarded{ID: ev.ToolID}
-	case harness.LegacyEventPlan:
+	case JournalEventPlan:
 		return harness.PlanUpdated{Steps: slices.Clone(ev.PlanSteps)}
-	case harness.LegacyEventQuestions:
+	case JournalEventQuestions:
 		refID := firstNonEmptyStr(ev.QuestionID, ev.AsyncQuestionID)
 		if len(ev.Questions) == 0 {
 			if ev.QuestionRequest != nil {
@@ -130,18 +130,18 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 				Items:     slices.Clone(ev.Questions),
 			},
 		}}
-	case harness.LegacyEventUsage:
+	case JournalEventUsage:
 		if ev.Usage == nil {
 			return nil
 		}
 		return harness.UsageUpdated{Usage: harness.Usage(*ev.Usage)}
-	case harness.LegacyEventStatus:
+	case JournalEventStatus:
 		args := make(map[string]any, len(ev.StatusArgs))
 		for k, v := range ev.StatusArgs {
 			args[k] = v
 		}
 		return harness.StatusNote{Key: ev.StatusKey, Args: args, Text: ev.Text}
-	case harness.LegacyEventApproval:
+	case JournalEventApproval:
 		params := make([]harness.ApprovalParam, 0, len(ev.ApprovalParams)+2)
 		hasTool, hasCommand := false, false
 		for _, param := range ev.ApprovalParams {
@@ -164,11 +164,11 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 		var options []harness.ApprovalDecision
 		for _, decision := range ev.ApprovalOptions {
 			switch decision {
-			case harness.LegacyApprovalAllowOnce:
+			case JournalApprovalAllowOnce:
 				options = append(options, harness.ApprovalAllowOnce)
-			case harness.LegacyApprovalAllowAlways:
+			case JournalApprovalAllowAlways:
 				options = append(options, harness.ApprovalAllowAlways)
-			case harness.LegacyApprovalDeny:
+			case JournalApprovalDeny:
 				options = append(options, harness.ApprovalDeny)
 			}
 		}
@@ -185,9 +185,9 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 				Options:  options,
 			},
 		}}
-	case harness.LegacyEventLog:
+	case JournalEventLog:
 		return harness.LogEntry{Name: string(adapterID), Level: "info", Text: ev.Text}
-	case harness.LegacyEventCommands:
+	case JournalEventCommands:
 		commands := make([]harness.Command, 0, len(ev.Commands))
 		for _, command := range ev.Commands {
 			trigger := strings.TrimSpace(command.Trigger)
@@ -203,9 +203,9 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 			})
 		}
 		return harness.CommandsChanged{Commands: commands}
-	case harness.LegacyEventSuggestions:
+	case JournalEventSuggestions:
 		return harness.SuggestionsUpdated{Suggestions: slices.Clone(ev.Suggestions)}
-	case harness.LegacyEventSessionConfig:
+	case JournalEventSessionConfig:
 		out := harness.SessionConfigChanged{Session: harness.SessionRef{Harness: adapterID, ID: ev.SessionID}}
 		if ev.SessionConfig == nil {
 			return out
@@ -246,9 +246,9 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 			}
 		}
 		return out
-	case harness.LegacyEventBackgroundTasks:
+	case JournalEventBackgroundTasks:
 		return harness.BackgroundTasksChanged{Tasks: slices.Clone(ev.Tasks)}
-	case harness.LegacyEventGoal:
+	case JournalEventGoal:
 		var session *harness.SessionRef
 		if ev.SessionID != "" {
 			ref := harness.SessionRef{Harness: adapterID, ID: ev.SessionID}
@@ -260,7 +260,7 @@ func legacyEventToHarness(adapterID harness.ID, ev harness.LegacyEvent) harness.
 			goal = &copied
 		}
 		return harness.GoalChanged{Session: session, Goal: goal, Err: ev.Err}
-	case harness.LegacyEventGoalFallback:
+	case JournalEventGoalFallback:
 		return harness.GoalUnsupported{Command: ev.Text}
 	}
 	return nil
@@ -289,7 +289,7 @@ func legacySteerInputCompat(prompt string, attachments []harness.Attachment) (st
 	return prompt, images, true
 }
 
-func legacyTurnOutcomeCompat(outcome harness.TurnOutcome) harness.Outcome {
+func journalTurnOutcome(outcome harness.TurnOutcome) harness.Outcome {
 	switch outcome {
 	case harness.TurnCancelled:
 		return harness.OutcomeCancelled

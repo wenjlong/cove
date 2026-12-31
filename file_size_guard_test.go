@@ -68,7 +68,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/bots/types.go":                                  2438,
 	"internal/core/capture_ops.go":                            1007,
 	"internal/core/core_test.go":                              1820,
-	"internal/core/engine.go":                                 3841,
 	"internal/core/remote_ops.go":                             891,
 	"internal/diagram/math.go":                                925,
 	"internal/git/git.go":                                     1633,
@@ -143,7 +142,17 @@ var splitTargetByteFiles = map[string][]string{
 	},
 
 	// Ticket #80: internal/core/engine.go split outputs.
-	"internal/core/engine.go": {},
+	"internal/core/engine.go": {
+		"internal/core/engine.go",
+		"internal/core/engine_approvals.go",
+		"internal/core/engine_completion.go",
+		"internal/core/engine_events.go",
+		"internal/core/engine_git.go",
+		"internal/core/engine_persistence.go",
+		"internal/core/engine_repos.go",
+		"internal/core/engine_threads.go",
+		"internal/core/engine_turns.go",
+	},
 
 	// Ticket #81: internal/ui/app.go split outputs.
 	"internal/ui/app.go": {},

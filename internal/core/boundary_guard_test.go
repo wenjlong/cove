@@ -7,7 +7,9 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -250,5 +252,413 @@ var providerFixture = "claude"
 		if strings.Contains(joined, wantClean) {
 			t.Errorf("unexpected violation for clean file %s:\n%s", wantClean, joined)
 		}
+	}
+}
+
+// coreLegacyFileAllowlist locks any legacy_*.go files inside internal/core.
+// It is empty by design; do not add new legacy_*.go files in internal/core.
+var coreLegacyFileAllowlist = map[string]bool{}
+
+// coreHarnessLegacyRefAllowlist is a strict one-way ratchet of per-file
+// references to harness.Legacy* symbols inside internal/core (including tests
+// and type-alias re-exports). Counts may only decrease.
+var coreHarnessLegacyRefAllowlist = map[string]int{
+	"engine.go":                   3,
+	"journal.go":                  12,
+	"journal_events.go":           26,
+	"journal_test.go":             23,
+	"session_import_sync_test.go": 3,
+}
+
+var skippedCoreGuardDirs = map[string]bool{
+	".git":       true,
+	".worktrees": true,
+	"vendor":     true,
+}
+
+func scanCoreLegacyBoundary(coreDir string, fileAllowlist map[string]bool, refAllowlist map[string]int) ([]boundaryViolation, error) {
+	fset := token.NewFileSet()
+	seenLegacyFiles := map[string]bool{}
+	refLines := map[string][]int{}
+	var violations []boundaryViolation
+
+	err := filepath.WalkDir(coreDir, func(filePath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if filePath != coreDir && skippedCoreGuardDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") {
+			return nil
+		}
+
+		relPath, err := filepath.Rel(coreDir, filePath)
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(relPath)
+
+		if strings.HasPrefix(name, "legacy_") {
+			seenLegacyFiles[rel] = true
+			if !fileAllowlist[rel] {
+				violations = append(violations, boundaryViolation{
+					File:   rel,
+					Reason: "unlisted legacy_*.go source file in internal/core; do not add new legacy_* files",
+				})
+			}
+		}
+
+		file, err := parser.ParseFile(fset, filePath, nil, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", rel, err)
+		}
+
+		aliases, dotImport := corePackageImportAliases(file, harnessRootImport)
+		if len(aliases) == 0 && !dotImport {
+			return nil
+		}
+		if lines := coreLegacySymbolLines(fset, file, aliases, dotImport); len(lines) > 0 {
+			refLines[rel] = lines
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var missingFiles []string
+	for rel := range fileAllowlist {
+		if !seenLegacyFiles[rel] {
+			missingFiles = append(missingFiles, rel)
+		}
+	}
+	sort.Strings(missingFiles)
+	for _, rel := range missingFiles {
+		violations = append(violations, boundaryViolation{
+			File:   rel,
+			Reason: "allowlisted legacy_*.go file no longer exists; remove it from coreLegacyFileAllowlist",
+		})
+	}
+
+	seenRefFiles := map[string]bool{}
+	var files []string
+	for rel := range refLines {
+		seenRefFiles[rel] = true
+		files = append(files, rel)
+	}
+	for rel := range refAllowlist {
+		if !seenRefFiles[rel] {
+			files = append(files, rel)
+		}
+	}
+	sort.Strings(files)
+
+	for _, rel := range files {
+		lines := refLines[rel]
+		slices.Sort(lines)
+		actual := len(lines)
+		allowed, listed := refAllowlist[rel]
+		firstLine := 0
+		if actual > 0 {
+			firstLine = lines[0]
+		}
+		switch {
+		case !listed && actual > 0:
+			violations = append(violations, boundaryViolation{
+				File:   rel,
+				Line:   firstLine,
+				Reason: fmt.Sprintf("unlisted file references harness.Legacy* at lines %s (actual=%d allowed=0)", coreFormatLineList(lines), actual),
+			})
+		case listed && actual > allowed:
+			violations = append(violations, boundaryViolation{
+				File:   rel,
+				Line:   firstLine,
+				Reason: fmt.Sprintf("harness.Legacy* reference count exceeds allowlist ceiling at lines %s (actual=%d allowed=%d)", coreFormatLineList(lines), actual, allowed),
+			})
+		case listed && actual == 0:
+			violations = append(violations, boundaryViolation{
+				File:   rel,
+				Reason: fmt.Sprintf("allowlisted file has no harness.Legacy* references left; remove it from coreHarnessLegacyRefAllowlist (actual=0 allowed=%d)", allowed),
+			})
+		case listed && actual < allowed:
+			violations = append(violations, boundaryViolation{
+				File:   rel,
+				Line:   firstLine,
+				Reason: fmt.Sprintf("harness.Legacy* reference count dropped below allowlist ceiling at lines %s; tighten coreHarnessLegacyRefAllowlist (actual=%d allowed=%d)", coreFormatLineList(lines), actual, allowed),
+			})
+		}
+	}
+
+	return violations, nil
+}
+
+func corePackageImportAliases(file *ast.File, targetImport string) (aliases map[string]bool, dotImport bool) {
+	defaultAlias := path.Base(targetImport)
+	for _, imp := range file.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || importPath != targetImport {
+			continue
+		}
+		if imp.Name == nil {
+			if aliases == nil {
+				aliases = map[string]bool{}
+			}
+			aliases[defaultAlias] = true
+			continue
+		}
+		switch imp.Name.Name {
+		case "_":
+		case ".":
+			dotImport = true
+		default:
+			if aliases == nil {
+				aliases = map[string]bool{}
+			}
+			aliases[imp.Name.Name] = true
+		}
+	}
+	return aliases, dotImport
+}
+
+func coreLegacySymbolLines(fset *token.FileSet, file *ast.File, aliases map[string]bool, dotImport bool) []int {
+	var lines []int
+	isLegacy := func(name string) bool {
+		return strings.HasPrefix(name, "Legacy")
+	}
+	var walk func(node ast.Node)
+	walk = func(node ast.Node) {
+		if node == nil {
+			return
+		}
+		switch n := node.(type) {
+		case *ast.ImportSpec, *ast.BranchStmt:
+			return
+		case *ast.SelectorExpr:
+			if ident, ok := n.X.(*ast.Ident); ok && aliases[ident.Name] {
+				if isLegacy(n.Sel.Name) {
+					lines = append(lines, fset.Position(n.Sel.Pos()).Line)
+				}
+				return
+			}
+			walk(n.X)
+		case *ast.KeyValueExpr:
+			walk(n.Value)
+		case *ast.Field:
+			walk(n.Type)
+		case *ast.FuncDecl:
+			if n.Recv != nil {
+				walk(n.Recv)
+			}
+			if n.Type != nil {
+				walk(n.Type)
+			}
+			if n.Body != nil {
+				walk(n.Body)
+			}
+		case *ast.LabeledStmt:
+			if n.Stmt != nil {
+				walk(n.Stmt)
+			}
+		case *ast.TypeSpec:
+			if n.TypeParams != nil {
+				walk(n.TypeParams)
+			}
+			if n.Type != nil {
+				walk(n.Type)
+			}
+		case *ast.ValueSpec:
+			if n.Type != nil {
+				walk(n.Type)
+			}
+			for _, v := range n.Values {
+				walk(v)
+			}
+		case *ast.AssignStmt:
+			if n.Tok != token.DEFINE {
+				for _, lhs := range n.Lhs {
+					walk(lhs)
+				}
+			}
+			for _, rhs := range n.Rhs {
+				walk(rhs)
+			}
+		case *ast.Ident:
+			if dotImport && isLegacy(n.Name) {
+				lines = append(lines, fset.Position(n.Pos()).Line)
+			}
+		default:
+			ast.Inspect(node, func(child ast.Node) bool {
+				if child == nil || child == node {
+					return true
+				}
+				walk(child)
+				return false
+			})
+		}
+	}
+	walk(file)
+	return lines
+}
+
+func coreFormatLineList(lines []int) string {
+	parts := make([]string, len(lines))
+	for i, line := range lines {
+		parts[i] = strconv.Itoa(line)
+	}
+	return strings.Join(parts, ",")
+}
+
+func TestEngineHarnessLegacyGuard(t *testing.T) {
+	root := repoRootForBoundaryGuard(t)
+	violations, err := scanCoreLegacyBoundary(filepath.Join(root, "internal", "core"), coreLegacyFileAllowlist, coreHarnessLegacyRefAllowlist)
+	if err != nil {
+		t.Fatalf("scanCoreLegacyBoundary: %v", err)
+	}
+	if len(violations) > 0 {
+		var lines []string
+		for _, v := range violations {
+			if v.Line > 0 {
+				lines = append(lines, v.File+":"+strconv.Itoa(v.Line)+": "+v.Reason)
+			} else {
+				lines = append(lines, v.File+": "+v.Reason)
+			}
+		}
+		t.Fatalf("internal/core legacy boundary violations:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestEngineHarnessLegacyGuardRules(t *testing.T) {
+	write := func(root, rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	root := t.TempDir()
+	// Skipped directories must be ignored.
+	write(root, ".worktrees/nested/legacy_skip.go", "package core\n")
+	write(root, "vendor/dep/legacy_skip.go", "package core\n")
+	// Clean file: comments, strings, unrelated package, struct field/key named LegacyEvent.
+	write(root, "clean.go", `package core
+
+import "cove/internal/harness"
+
+// harness.LegacyEvent comment ignored
+var msg = "harness.LegacyEventText"
+type S struct { LegacyEvent int }
+var _ = S{LegacyEvent: 1}
+var _ = harness.Event{}
+func f(s S) int { return s.LegacyEvent }
+`)
+	// New legacy_*.go file.
+	write(root, "legacy_new.go", "package core\n")
+	// Unlisted direct ref.
+	write(root, "direct.go", `package core
+
+import "cove/internal/harness"
+
+var _ = harness.LegacyEvent{Kind: harness.LegacyEventText}
+`)
+	// Unlisted test file with import alias and type alias re-export.
+	write(root, "alias_test.go", `package core
+
+import h "cove/internal/harness"
+
+type Event = h.LegacyEvent
+const Deny = h.LegacyApprovalDeny
+`)
+	// Dot import.
+	write(root, "dot.go", `package core
+
+import . "cove/internal/harness"
+
+var _ = LegacyEvent{Kind: LegacyEventDone}
+`)
+	// Over ceiling.
+	write(root, "over.go", `package core
+
+import "cove/internal/harness"
+
+var _ = harness.LegacyEventText
+var _ = harness.LegacyEventDone
+`)
+	// Under ceiling.
+	write(root, "under.go", `package core
+
+import "cove/internal/harness"
+
+var _ = harness.LegacyEventText
+`)
+	// Zero remaining.
+	write(root, "zero.go", `package core
+
+import "cove/internal/harness"
+
+var _ = harness.Event{}
+`)
+	// Exact match.
+	write(root, "exact.go", `package core
+
+import "cove/internal/harness"
+
+var _ = harness.LegacyEventText
+`)
+
+	allowFiles := map[string]bool{
+		"legacy_missing.go": true,
+	}
+	allowRefs := map[string]int{
+		"over.go":    1,
+		"under.go":   3,
+		"zero.go":    1,
+		"missing.go": 2,
+		"exact.go":   1,
+	}
+	violations, err := scanCoreLegacyBoundary(root, allowFiles, allowRefs)
+	if err != nil {
+		t.Fatalf("scanCoreLegacyBoundary: %v", err)
+	}
+	var lines []string
+	for _, v := range violations {
+		lines = append(lines, fmt.Sprintf("%s:%d: %s", v.File, v.Line, v.Reason))
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"legacy_new.go:0:",
+		"legacy_missing.go:0:",
+		"direct.go:5:",
+		"actual=2 allowed=0",
+		"alias_test.go:5:",
+		"dot.go:5:",
+		"over.go:5:",
+		"actual=2 allowed=1",
+		"under.go:5:",
+		"actual=1 allowed=3",
+		"zero.go:0:",
+		"actual=0 allowed=1",
+		"missing.go:0:",
+		"actual=0 allowed=2",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing expected diagnostic %q in:\n%s", want, joined)
+		}
+	}
+	for _, clean := range []string{"clean.go", "exact.go", "legacy_skip.go"} {
+		if strings.Contains(joined, clean) {
+			t.Errorf("unexpected diagnostic for %q in:\n%s", clean, joined)
+		}
+	}
+	if len(violations) != 9 {
+		t.Errorf("expected 9 violations, got %d:\n%s", len(violations), joined)
 	}
 }

@@ -1,9 +1,19 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
+	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"cove/internal/agent/media"
 )
+
+// Tiny valid 1x1 transparent PNG.
+const synthetic1x1PNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 
 type fakeActivity struct {
 	kind       string
@@ -188,5 +198,176 @@ func TestTurnStreamApplyReasoningRules(t *testing.T) {
 	}
 	if turn.applyReasoning(Event{Kind: EventThinking, Text: "", ReplaceBlock: true}) {
 		t.Fatal("expected second empty unkeyed ReplaceBlock to report changed=false")
+	}
+}
+
+func TestPreventSleepReleasedOnCancellation(t *testing.T) {
+	worktree := startACPSessionFixture(t, ProviderOhMyPi, "steering")
+	runner := NewExecRunner()
+	defer runner.Close()
+	held := make(chan context.Context, 1)
+	runner.sleep.Inhibit = func(ctx context.Context) error {
+		held <- ctx
+		<-ctx.Done()
+		return nil
+	}
+	runner.SetPreventSleep(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	handle, err := runner.Start(ctx, RunRequest{
+		Provider: ProviderOhMyPi, WorktreePath: worktree, ThreadID: "mock-thread", Prompt: "Mock task",
+	}, func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hold context.Context
+	select {
+	case hold = <-held:
+	case <-ctx.Done():
+		t.Fatal("task did not request sleep prevention")
+	}
+	handle.Cancel()
+	select {
+	case <-hold.Done():
+	case <-ctx.Done():
+		t.Fatal("cancelled task kept the computer awake")
+	}
+}
+
+func TestClaudeAndCodexParsersEmitMarkdownForToolResultImages(t *testing.T) {
+	t.Cleanup(media.SetDirOverride(t.TempDir()))
+
+	// Claude tool_result containing an inline base64 PNG.
+	var claudeEvents []Event
+	cParse := newClaudeParser()
+	cLine := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":[{"type":"text","text":"ok"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + synthetic1x1PNGBase64 + `"}}]}]}}`
+	cParse(cLine, func(ev Event) { claudeEvents = append(claudeEvents, ev) })
+
+	foundClaudeImg := false
+	for _, ev := range claudeEvents {
+		if ev.Kind == EventText && strings.Contains(ev.Text, "![image](file://") {
+			foundClaudeImg = true
+		}
+	}
+	if !foundClaudeImg {
+		t.Fatalf("expected Claude parser to emit inline Markdown image for base64 tool_result, got %+v", claudeEvents)
+	}
+
+	// Codex mcp_tool_call completed with an inline base64 PNG.
+	var codexEvents []Event
+	xParse := newCodexParser()
+	xLine := `{"type":"item.completed","item":{"id":"it-1","type":"mcp_tool_call","server":"browser","tool":"screenshot","status":"completed","result":{"content":[{"type":"image","mimeType":"image/png","data":"` + synthetic1x1PNGBase64 + `"}]}}}`
+	xParse(xLine, func(ev Event) { codexEvents = append(codexEvents, ev) })
+
+	foundCodexImg := false
+	for _, ev := range codexEvents {
+		if ev.Kind == EventText && strings.Contains(ev.Text, "![image](file://") {
+			foundCodexImg = true
+		}
+	}
+	if !foundCodexImg {
+		t.Fatalf("expected Codex parser to emit inline Markdown image for MCP image result, got %+v", codexEvents)
+	}
+}
+
+func TestBuildCodexAppServerArgsWithMCP(t *testing.T) {
+	// Codex app-server args must keep default when empty and prepend -c overrides when set.
+	if def := buildCodexAppServerArgs(RunRequest{}); !slices.Equal(def, []string{"app-server", "--stdio"}) {
+		t.Fatalf("unexpected default codex app-server args: %v", def)
+	}
+	servers := []map[string]any{
+		{
+			"name": "context7",
+			"type": "http",
+			"url":  "https://mcp.context7.com/mcp",
+		},
+		{
+			"name": "Internal Docs",
+			"type": "http",
+			"url":  "https://docs.example.test/mcp",
+			"headers": map[string]string{
+				"Authorization": "Bearer sec_synthetic_mcp_token",
+				"X-Tenant":      "acme",
+			},
+		},
+	}
+	withMCP := buildCodexAppServerArgs(RunRequest{MCPServers: servers})
+	if len(withMCP) < 4 || withMCP[len(withMCP)-2] != "app-server" || withMCP[len(withMCP)-1] != "--stdio" {
+		t.Fatalf("expected app-server --stdio at end of codex args, got %v", withMCP)
+	}
+}
+
+func TestHandoffSnapshot(t *testing.T) {
+	req := RunRequest{Prompt: "new prompt", HandoffSnapshot: "older context", Files: []string{"example.txt"}}
+	cleanup, err := req.attachHandoffSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if len(req.Files) != 2 {
+		t.Fatal(req.Files)
+	}
+	file := req.Files[1]
+	b, err := os.ReadFile(file)
+	if err != nil || string(b) != "older context" || !strings.Contains(req.Prompt, file) || !strings.HasSuffix(req.Prompt, "new prompt") || req.HandoffSnapshot != "" {
+		t.Fatal("wrong attachment", err)
+	}
+	cleanup()
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Error("retained snapshot")
+	}
+}
+
+func TestClaudeRetry(t *testing.T) {
+	parse := newClaudeParser()
+	var updates []Event
+	parse(`{"type":"system","subtype":"api_retry","attempt":2,"max_retries":4,"retry_delay_ms":1000,"error_status":429}`, func(e Event) {
+		if e.Kind == EventStatus {
+			updates = append(updates, e)
+		}
+	})
+	if len(updates) != 1 || updates[0].StatusArgs["attempt"] != 2 || updates[0].StatusArgs["max"] != 4 || updates[0].StatusKey == "" {
+		t.Fatalf("retry events %+v", updates)
+	}
+}
+
+func TestCodexLongOutputKeepsError(t *testing.T) {
+	line, _ := json.Marshal(map[string]any{"type": "item.completed", "item": map[string]any{"id": "mock-cmd", "type": "command_execution", "command": "mock-check", "exit_code": 1, "aggregated_output": "start" + strings.Repeat("mock-line\n", 750) + "MOCK_ERROR_AT_END"}})
+	var end Event
+	newCodexParser()(string(line), func(e Event) {
+		if e.Kind == EventToolEnd {
+			end = e
+		}
+	})
+	if !end.ToolError || !strings.HasPrefix(end.ToolDetail, "start") || !strings.HasSuffix(end.ToolDetail, "MOCK_ERROR_AT_END") || len([]rune(end.ToolDetail)) > 6000 {
+		t.Fatalf("bad command preview %d runes", len([]rune(end.ToolDetail)))
+	}
+}
+
+func TestFeedCommandBuffer(t *testing.T) {
+	var b commandBuffer
+	b.append("mock start\n")
+	b.append(strings.Repeat("测", maxCommandOutput))
+	b.append("\nmock end")
+	if !strings.HasPrefix(b.output(), "mock start") || !strings.HasSuffix(b.output(), "mock end") || len([]rune(b.output())) > 6000 {
+		t.Fatal("tail lost after buffer filled")
+	}
+	if _, full := commandOutput(b.output()); full != "" {
+		t.Fatal("clipped output offered as complete")
+	}
+}
+
+func TestClaudeLongCommandOutput(t *testing.T) {
+	parse := newClaudeParser()
+	parse(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","id":"mock-tool","input":{"command":"mock-run"}}]}}`, func(Event) {})
+	raw := "start" + strings.Repeat("abcd", 1900) + "end"
+	var end Event
+	parse(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"mock-tool","content":"`+raw+`"}]}}`, func(e Event) {
+		if e.Kind == EventToolEnd {
+			end = e
+		}
+	})
+	if !strings.HasSuffix(end.ToolDetail, "end") || len([]rune(end.ToolDetail)) > 6000 || end.ToolFullOutput != raw {
+		t.Fatalf("bad preview %d, full %d", len(end.ToolDetail), len(end.ToolFullOutput))
 	}
 }

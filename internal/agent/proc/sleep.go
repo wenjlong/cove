@@ -1,4 +1,4 @@
-package agent
+package proc
 
 import (
 	"context"
@@ -6,25 +6,26 @@ import (
 	"sync"
 )
 
-// Track turns, not CLI processes: pooled agents can stay alive while idle.
-type sleepGuard struct {
+// SleepGuard prevents system sleep while enabled and at least one tracked turn
+// is active. Track turns, not CLI processes: pooled agents stay alive while idle.
+type SleepGuard struct {
 	mu      sync.Mutex
 	enabled bool
 	active  int
 	cancel  context.CancelFunc
-	inhibit func(context.Context) error
+	Inhibit func(context.Context) error
 }
 
-// SetPreventSleep applies to both current and future turns.
-func (r *ExecRunner) SetPreventSleep(enabled bool) {
-	g := &r.sleep
+// SetEnabled enables or disables sleep prevention for current and future turns.
+func (g *SleepGuard) SetEnabled(enabled bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.enabled = enabled
 	g.update()
 }
 
-func (g *sleepGuard) track(done <-chan struct{}) {
+// Track keeps sleep prevention active until done is closed.
+func (g *SleepGuard) Track(done <-chan struct{}) {
 	g.mu.Lock()
 	g.active++
 	g.update()
@@ -38,7 +39,7 @@ func (g *sleepGuard) track(done <-chan struct{}) {
 	}()
 }
 
-func (g *sleepGuard) update() {
+func (g *SleepGuard) update() {
 	if !g.enabled || g.active == 0 {
 		if g.cancel != nil {
 			g.cancel()
@@ -50,7 +51,7 @@ func (g *sleepGuard) update() {
 		ctx, cancel := context.WithCancel(context.Background())
 		g.cancel = cancel
 		go func() {
-			if err := g.inhibit(ctx); err != nil && ctx.Err() == nil {
+			if err := g.Inhibit(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("prevent sleep: %v", err)
 			}
 		}()

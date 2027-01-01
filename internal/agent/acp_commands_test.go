@@ -69,3 +69,36 @@ func TestOpenCodeACPCommandsMarkSkillsAsMentions(t *testing.T) {
 		}
 	}
 }
+
+func TestACPMCPServersNormalizesHeadersArray(t *testing.T) {
+	in := []map[string]any{
+		{
+			"name": "vercel",
+			"type": "http",
+			"url":  "https://mcp.vercel.com",
+			"headers": map[string]string{
+				"Authorization": "Bearer tok_synthetic",
+				"X-Trace":       "123",
+			},
+		},
+	}
+	out := acpMCPServers(in)
+	if len(out) != 1 {
+		t.Fatalf("expected 1 server, got %d", len(out))
+	}
+	srv, ok := out[0].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected entry type %T", out[0])
+	}
+	hdrs, ok := srv["headers"].([]map[string]string)
+	if !ok || len(hdrs) != 2 {
+		t.Fatalf("expected ACP HttpHeader slice of len 2, got %#v", srv["headers"])
+	}
+	if hdrs[0]["name"] != "Authorization" || hdrs[0]["value"] != "Bearer tok_synthetic" {
+		t.Fatalf("unexpected first header: %+v", hdrs[0])
+	}
+	// Original input map must remain unmutated.
+	if _, stillMap := in[0]["headers"].(map[string]string); !stillMap {
+		t.Fatalf("acpMCPServers mutated caller input headers")
+	}
+}

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package agent
+package proc
 
 import (
 	"context"
@@ -10,7 +10,8 @@ import (
 	"strconv"
 )
 
-func inhibitSleep(ctx context.Context) error {
+// InhibitSleep blocks idle system sleep until ctx is cancelled.
+func InhibitSleep(ctx context.Context) error {
 	if runtime.GOOS == "darwin" {
 		return exec.CommandContext(ctx, "/usr/bin/caffeinate", "-i", "-w", strconv.Itoa(os.Getpid())).Run()
 	}

@@ -50,7 +50,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/agent/models.go":                                1456,
 	"internal/agent/tool_semantic.go":                         1138,
 	"internal/agent/types.go":                                 890,
-	"internal/agent/update.go":                                1054,
 	"internal/agent/zcode.go":                                 1804,
 	"internal/agent/zcode_harness_test.go":                    934,
 	"internal/agent/zcode_test.go":                            2128,

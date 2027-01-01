@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"cove/internal/agent/media"
 )
 
 func TestGrokAdvertisedDefaultAuthentication(t *testing.T) {
@@ -45,9 +47,7 @@ func TestGrokAppliesTypedModelAndEffort(t *testing.T) {
 }
 
 func TestGrokACP(t *testing.T) {
-	oldMediaDir := mediaDirOverride
-	mediaDirOverride = t.TempDir()
-	t.Cleanup(func() { mediaDirOverride = oldMediaDir })
+	t.Cleanup(media.SetDirOverride(t.TempDir()))
 	for _, tc := range []struct {
 		name, apiKey, method, session string
 	}{

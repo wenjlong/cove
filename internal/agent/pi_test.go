@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"cove/internal/agent/media"
 )
 
 func TestPiRunner(t *testing.T) {
@@ -248,8 +250,7 @@ func TestPiSessionNames(t *testing.T) {
 }
 
 func TestPiRichStream(t *testing.T) {
-	mediaDirOverride = t.TempDir()
-	t.Cleanup(func() { mediaDirOverride = "" })
+	t.Cleanup(media.SetDirOverride(t.TempDir()))
 	var events []Event
 	emit := func(e Event) { events = append(events, e) }
 	p := piStream{}

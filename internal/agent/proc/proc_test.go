@@ -1,4 +1,4 @@
-package agent
+package proc
 
 import (
 	"io"
@@ -51,19 +51,37 @@ func TestSubprocessCancel(t *testing.T) {
 	t.Setenv(role, "parent")
 	t.Setenv(address, listener.Addr().String())
 
-	handle, err := startSubprocess(t.Context(), exe, args, RunRequest{}, nil, nil, nil)
+	cmd := New(exec.CommandContext(t.Context(), exe, args...))
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handle.Cancel()
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, stdout)
+		_, _ = io.Copy(io.Discard, stderr)
+		_ = cmd.Wait()
+	}()
+	defer func() { _ = cmd.Kill() }()
+
 	conn, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	handle.Cancel()
+	if err := cmd.Kill(); err != nil {
+		t.Fatal(err)
+	}
 	select {
-	case <-handle.Done():
+	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled subprocess is still waiting on a descendant's output")
 	}

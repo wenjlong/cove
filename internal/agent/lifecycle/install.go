@@ -1,4 +1,4 @@
-package agent
+package lifecycle
 
 import (
 	"fmt"
@@ -19,15 +19,15 @@ type installSpec struct {
 	brewCask      string
 }
 
-var providerInstallSpecs = map[Provider]installSpec{
-	ProviderClaude: {
+var providerInstallSpecs = map[string]installSpec{
+	providerClaude: {
 		posixScript:   "curl -fsSL https://claude.ai/install.sh | bash",
 		posixShell:    "bash",
 		windowsScript: "irm https://claude.ai/install.ps1 | iex",
 		npmPkg:        "@anthropic-ai/claude-code",
 		brewCask:      "claude-code",
 	},
-	ProviderCodex: {
+	providerCodex: {
 		// CODEX_NON_INTERACTIVE prevents the vendor script from blocking on a "Start Codex now?" prompt.
 		posixScript:   "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
 		posixShell:    "sh",
@@ -38,100 +38,102 @@ var providerInstallSpecs = map[Provider]installSpec{
 		npmPkg:        "@openai/codex",
 		brewCask:      "codex",
 	},
-	ProviderAntigravity: {
+	providerAntigravity: {
 		posixScript:   "curl -fsSL https://antigravity.google/cli/install.sh | bash",
 		posixShell:    "bash",
 		windowsScript: "irm https://antigravity.google/cli/install.ps1 | iex",
 	},
-	ProviderOpenCode: {
+	providerOpenCode: {
 		posixScript: "curl -fsSL https://opencode.ai/install | bash",
 		posixShell:  "bash",
 		npmPkg:      "opencode-ai",
 		brewFormula: "opencode",
 	},
-	ProviderHermes: {
+	providerHermes: {
 		posixScript:   "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
 		posixShell:    "bash",
 		windowsScript: "irm https://hermes-agent.nousresearch.com/install.ps1 | iex",
 	},
-	ProviderZCode: {
+	providerZCode: {
 		npmPkg: "zcode-app-cli",
 	},
-	ProviderPi: {
+	providerPi: {
 		npmPkg: "@earendil-works/pi-coding-agent",
 	},
-	ProviderGrok: {
+	providerGrok: {
 		posixScript:   "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
 		posixShell:    "bash",
 		windowsScript: "irm https://x.ai/cli/install.ps1 | iex",
 	},
-	ProviderMiMoCode: {
+	providerMiMoCode: {
 		posixScript: "curl -fsSL https://mimo.xiaomi.com/coder/install.sh | bash",
 		posixShell:  "bash",
 	},
-	ProviderKimi: {
+	providerKimi: {
 		posixScript:   "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash",
 		posixShell:    "bash",
 		windowsScript: "irm https://code.kimi.ai/kimi-code/install.ps1 | iex",
 		npmPkg:        "@moonshot-ai/kimi-code",
 	},
-	ProviderDSH: {
+	providerDSH: {
 		npmPkg: "@deepseek-ai/dsh",
 	},
-	ProviderDroid: {
+	providerDroid: {
 		posixScript:   "curl -fsSL https://app.factory.ai/cli | sh",
 		posixShell:    "sh",
 		windowsScript: "irm https://app.factory.ai/cli/windows | iex",
 		npmPkg:        "droid",
 	},
-	ProviderOhMyPi: {
-		npmPkg:    ohMyPiPackage,
+	providerOhMyPi: {
 		preferBun: true,
 	},
-	ProviderCodeBuddy: {
-		npmPkg: codeBuddyPackage,
-	},
-	ProviderCursor: {
+	providerCodeBuddy: {},
+	providerCursor: {
 		posixScript:   "curl -fsSL https://cursor.com/install | bash",
 		posixShell:    "bash",
 		windowsScript: "irm 'https://cursor.com/install?win32=true' | iex",
 	},
-	ProviderCopilot: {
-		npmPkg: copilotPackage,
-	},
-	ProviderQwen: {
-		npmPkg: qwenPackage,
-	},
-	ProviderKiro: {
+	providerCopilot: {},
+	providerQwen:    {},
+	providerKiro: {
 		posixScript:   "curl -fsSL https://cli.kiro.dev/install | bash",
 		posixShell:    "bash",
 		windowsScript: "irm 'https://cli.kiro.dev/install.ps1' | iex",
 		brewFormula:   "kiro-cli",
 	},
-	ProviderCline: {
-		npmPkg: clinePackage,
-	},
+	providerCline: {},
+}
+
+func lookupInstallSpec(provider string, deps Deps) (installSpec, bool) {
+	spec, ok := providerInstallSpecs[provider]
+	if !ok {
+		return installSpec{}, false
+	}
+	if spec.npmPkg == "" {
+		spec.npmPkg = deps.acpPkg(provider)
+	}
+	return spec, true
 }
 
 // ResolveInstallPlan chooses the best local non-interactive installation command
 // for provider on the current OS, preferring official standalone vendor scripts
 // (no Node/sudo required) and falling back to available package managers.
-func ResolveInstallPlan(provider Provider, lookPath func(string) (string, error)) (UpdatePlan, error) {
-	return resolveInstallPlanForOS(provider, runtime.GOOS, lookPath)
+func ResolveInstallPlan(provider string, lookPath func(string) (string, error), deps Deps) (UpdatePlan, error) {
+	return resolveInstallPlanForOS(provider, runtime.GOOS, lookPath, deps)
 }
 
 // InstallCommandPreview returns a copyable CLI install command for provider on
 // the current OS, falling back to its canonical command even when prerequisites
 // are not currently on PATH.
-func InstallCommandPreview(provider Provider, lookPath func(string) (string, error)) string {
-	return installCommandPreviewForOS(provider, runtime.GOOS, lookPath)
+func InstallCommandPreview(provider string, lookPath func(string) (string, error), deps Deps) string {
+	return installCommandPreviewForOS(provider, runtime.GOOS, lookPath, deps)
 }
 
-func resolveInstallPlanForOS(provider Provider, goos string, lookPath func(string) (string, error)) (UpdatePlan, error) {
+func resolveInstallPlanForOS(provider, goos string, lookPath func(string) (string, error), deps Deps) (UpdatePlan, error) {
 	if lookPath == nil {
-		lookPath = ResolveCLI
+		lookPath = deps.resolveCLI
 	}
-	spec, ok := providerInstallSpecs[provider]
+	spec, ok := lookupInstallSpec(provider, deps)
 	if !ok {
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
 	}
@@ -229,11 +231,11 @@ func resolveInstallPlanForOS(provider Provider, goos string, lookPath func(strin
 		}
 	}
 
-	return UpdatePlan{}, missingInstallPrerequisiteError(provider, spec, goos)
+	return UpdatePlan{}, missingInstallPrerequisiteError(provider, spec, goos, deps)
 }
 
-func missingInstallPrerequisiteError(provider Provider, spec installSpec, goos string) error {
-	bin := BinaryName(provider)
+func missingInstallPrerequisiteError(provider string, spec installSpec, goos string, deps Deps) error {
+	bin := deps.binaryName(provider)
 	var needs []string
 	if goos == "windows" {
 		if spec.windowsScript != "" {
@@ -262,11 +264,11 @@ func missingInstallPrerequisiteError(provider Provider, spec installSpec, goos s
 	return fmt.Errorf("no supported installer (%s) found in PATH to install %s", strings.Join(needs, ", "), bin)
 }
 
-func installCommandPreviewForOS(provider Provider, goos string, lookPath func(string) (string, error)) string {
-	if plan, err := resolveInstallPlanForOS(provider, goos, lookPath); err == nil && plan.DisplayCommand != "" {
+func installCommandPreviewForOS(provider, goos string, lookPath func(string) (string, error), deps Deps) string {
+	if plan, err := resolveInstallPlanForOS(provider, goos, lookPath, deps); err == nil && plan.DisplayCommand != "" {
 		return plan.DisplayCommand
 	}
-	spec, ok := providerInstallSpecs[provider]
+	spec, ok := lookupInstallSpec(provider, deps)
 	if !ok {
 		return ""
 	}

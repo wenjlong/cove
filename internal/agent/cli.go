@@ -34,10 +34,6 @@ func HydrateShellPATH() { env.HydrateShellPATH() }
 
 func windowsCodexPath() string { return env.WindowsCodexPath() }
 
-func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
-	return env.CommonWindowsCLIDirs(home, getenv)
-}
-
 func (req RunRequest) environ() []string {
 	if req.Environment == nil {
 		return os.Environ()

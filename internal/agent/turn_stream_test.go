@@ -190,3 +190,30 @@ func TestTurnStreamApplyReasoningRules(t *testing.T) {
 		t.Fatal("expected second empty unkeyed ReplaceBlock to report changed=false")
 	}
 }
+
+func TestBuildCodexAppServerArgsWithMCP(t *testing.T) {
+	// Codex app-server args must keep default when empty and prepend -c overrides when set.
+	if def := buildCodexAppServerArgs(RunRequest{}); !slices.Equal(def, []string{"app-server", "--stdio"}) {
+		t.Fatalf("unexpected default codex app-server args: %v", def)
+	}
+	servers := []map[string]any{
+		{
+			"name": "context7",
+			"type": "http",
+			"url":  "https://mcp.context7.com/mcp",
+		},
+		{
+			"name": "Internal Docs",
+			"type": "http",
+			"url":  "https://docs.example.test/mcp",
+			"headers": map[string]string{
+				"Authorization": "Bearer sec_synthetic_mcp_token",
+				"X-Tenant":      "acme",
+			},
+		},
+	}
+	withMCP := buildCodexAppServerArgs(RunRequest{MCPServers: servers})
+	if len(withMCP) < 4 || withMCP[len(withMCP)-2] != "app-server" || withMCP[len(withMCP)-1] != "--stdio" {
+		t.Fatalf("expected app-server --stdio at end of codex args, got %v", withMCP)
+	}
+}

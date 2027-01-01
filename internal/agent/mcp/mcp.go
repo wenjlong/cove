@@ -1,4 +1,6 @@
-package agent
+// Package mcp encodes MCP server configurations for CLI coding agents using
+// only the Go standard library.
+package mcp
 
 import (
 	"encoding/json"
@@ -8,8 +10,8 @@ import (
 	"strings"
 )
 
-// sanitizeMCPServerKey produces a TOML/JSON-safe identifier for MCP server names.
-func sanitizeMCPServerKey(raw string, idx int) string {
+// sanitizeServerKey produces a TOML/JSON-safe identifier for MCP server names.
+func sanitizeServerKey(raw string, idx int) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
@@ -25,9 +27,9 @@ func sanitizeMCPServerKey(raw string, idx int) string {
 	return out
 }
 
-// claudeMCPConfigJSON converts RunRequest.MCPServers into Claude Code's
+// ClaudeConfigJSON converts MCP server definitions into Claude Code's
 // `--mcp-config` JSON schema: {"mcpServers": {"<name>": {...}}}.
-func claudeMCPConfigJSON(servers []map[string]any) ([]byte, bool) {
+func ClaudeConfigJSON(servers []map[string]any) ([]byte, bool) {
 	if len(servers) == 0 {
 		return nil, false
 	}
@@ -37,7 +39,7 @@ func claudeMCPConfigJSON(servers []map[string]any) ([]byte, bool) {
 			continue
 		}
 		name, _ := srv["name"].(string)
-		key := sanitizeMCPServerKey(name, idx)
+		key := sanitizeServerKey(name, idx)
 		entry := map[string]any{}
 		if typ, _ := srv["type"].(string); strings.TrimSpace(typ) != "" {
 			entry["type"] = strings.TrimSpace(typ)
@@ -57,7 +59,7 @@ func claudeMCPConfigJSON(servers []map[string]any) ([]byte, bool) {
 		if env, ok := srv["env"]; ok {
 			entry["env"] = env
 		}
-		if hdrs := extractMCPHeaders(srv["headers"]); len(hdrs) > 0 {
+		if hdrs := ExtractHeaders(srv["headers"]); len(hdrs) > 0 {
 			entry["headers"] = hdrs
 		}
 		if len(entry) > 0 {
@@ -74,10 +76,10 @@ func claudeMCPConfigJSON(servers []map[string]any) ([]byte, bool) {
 	return data, true
 }
 
-// writeClaudeMCPConfigFile writes a private 0600 temporary JSON file for
+// WriteClaudeConfigFile writes a private 0600 temporary JSON file for
 // Claude Code `--mcp-config` so auth headers never appear in argv/ps output.
-func writeClaudeMCPConfigFile(servers []map[string]any) (string, func(), error) {
-	data, ok := claudeMCPConfigJSON(servers)
+func WriteClaudeConfigFile(servers []map[string]any) (string, func(), error) {
+	data, ok := ClaudeConfigJSON(servers)
 	if !ok {
 		return "", func() {}, nil
 	}
@@ -99,10 +101,10 @@ func writeClaudeMCPConfigFile(servers []map[string]any) (string, func(), error) 
 	return path, func() { _ = os.Remove(path) }, nil
 }
 
-// codexMCPArgsAndEnv builds `-c mcp_servers.<name>...` overrides and secret
+// CodexArgsAndEnv builds `-c mcp_servers.<name>...` overrides and secret
 // environment variables (using Codex's `bearer_token_env_var` so bearer tokens
 // never appear on the command line).
-func codexMCPArgsAndEnv(servers []map[string]any) (args []string, extraEnv []string) {
+func CodexArgsAndEnv(servers []map[string]any) (args []string, extraEnv []string) {
 	if len(servers) == 0 {
 		return nil, nil
 	}
@@ -111,12 +113,12 @@ func codexMCPArgsAndEnv(servers []map[string]any) (args []string, extraEnv []str
 			continue
 		}
 		name, _ := srv["name"].(string)
-		key := sanitizeMCPServerKey(name, idx)
+		key := sanitizeServerKey(name, idx)
 		cmd, _ := srv["command"].(string)
 		cmd = strings.TrimSpace(cmd)
 		if cmd != "" {
 			args = append(args, "-c", fmt.Sprintf("mcp_servers.%s.command=%q", key, cmd))
-			if rawArgs := extractMCPStringSlice(srv["args"]); len(rawArgs) > 0 {
+			if rawArgs := extractStringSlice(srv["args"]); len(rawArgs) > 0 {
 				var quoted []string
 				for _, a := range rawArgs {
 					quoted = append(quoted, fmt.Sprintf("%q", a))
@@ -125,7 +127,7 @@ func codexMCPArgsAndEnv(servers []map[string]any) (args []string, extraEnv []str
 			}
 			// Forward stdio env secrets via process environment (`env_vars`) so API keys
 			// never appear in process argv / `ps`.
-			if envMap := extractMCPHeaders(srv["env"]); len(envMap) > 0 {
+			if envMap := ExtractHeaders(srv["env"]); len(envMap) > 0 {
 				keys := make([]string, 0, len(envMap))
 				for ek := range envMap {
 					keys = append(keys, ek)
@@ -146,7 +148,7 @@ func codexMCPArgsAndEnv(servers []map[string]any) (args []string, extraEnv []str
 			continue
 		}
 		args = append(args, "-c", fmt.Sprintf("mcp_servers.%s.url=%q", key, url))
-		hdrs := extractMCPHeaders(srv["headers"])
+		hdrs := ExtractHeaders(srv["headers"])
 		for hk, hv := range hdrs {
 			if strings.EqualFold(hk, "Authorization") {
 				tok := strings.TrimSpace(hv)
@@ -166,7 +168,7 @@ func codexMCPArgsAndEnv(servers []map[string]any) (args []string, extraEnv []str
 	return args, extraEnv
 }
 
-func extractMCPStringSlice(raw any) []string {
+func extractStringSlice(raw any) []string {
 	switch v := raw.(type) {
 	case []string:
 		return v
@@ -183,7 +185,9 @@ func extractMCPStringSlice(raw any) []string {
 	}
 }
 
-func extractMCPHeaders(raw any) map[string]string {
+// ExtractHeaders normalizes a map of string headers (or env vars) from either
+// map[string]string or map[string]any, dropping empty keys and values.
+func ExtractHeaders(raw any) map[string]string {
 	if raw == nil {
 		return nil
 	}

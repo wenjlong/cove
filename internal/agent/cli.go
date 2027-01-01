@@ -6,6 +6,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"cove/internal/agent/mcp"
+)
+
+var (
+	extractMCPHeaders        = mcp.ExtractHeaders
+	writeClaudeMCPConfigFile = mcp.WriteClaudeConfigFile
+	codexMCPArgsAndEnv       = mcp.CodexArgsAndEnv
 )
 
 // resolveCLICommand handles installs that need a runtime or a platform-specific launcher.

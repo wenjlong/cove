@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // GoalControl keeps the UI action separate from the provider's command grammar.
@@ -200,4 +201,26 @@ func unsupportedGoal(req RunRequest, commands []SlashCommand, emit func(Event)) 
 	done := make(chan struct{})
 	close(done)
 	return NewRunHandle(nil, done)
+}
+
+const slashCommandListTimeout = 2 * time.Second
+
+func slashCommandName(raw string) string {
+	name := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+	if strings.ContainsRune(name, '/') || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+		return ""
+	}
+	return name
+}
+
+// SplitSlashCommand returns the leading command token and its argument text.
+func SplitSlashCommand(prompt string) (name, args string) {
+	prompt = strings.TrimSpace(prompt)
+	if !strings.HasPrefix(prompt, "/") {
+		return "", ""
+	}
+	if end := strings.IndexFunc(prompt, unicode.IsSpace); end >= 0 {
+		return slashCommandName(prompt[:end]), strings.TrimSpace(prompt[end:])
+	}
+	return slashCommandName(prompt), ""
 }

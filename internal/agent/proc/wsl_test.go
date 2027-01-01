@@ -117,6 +117,26 @@ func TestWSLEnvPreservesUnrelatedMappingsAndExportsOverrides(t *testing.T) {
 	}
 }
 
+func TestWSLLinuxRequestFallsBackToHome(t *testing.T) {
+	cli := &WSLCLI{Launcher: mockWSL, Distro: "Mock Linux", Home: "/home/mock"}
+	linux, _, err := cli.LinuxRequest(t.Context(), WSLRequest{WorktreePath: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linux.WorktreePath != cli.Home {
+		t.Fatalf("WorktreePath = %q, want %q", linux.WorktreePath, cli.Home)
+	}
+	if got := firstNonEmpty(" \t\n ", cli.Home); got != cli.Home {
+		t.Fatalf("firstNonEmpty(whitespace, home) = %q, want %q", got, cli.Home)
+	}
+	if got := firstNonEmpty(" /keep ", cli.Home); got != " /keep " {
+		t.Fatalf("firstNonEmpty(padded, home) = %q, want %q", got, " /keep ")
+	}
+	if got := firstNonEmpty("   ", "\t"); got != "" {
+		t.Fatalf("firstNonEmpty(whitespace, whitespace) = %q, want empty", got)
+	}
+}
+
 func writeWSLTestScript(t *testing.T, path, body string) string {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {

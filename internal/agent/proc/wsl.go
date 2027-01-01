@@ -248,11 +248,7 @@ func (w *WSLCLI) LinuxRequest(ctx context.Context, req WSLRequest) (WSLRequest, 
 		Images:  converted[startImages:startFiles],
 		Files:   converted[startFiles:],
 	}
-	if converted[0] != "" {
-		req.WorktreePath = converted[0]
-	} else {
-		req.WorktreePath = w.Home
-	}
+	req.WorktreePath = firstNonEmpty(converted[0], w.Home)
 	req.AddDirs = converted[1:startImages]
 	for i, path := range req.Images {
 		req.Prompt = strings.ReplaceAll(req.Prompt, "[Attached image: "+path+"]", "[Attached image: "+converted[startImages+i]+"]")
@@ -266,4 +262,13 @@ func (w *WSLCLI) LinuxRequest(ctx context.Context, req WSLRequest) (WSLRequest, 
 		req.Images = run.Images
 	}
 	return req, run, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

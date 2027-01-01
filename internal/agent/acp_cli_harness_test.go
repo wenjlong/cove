@@ -10,7 +10,6 @@ import (
 
 type acpCLIHarnessFixtureCase struct {
 	provider   Provider
-	newAdapter func(acpCLIAdapterOptions) *acpCLIAdapter
 	legacyOpts []harnesstest.LegacyOption
 }
 
@@ -21,7 +20,7 @@ func newACPLIAdapterFixture(t *testing.T, tc acpCLIHarnessFixtureCase) harnesste
 	rt := &adapterRuntime{
 		resolveCLI: func(string) (string, error) { return "/synthetic/bin/" + string(tc.provider), nil },
 	}
-	adapter := tc.newAdapter(acpCLIAdapterOptions{
+	adapter := newACPCLIAdapterFor(tc.provider, acpCLIAdapterOptions{
 		runtime:   rt,
 		synthetic: driver,
 		fetchModels: func(context.Context, string) ([]ModelChoice, error) {
@@ -65,12 +64,10 @@ func TestACPLIHarnessAdaptersConformance(t *testing.T) {
 	for _, tc := range []acpCLIHarnessFixtureCase{
 		{
 			provider:   ProviderOhMyPi,
-			newAdapter: newOhMyPiHarnessAdapter,
 			legacyOpts: withCommon(harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "read-only", CanonicalID: "plan"}),
 		},
 		{
-			provider:   ProviderCodeBuddy,
-			newAdapter: newCodeBuddyHarnessAdapter,
+			provider: ProviderCodeBuddy,
 			legacyOpts: withCommon(
 				harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "accept-edits", CanonicalID: "acceptEdits"},
 				harnesstest.LegacyOption{Field: harnesstest.OptionContextWindow, LegacyID: "200K", CanonicalID: "200000"},
@@ -78,27 +75,22 @@ func TestACPLIHarnessAdaptersConformance(t *testing.T) {
 		},
 		{
 			provider:   ProviderCursor,
-			newAdapter: newCursorHarnessAdapter,
 			legacyOpts: withCommon(harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "read-only", CanonicalID: "ask"}),
 		},
 		{
 			provider:   ProviderCopilot,
-			newAdapter: newCopilotHarnessAdapter,
 			legacyOpts: withCommon(harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "read-only", CanonicalID: "plan"}),
 		},
 		{
 			provider:   ProviderQwen,
-			newAdapter: newQwenHarnessAdapter,
 			legacyOpts: withCommon(harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "read-only", CanonicalID: "plan"}),
 		},
 		{
 			provider:   ProviderKiro,
-			newAdapter: newKiroHarnessAdapter,
 			legacyOpts: withCommon(harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "read-only", CanonicalID: "plan"}),
 		},
 		{
 			provider:   ProviderCline,
-			newAdapter: newClineHarnessAdapter,
 			legacyOpts: withCommon(harnesstest.LegacyOption{Field: harnesstest.OptionPermissionMode, LegacyID: "read-only", CanonicalID: "plan"}),
 		},
 	} {

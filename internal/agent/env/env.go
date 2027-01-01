@@ -1,4 +1,4 @@
-package agent
+package env
 
 import (
 	"bytes"
@@ -21,73 +21,6 @@ const (
 	windowsCodexStandaloneBin = `packages\standalone\current\bin`
 )
 
-func (req RunRequest) environ() []string {
-	if req.Environment == nil {
-		return os.Environ()
-	}
-	return append([]string{}, req.Environment...)
-}
-
-func (req RunRequest) getenv(name string) string {
-	if req.Environment == nil {
-		return os.Getenv(name)
-	}
-	for i := len(req.Environment) - 1; i >= 0; i-- {
-		key, value, ok := strings.Cut(req.Environment[i], "=")
-		if !ok {
-			continue
-		}
-		if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
-			return value
-		}
-	}
-	return ""
-}
-
-func (req RunRequest) resolveCLI(name string) (string, error) {
-	if req.Environment == nil {
-		return ResolveCLI(name)
-	}
-	path := req.getenv("PATH")
-	var winExts []string
-	if runtime.GOOS == "windows" {
-		for _, ext := range strings.Split(mergeWindowsPATHEXT(req.getenv("PATHEXT")), ";") {
-			if ext != "" {
-				winExts = append(winExts, strings.ToLower(ext))
-			}
-		}
-	}
-	lookPath := func(name string) (string, error) {
-		for _, dir := range filepath.SplitList(path) {
-			if !filepath.IsAbs(dir) {
-				continue
-			}
-			if runtime.GOOS == "windows" {
-				if filepath.Ext(name) != "" {
-					executable := filepath.Join(dir, name)
-					if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
-						return executable, nil
-					}
-					continue
-				}
-				for _, ext := range winExts {
-					executable := filepath.Join(dir, name+ext)
-					if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
-						return executable, nil
-					}
-				}
-				continue
-			}
-			executable := filepath.Join(dir, name)
-			if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
-				return executable, nil
-			}
-		}
-		return "", exec.ErrNotFound
-	}
-	return resolveCLI(name, lookPath, path)
-}
-
 // HydrateShellPATH enriches the current process PATH with the user's shell /
 // registry PATH plus common CLI installation directories on macOS, Linux, and
 // Windows.
@@ -99,13 +32,13 @@ func (req RunRequest) resolveCLI(name string) (string, error) {
 func HydrateShellPATH() {
 	home, _ := os.UserHomeDir()
 	if runtime.GOOS == "windows" {
-		if pathext := mergeWindowsPATHEXT(os.Getenv("PATHEXT")); pathext != "" && pathext != os.Getenv("PATHEXT") {
+		if pathext := MergeWindowsPATHEXT(os.Getenv("PATHEXT")); pathext != "" && pathext != os.Getenv("PATHEXT") {
 			_ = os.Setenv("PATHEXT", pathext)
 		}
 		merged := mergePATHList(
 			probeWindowsPATH(),
 			os.Getenv("PATH"),
-			commonWindowsCLIDirs(home, os.Getenv),
+			CommonWindowsCLIDirs(home, os.Getenv),
 			os.PathListSeparator,
 			true,
 		)
@@ -114,13 +47,15 @@ func HydrateShellPATH() {
 		}
 		return
 	}
-	merged := hydratePATHWithProbe(home, probeLoginShellPATH)
+	merged := HydratePATHWithProbe(home, probeLoginShellPATH)
 	if merged != "" && merged != os.Getenv("PATH") {
 		_ = os.Setenv("PATH", merged)
 	}
 }
 
-func hydratePATHWithProbe(home string, probe func() string) string {
+// HydratePATHWithProbe merges PATH from probe, the current process PATH, and
+// common CLI installation directories under home.
+func HydratePATHWithProbe(home string, probe func() string) string {
 	var shellPATH string
 	if probe != nil {
 		shellPATH = probe()
@@ -212,7 +147,9 @@ func nvmNodeBinDirs(home string) []string {
 	return out
 }
 
-func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
+// CommonWindowsCLIDirs returns standard Windows CLI and package-manager bin
+// directories derived from home and getenv.
+func CommonWindowsCLIDirs(home string, getenv func(string) string) []string {
 	var dirs []string
 	addJoin := func(base string, elems ...string) {
 		base = strings.TrimSpace(base)
@@ -302,7 +239,8 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 	return dirs
 }
 
-func windowsCodexPath() string {
+// WindowsCodexPath locates codex.exe in Windows standalone or desktop installs.
+func WindowsCodexPath() string {
 	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
 	if codexHome == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -350,7 +288,9 @@ func windowsCodexDesktopPath(binDir string) string {
 	return newestPath
 }
 
-func mergeWindowsPATHEXT(current string) string {
+// MergeWindowsPATHEXT ensures standard executable extensions are present in
+// PATHEXT without duplicates.
+func MergeWindowsPATHEXT(current string) string {
 	required := []string{".COM", ".EXE", ".BAT", ".CMD"}
 	seen := make(map[string]bool)
 	var out []string

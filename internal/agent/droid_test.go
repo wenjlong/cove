@@ -490,9 +490,9 @@ func TestQuotaFacade(t *testing.T) {
 		}
 	}
 
-	var rateErr error = &quota.QuotaRateLimit{RetryAt: time.Now()}
+	var rateErr error = &quota.RateLimit{RetryAt: time.Now()}
 	var aliasErr *QuotaRateLimit
 	if !errors.As(rateErr, &aliasErr) {
-		t.Fatalf("errors.As(*quota.QuotaRateLimit, **QuotaRateLimit) = false")
+		t.Fatalf("errors.As(*quota.RateLimit, **QuotaRateLimit) = false")
 	}
 }

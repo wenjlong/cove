@@ -195,7 +195,7 @@ func TestKimiQuotaReadsCLIFileLoginsAndManagedUsage(t *testing.T) {
 				})},
 			}
 			got, err := source.read(t.Context(), Target{Provider: providerKimi, Installed: true})
-			want := []QuotaWindow{
+			want := []Window{
 				{Minutes: quotaFiveHours, ResetsAt: quotaTime("2030-01-01T00:00:00Z")},
 				{Minutes: quotaWeek, UsedPercent: 40},
 				{Name: "Kimi", Minutes: quotaMonth, UsedPercent: 50},

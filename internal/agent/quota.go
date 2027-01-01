@@ -9,8 +9,8 @@ import (
 
 type (
 	Quota          = quota.Quota
-	QuotaWindow    = quota.QuotaWindow
-	QuotaRateLimit = quota.QuotaRateLimit
+	QuotaWindow    = quota.Window
+	QuotaRateLimit = quota.RateLimit
 )
 
 var (

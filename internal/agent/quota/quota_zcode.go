@@ -778,7 +778,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 			infoData, infoErr = s.fetchBytes(ctx, "https://"+host+zcodeCustomerInfoPath, key, zcodeHeaders("Bearer "+key))
 		}
 		if infoErr != nil {
-			var limited *QuotaRateLimit
+			var limited *RateLimit
 			if errors.As(infoErr, &limited) {
 				return Quota{}, limited
 			}
@@ -800,7 +800,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 			if terr == nil {
 				return tq, nil
 			}
-			var limited *QuotaRateLimit
+			var limited *RateLimit
 			if errors.As(terr, &limited) {
 				return Quota{}, limited
 			}
@@ -816,7 +816,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 		if terr == nil {
 			return tq, nil
 		}
-		var limited *QuotaRateLimit
+		var limited *RateLimit
 		if errors.As(terr, &limited) || errors.Is(terr, errQuotaAuth) {
 			return Quota{}, terr
 		}
@@ -836,7 +836,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 	if terr == nil {
 		return tq, nil
 	}
-	var limited *QuotaRateLimit
+	var limited *RateLimit
 	if errors.As(terr, &limited) || errors.Is(terr, errQuotaAuth) {
 		return Quota{}, terr
 	}

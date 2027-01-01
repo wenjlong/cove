@@ -235,7 +235,7 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 	auth, _ := quotaJSON[map[string]credential](filepath.Join(dir, "auth.json"))
 	var result Quota
 	var readErr error = ErrUnavailable
-	var cooldown *QuotaRateLimit
+	var cooldown *RateLimit
 	for _, id := range []string{"openai-codex", "anthropic", "opencode-go", "zai", "zai-coding-cn"} {
 		entry := auth[id]
 		var q Quota
@@ -267,7 +267,7 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 			continue
 		}
 		if err != nil {
-			var limited *QuotaRateLimit
+			var limited *RateLimit
 			if errors.As(err, &limited) {
 				if cooldown == nil || limited.RetryAt.After(cooldown.RetryAt) {
 					cooldown = limited

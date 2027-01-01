@@ -15,11 +15,11 @@ import (
 
 type Quota struct {
 	Plan    string
-	Windows []QuotaWindow
+	Windows []Window
 	Details []string
 }
 
-type QuotaWindow struct {
+type Window struct {
 	Name        string
 	Minutes     int
 	UsedPercent float64
@@ -42,7 +42,7 @@ const (
 
 func (q *Quota) addWindow(name string, minutes int, percent *float64, reset time.Time) {
 	if percent != nil && !math.IsNaN(*percent) && !math.IsInf(*percent, 0) && (minutes > 0 || name != "") {
-		q.Windows = append(q.Windows, QuotaWindow{name, minutes, min(100, max(0, *percent)), reset})
+		q.Windows = append(q.Windows, Window{name, minutes, min(100, max(0, *percent)), reset})
 	}
 }
 

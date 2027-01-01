@@ -101,6 +101,7 @@ func TestACPLIHarnessAdaptersRegisteredWithIdentityAndCapabilities(t *testing.T)
 }
 
 func TestACPCLIAdapterDuplicateRegistrationPanics(t *testing.T) {
+	// Literal 7-provider list is intentionally independent of acpCLIAdapterSpecs to catch accidental deletions.
 	providers := []Provider{
 		ProviderOhMyPi,
 		ProviderCodeBuddy,

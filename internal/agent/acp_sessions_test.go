@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -460,8 +461,97 @@ func TestACPProviderCommands(t *testing.T) {
 	}
 }
 
+func TestHistoryFacade(t *testing.T) {
+	t.Run("supports_local_sessions", func(t *testing.T) {
+		for _, p := range []Provider{
+			ProviderClaude, ProviderCodex, ProviderPi,
+			ProviderAntigravity, ProviderZCode, ProviderOpenCode, ProviderHermes,
+		} {
+			if !SupportsLocalSessions(p) {
+				t.Errorf("SupportsLocalSessions(%q) = false, want true", p)
+			}
+		}
+		for _, p := range []Provider{ProviderCursor, ProviderCopilot, ProviderOhMyPi, Provider("unknown")} {
+			if SupportsLocalSessions(p) {
+				t.Errorf("SupportsLocalSessions(%q) = true, want false", p)
+			}
+		}
+	})
+
+	t.Run("claude_list_and_load", func(t *testing.T) {
+		home := t.TempDir()
+		claudeDir := filepath.Join(home, ".claude")
+		projDir := filepath.Join(claudeDir, "projects", "mock-proj")
+		if err := os.MkdirAll(projDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+
+		worktree := t.TempDir()
+		const sid = "facade-claude-1"
+		lines := []string{
+			`{"type":"user","cwd":` + mustJSON(t, worktree) + `,"sessionId":"` + sid + `","message":{"role":"user","content":"Hello facade"}}`,
+			`{"type":"assistant","sessionId":"` + sid + `","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Hi from fixture"}]}}`,
+		}
+		sessFile := filepath.Join(projDir, sid+".jsonl")
+		if err := os.WriteFile(sessFile, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		sessions, err := ListLocalSessions(t.Context(), ProviderClaude)
+		if err != nil {
+			t.Fatalf("ListLocalSessions: %v", err)
+		}
+		if len(sessions) != 1 || sessions[0].ID != sid {
+			t.Fatalf("ListLocalSessions = %+v, want single session %q", sessions, sid)
+		}
+
+		tr, err := LoadSessionTranscript(t.Context(), SessionHistoryRequest{
+			Provider:     ProviderClaude,
+			WorktreePath: worktree,
+			SessionID:    sid,
+		})
+		if err != nil {
+			t.Fatalf("LoadSessionTranscript: %v", err)
+		}
+		if tr.SessionID != sid || len(tr.Turns) != 2 {
+			t.Fatalf("transcript = %+v, want 2 turns for %q", tr, sid)
+		}
+		if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Hello facade" || tr.Turns[1].IsUser || tr.Turns[1].Text != "Hi from fixture" {
+			t.Fatalf("unexpected turns: %+v", tr.Turns)
+		}
+	})
+
+	t.Run("acp_route_via_default_deps", func(t *testing.T) {
+		worktree := startACPSessionFixture(t, ProviderCursor, "cursor")
+		bin, err := ResolveCLI(BinaryName(ProviderCursor))
+		if err != nil {
+			t.Fatalf("ResolveCLI: %v", err)
+		}
+		tr, err := LoadSessionTranscript(t.Context(), SessionHistoryRequest{
+			Provider:     ProviderCursor,
+			WorktreePath: worktree,
+			SessionID:    "mock-acp-session",
+			CLI: CLIStatus{
+				Provider:  ProviderCursor,
+				Binary:    BinaryName(ProviderCursor),
+				Path:      bin,
+				Installed: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("LoadSessionTranscript(cursor): %v", err)
+		}
+		if tr.SessionID != "mock-acp-session" || len(tr.Turns) != 1 || tr.Turns[0].IsUser || tr.Turns[0].Text != "mock replay" {
+			t.Fatalf("ACP replay via LoadSessionTranscript = %+v, want assistant 'mock replay'", tr)
+		}
+	})
+}
+
 func TestLoadSessionTranscriptACPReplay(t *testing.T) {
-	// Verify LoadSessionTranscript routes ACP-backed providers through the real loadACPSessionTranscript path.
+	// Verify loadACPSessionTranscriptWithCmd replays ACP session/load updates into normalized turns.
 	tr, err := loadACPSessionTranscriptWithCmd(
 		context.Background(),
 		os.Args[0],

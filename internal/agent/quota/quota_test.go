@@ -131,7 +131,7 @@ func TestPiQuotaPreservesPartialResultsAndLongestCooldown(t *testing.T) {
 	if len(q.Windows) != 1 || q.Windows[0].Name != "OpenCode Go" || q.Windows[0].UsedPercent != 25 {
 		t.Fatalf("partial quota = %+v", q)
 	}
-	var limited *QuotaRateLimit
+	var limited *RateLimit
 	if !errors.As(err, &limited) || limited.RetryAt.Before(start.Add(time.Hour)) {
 		t.Fatalf("expected the longest provider cooldown, got %v", err)
 	}
@@ -417,7 +417,7 @@ func TestQuotaHTTPDoesNotFollowRedirectsAndHonorsRetryAfter(t *testing.T) {
 	}
 	start := time.Now()
 	_, err := source.fetch(t.Context(), server.URL+"/limited", "mock-token", nil, parseClaudeQuota)
-	var limited *QuotaRateLimit
+	var limited *RateLimit
 	if !errors.As(err, &limited) || limited.RetryAt.Before(start.Add(90*time.Second)) || limited.RetryAt.After(time.Now().Add(90*time.Second)) {
 		t.Fatalf("rate limit = %+v, %v", limited, err)
 	}

@@ -63,10 +63,10 @@ type Deps struct {
 	IsNewerVersion func(current, latest string) bool
 }
 
-// QuotaRateLimit reports when a provider allows another usage request.
-type QuotaRateLimit struct{ RetryAt time.Time }
+// RateLimit reports when a provider allows another usage request.
+type RateLimit struct{ RetryAt time.Time }
 
-func (e *QuotaRateLimit) Error() string { return "account usage temporarily rate limited" }
+func (e *RateLimit) Error() string { return "account usage temporarily rate limited" }
 
 type codexRPCMessage struct {
 	JSONRPC string           `json:"jsonrpc,omitempty"`
@@ -227,7 +227,7 @@ func (s quotaSource) fetchBytes(ctx context.Context, url, token string, headers 
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, errQuotaAuth
 	case http.StatusTooManyRequests:
-		return nil, &QuotaRateLimit{RetryAt: quotaRetryAt(res.Header.Get("Retry-After"), time.Now())}
+		return nil, &RateLimit{RetryAt: quotaRetryAt(res.Header.Get("Retry-After"), time.Now())}
 	case http.StatusOK:
 	default:
 		return nil, errQuotaRead

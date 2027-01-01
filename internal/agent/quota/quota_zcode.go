@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ func (s quotaSource) zcode(ctx context.Context) (Quota, error) {
 			if err != nil {
 				// Allow explicit API key env vars to override OS-keychain-locked or
 				// non-Coding-Plan v2 selections before surfacing the specific status.
-				if errors.Is(err, ErrQuotaOSKeychain) || errors.Is(err, ErrQuotaNoPlan) {
+				if errors.Is(err, ErrOSKeychain) || errors.Is(err, ErrNoPlan) {
 					if envHost, envKey, ok := s.zcodeEnvLogin(); ok {
 						return s.zcodeWeb(ctx, envHost, envKey)
 					}
@@ -115,7 +115,7 @@ func (s quotaSource) zcode(ctx context.Context) (Quota, error) {
 	if host, key, ok := s.zcodeEnvLogin(); ok {
 		return s.zcodeWeb(ctx, host, key)
 	}
-	return Quota{}, ErrQuotaUnavailable
+	return Quota{}, ErrUnavailable
 }
 
 func (s quotaSource) zcodeDataDir() string {
@@ -395,7 +395,7 @@ func (s quotaSource) zcodeV2LoginCtx(ctx context.Context, dir string) (zcodeLogi
 		}
 
 		// A legacy login may belong to a different provider than the selected account.
-		return zcodeLogin{configured: true}, ErrQuotaNoPlan
+		return zcodeLogin{configured: true}, ErrNoPlan
 	}
 
 	// Without a saved default, keep explicit Coding Plan rules first.
@@ -639,7 +639,7 @@ func openZCodeCredential(value string, secrets zcodeSecrets) (string, error) {
 		switch mode {
 		case "os":
 			if len(secrets.osKey) != 32 {
-				return "", ErrQuotaOSKeychain
+				return "", ErrOSKeychain
 			}
 			fpSum := sha256.Sum256(secrets.osKey)
 			wantFP := hex.EncodeToString(fpSum[:12])
@@ -729,7 +729,7 @@ func zcodeHeaders(key string) map[string]string {
 func (s quotaSource) zcodeStartPlanWeb(ctx context.Context, jwt string) (Quota, error) {
 	jwt = stripBearerPrefix(jwt)
 	if jwt == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	headers := map[string]string{
 		"Authorization": "Bearer " + jwt,
@@ -747,7 +747,7 @@ func (s quotaSource) zcodeWeb(ctx context.Context, host, key string) (Quota, err
 func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, preferTeam, isOAuth bool) (Quota, error) {
 	key = strings.TrimSpace(key)
 	if host == "" || key == "" || strings.HasPrefix(key, "!") {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 
 	fetchUsage := func(reqURL string, extra map[string]string) (Quota, error) {
@@ -758,7 +758,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 		q, err := s.fetch(ctx, reqURL, key, hdrs, parseZCodeQuota)
 		// OAuth access tokens on some endpoints require a "Bearer " prefix, whereas
 		// Coding Plan API keys expect the raw key in Authorization.
-		shouldRetryBearer := errors.Is(err, errQuotaAuth) || (isOAuth && errors.Is(err, ErrQuotaUnavailable))
+		shouldRetryBearer := errors.Is(err, errQuotaAuth) || (isOAuth && errors.Is(err, ErrUnavailable))
 		if shouldRetryBearer && !strings.HasPrefix(strings.ToLower(key), "bearer ") {
 			bearerHdrs := zcodeHeaders("Bearer " + key)
 			for k, v := range extra {
@@ -785,13 +785,13 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 			if errors.Is(infoErr, errQuotaAuth) {
 				return Quota{}, errQuotaAuth
 			}
-			return Quota{}, ErrQuotaNoPlan
+			return Quota{}, ErrNoPlan
 		}
 		targets := parseZCodeTeamProjects(infoData)
 		if len(targets) == 0 {
-			return Quota{}, ErrQuotaNoPlan
+			return Quota{}, ErrNoPlan
 		}
-		var lastErr error = ErrQuotaNoPlan
+		var lastErr error = ErrNoPlan
 		for _, target := range targets {
 			tq, terr := fetchUsage("https://"+host+zcodeUsagePath+"?type=2", map[string]string{
 				"bigmodel-organization": target.organizationID,
@@ -804,7 +804,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 			if errors.As(terr, &limited) {
 				return Quota{}, limited
 			}
-			if !errors.Is(terr, ErrQuotaNoPlan) && !errors.Is(terr, ErrQuotaUnavailable) {
+			if !errors.Is(terr, ErrNoPlan) && !errors.Is(terr, ErrUnavailable) {
 				lastErr = terr
 			}
 		}
@@ -827,7 +827,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 	}
 
 	q, err := fetchUsage("https://"+host+zcodeUsagePath, nil)
-	if !errors.Is(err, ErrQuotaNoPlan) && !errors.Is(err, ErrQuotaUnavailable) {
+	if !errors.Is(err, ErrNoPlan) && !errors.Is(err, ErrUnavailable) {
 		return q, err
 	}
 	// When the personal endpoint returns "no coding plan" or empty limits, probe
@@ -840,7 +840,7 @@ func (s quotaSource) zcodeWebWithOptions(ctx context.Context, host, key string, 
 	if errors.As(terr, &limited) || errors.Is(terr, errQuotaAuth) {
 		return Quota{}, terr
 	}
-	if errors.Is(err, ErrQuotaNoPlan) {
+	if errors.Is(err, ErrNoPlan) {
 		return Quota{}, terr
 	}
 	return Quota{}, err

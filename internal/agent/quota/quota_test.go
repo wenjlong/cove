@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"bytes"
@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func TestQuotaPreservesZeroAndDoesNotGuessGrokPeriod(t *testing.T) {
 	if err != nil || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 0 {
 		t.Fatalf("quota = %+v, %v", q, err)
 	}
-	if _, err := parseGrokQuota([]byte(`{"creditUsagePercent":25}`)); !errors.Is(err, ErrQuotaUnavailable) {
+	if _, err := parseGrokQuota([]byte(`{"creditUsagePercent":25}`)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Grok result without a window = %v", err)
 	}
 }
@@ -126,7 +127,7 @@ func TestPiQuotaPreservesPartialResultsAndLongestCooldown(t *testing.T) {
 		})},
 	}
 	start := time.Now()
-	q, err := s.read(t.Context(), CLIStatus{Provider: ProviderPi, Installed: true})
+	q, err := s.read(t.Context(), Target{Provider: providerPi, Installed: true})
 	if len(q.Windows) != 1 || q.Windows[0].Name != "OpenCode Go" || q.Windows[0].UsedPercent != 25 {
 		t.Fatalf("partial quota = %+v", q)
 	}
@@ -203,7 +204,7 @@ func TestQuotaSourcesUseAgentCredentials(t *testing.T) {
 			if bin == "mock-hermes" && slices.Equal(args, []string{"usage", "--json"}) {
 				return []byte(`{"provider":"example","windows":[{"label":"weekly","used_percent":60}]}`), nil
 			}
-			return nil, ErrQuotaUnavailable
+			return nil, ErrUnavailable
 		},
 		http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
 			local, err := http.NewRequestWithContext(r.Context(), r.Method, server.URL+r.URL.RequestURI(), nil)
@@ -215,15 +216,15 @@ func TestQuotaSourcesUseAgentCredentials(t *testing.T) {
 		})},
 	}
 	for _, tt := range []struct {
-		provider Provider
+		provider string
 		bin      string
 		used     float64
 	}{
-		{ProviderClaude, "", 10}, {ProviderPi, "", 20}, {ProviderOpenCode, "", 30},
-		{ProviderZCode, "", 40}, {ProviderGrok, "", 50}, {ProviderHermes, "mock-hermes", 60},
+		{providerClaude, "", 10}, {providerPi, "", 20}, {providerOpenCode, "", 30},
+		{providerZCode, "", 40}, {providerGrok, "", 50}, {providerHermes, "mock-hermes", 60},
 	} {
-		t.Run(string(tt.provider), func(t *testing.T) {
-			q, err := source.read(t.Context(), CLIStatus{Provider: tt.provider, Installed: true, Path: tt.bin})
+		t.Run(tt.provider, func(t *testing.T) {
+			q, err := source.read(t.Context(), Target{Provider: tt.provider, Installed: true, Path: tt.bin})
 			if err != nil || len(q.Windows) != 1 || q.Windows[0].UsedPercent != tt.used {
 				t.Fatalf("quota = %+v, %v", q, err)
 			}
@@ -231,30 +232,66 @@ func TestQuotaSourcesUseAgentCredentials(t *testing.T) {
 	}
 }
 
-func TestAntigravityQuotaGatesOldCLI(t *testing.T) {
-	source := quotaSource{run: func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
-		if !slices.Equal(args, []string{"--version"}) {
-			t.Fatalf("old CLI was asked to run %v", args)
+func testAntigravityDeps() Deps {
+	parse := func(v string) [3]int {
+		parts := strings.Split(v, ".")
+		var out [3]int
+		for i := 0; i < len(parts) && i < 3; i++ {
+			out[i], _ = strconv.Atoi(parts[i])
 		}
-		return []byte("1.1.10"), nil
-	}}
+		return out
+	}
+	return Deps{
+		ExtractVersion: func(raw string) string {
+			for _, field := range strings.Fields(raw) {
+				if len(field) > 0 && field[0] >= '0' && field[0] <= '9' && strings.Contains(field, ".") {
+					return field
+				}
+			}
+			return ""
+		},
+		IsNewerVersion: func(current, latest string) bool {
+			a, b := parse(current), parse(latest)
+			for i := range a {
+				if a[i] != b[i] {
+					return a[i] < b[i]
+				}
+			}
+			return false
+		},
+	}
+}
+
+func TestAntigravityQuotaGatesOldCLI(t *testing.T) {
+	source := quotaSource{
+		deps: testAntigravityDeps(),
+		run: func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+			if !slices.Equal(args, []string{"--version"}) {
+				t.Fatalf("old CLI was asked to run %v", args)
+			}
+			return []byte("1.1.10"), nil
+		},
+	}
 	_, err := source.antigravity(t.Context(), "mock-agy")
-	if !errors.Is(err, ErrQuotaUnavailable) {
+	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("quota error = %v", err)
 	}
 }
 
 func TestAntigravityRunsQuotaCommand(t *testing.T) {
-	source := quotaSource{run: func(_ context.Context, _ string, env []string, args ...string) ([]byte, error) {
-		if slices.Equal(args, []string{"--version"}) {
-			return []byte("agy 1.2.3"), nil
-		}
-		if !slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") ||
-			!slices.Equal(args, []string{"-p", "/usage", "--output-format", "json", "--print-timeout", "20s"}) {
-			t.Fatalf("unexpected Antigravity quota command: %v", args)
-		}
-		return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Example pool","buckets":[{"window":"weekly","remaining_fraction":0.5},{"window":"weekly","remaining_fraction":1,"disabled":true}]}]}}}`), nil
-	}}
+	source := quotaSource{
+		deps: testAntigravityDeps(),
+		run: func(_ context.Context, _ string, env []string, args ...string) ([]byte, error) {
+			if slices.Equal(args, []string{"--version"}) {
+				return []byte("agy 1.2.3"), nil
+			}
+			if !slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") ||
+				!slices.Equal(args, []string{"-p", "/usage", "--output-format", "json", "--print-timeout", "20s"}) {
+				t.Fatalf("unexpected Antigravity quota command: %v", args)
+			}
+			return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Example pool","buckets":[{"window":"weekly","remaining_fraction":0.5},{"window":"weekly","remaining_fraction":1,"disabled":true}]}]}}}`), nil
+		},
+	}
 	q, err := source.antigravity(t.Context(), "mock-agy")
 	if err != nil || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 50 {
 		t.Fatalf("quota = %+v, %v", q, err)
@@ -312,8 +349,8 @@ func TestZCodeV2UsesSelectedCodingPlan(t *testing.T) {
 		t.Fatalf("the selected ZCode Coding Plan credential was not resolved: key=%q configured=%t err=%v", key, configured, err)
 	}
 	write("provider_config.json", []byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"example-custom"}}}`))
-	if _, key, configured, err := source.zcodeV2Login(dir); key != "" || !configured || !errors.Is(err, ErrQuotaNoPlan) {
-		t.Fatalf("custom provider = key:%q configured:%t err:%v, want ErrQuotaNoPlan", key, configured, err)
+	if _, key, configured, err := source.zcodeV2Login(dir); key != "" || !configured || !errors.Is(err, ErrNoPlan) {
+		t.Fatalf("custom provider = key:%q configured:%t err:%v, want ErrNoPlan", key, configured, err)
 	}
 	write("provider_config.json", []byte(`{"schemaVersion":0,"config":{"defaultModelSelection":{"providerId":"`+id+`"}}}`))
 	if _, key, configured, err := source.zcodeV2Login(dir); err != nil || key != "mock-plan-key" || !configured {
@@ -570,16 +607,16 @@ func TestZCodeV2EnvAndOSCredentials(t *testing.T) {
 		}
 	})
 
-	t.Run("enc:v2:os returns ErrQuotaOSKeychain", func(t *testing.T) {
+	t.Run("enc:v2:os returns ErrOSKeychain", func(t *testing.T) {
 		dir := setup(t, makeCreds("os", secret32))
 		s := quotaSource{getenv: func(string) string { return "" }}
 		_, key, configured, err := s.zcodeV2Login(dir)
-		if !configured || key != "" || !errors.Is(err, ErrQuotaOSKeychain) {
-			t.Fatalf("got key=%q configured=%t err=%v, want ErrQuotaOSKeychain", key, configured, err)
+		if !configured || key != "" || !errors.Is(err, ErrOSKeychain) {
+			t.Fatalf("got key=%q configured=%t err=%v, want ErrOSKeychain", key, configured, err)
 		}
 	})
 
-	t.Run("env var overrides work when v2 returns ErrQuotaOSKeychain or ErrQuotaNoPlan", func(t *testing.T) {
+	t.Run("env var overrides work when v2 returns ErrOSKeychain or ErrNoPlan", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			setupDir func(t *testing.T) string
@@ -592,7 +629,7 @@ func TestZCodeV2EnvAndOSCredentials(t *testing.T) {
 				setupDir: func(t *testing.T) string { return setup(t, makeCreds("os", secret32)) },
 				envName:  "BIGMODEL_API_KEY",
 				wantHost: "open.bigmodel.cn",
-				wantErr:  ErrQuotaOSKeychain,
+				wantErr:  ErrOSKeychain,
 			},
 			{
 				name: "no plan provider",
@@ -610,7 +647,7 @@ func TestZCodeV2EnvAndOSCredentials(t *testing.T) {
 				},
 				envName:  "ZAI_CODING_PLAN_API_KEY",
 				wantHost: "api.z.ai",
-				wantErr:  ErrQuotaNoPlan,
+				wantErr:  ErrNoPlan,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -769,7 +806,7 @@ func TestZCodeTeamCodingPlanFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("caps team probes at 3 and returns ErrQuotaNoPlan when none succeed", func(t *testing.T) {
+	t.Run("caps team probes at 3 and returns ErrNoPlan when none succeed", func(t *testing.T) {
 		var attempts []string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -811,8 +848,8 @@ func TestZCodeTeamCodingPlanFallback(t *testing.T) {
 				return netClient.Transport.RoundTrip(local)
 			})},
 		}
-		if _, err := s.zcodeWeb(t.Context(), "open.bigmodel.cn", "team-key"); !errors.Is(err, ErrQuotaNoPlan) {
-			t.Fatalf("err = %v, want ErrQuotaNoPlan", err)
+		if _, err := s.zcodeWeb(t.Context(), "open.bigmodel.cn", "team-key"); !errors.Is(err, ErrNoPlan) {
+			t.Fatalf("err = %v, want ErrNoPlan", err)
 		}
 		if len(attempts) != 3 {
 			t.Fatalf("team attempts = %v, want 3 capped attempts", attempts)

@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"context"
@@ -24,7 +24,7 @@ const (
 func (s quotaSource) kimi(ctx context.Context) (Quota, error) {
 	host, token := s.kimiCredentials()
 	if token == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	return s.fetch(ctx, "https://"+host+kimiQuotaPath, token, nil, parseKimiQuota)
 }
@@ -290,7 +290,7 @@ func formatKimiPlan(level string) string {
 func (s quotaSource) dsh(ctx context.Context) (Quota, error) {
 	token := s.dshToken()
 	if token == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	return s.fetch(ctx, dshBalanceURL, token, nil, parseDSHQuota)
 }
@@ -390,7 +390,7 @@ func parseDSHQuota(data []byte) (Quota, error) {
 		return Quota{}, err
 	}
 	if reply.IsAvailable == nil && len(reply.BalanceInfos) == 0 {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	q := Quota{}
 	for _, info := range reply.BalanceInfos {

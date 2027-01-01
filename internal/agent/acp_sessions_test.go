@@ -634,3 +634,32 @@ func TestHelperACPReplayProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+func TestCodexImportedResumeFailure(t *testing.T) {
+	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := make(chan string, 4)
+	h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexAppServer$"}, RunRequest{Provider: ProviderCodex, WorktreePath: t.TempDir(), SessionID: "mock-missing", RequireResume: true}, func(ev Event) {
+		if ev.Kind == EventSession {
+			t.Error("started an unrelated session")
+		}
+		if ev.Kind == EventError {
+			failures <- ev.Err
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	select {
+	case failure := <-failures:
+		if !strings.Contains(failure, "resume") {
+			t.Fatal(failure)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing resume error")
+	}
+}

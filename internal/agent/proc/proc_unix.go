@@ -1,6 +1,6 @@
 //go:build unix
 
-package agent
+package proc
 
 import (
 	"errors"
@@ -10,16 +10,16 @@ import (
 
 type processGroup struct{}
 
-func (p *agentProcess) startGroup() error {
+func (p *Process) startGroup() error {
 	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return p.Cmd.Start()
 }
 
-func (p *agentProcess) terminate() bool {
+func (p *Process) terminate() bool {
 	return p.Process.Signal(syscall.SIGTERM) == nil
 }
 
-func (p *agentProcess) kill() error {
+func (p *Process) kill() error {
 	if p.Process == nil {
 		return os.ErrProcessDone
 	}
@@ -30,4 +30,4 @@ func (p *agentProcess) kill() error {
 	return err
 }
 
-func (p *agentProcess) releaseGroup() {}
+func (p *Process) releaseGroup() {}

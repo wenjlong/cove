@@ -208,7 +208,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		args = kimiInteractiveArgs(req)
 	case ProviderDSH:
 		if cli.InWSL() {
-			args = dshProfileArgs(req, cli.wsl.dshTUI)
+			args = dshProfileArgs(req, cli.wsl.DSHTUI)
 		} else if resolvePath {
 			args = dshInteractiveArgs(req)
 		}

@@ -412,7 +412,7 @@ type ExecRunner struct {
 func NewExecRunner() *ExecRunner {
 	return &ExecRunner{
 		acpPool: newACPSessionPool(),
-		sleep:   sleepGuard{inhibit: inhibitSleep},
+		sleep:   sleepGuard{Inhibit: inhibitSleep},
 	}
 }
 
@@ -466,7 +466,7 @@ func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest
 		return handle, err
 	}
 	if r != nil {
-		r.sleep.track(handle.Done())
+		r.sleep.Track(handle.Done())
 	}
 	if cleanup != nil {
 		go func() { <-handle.Done(); cleanup() }()

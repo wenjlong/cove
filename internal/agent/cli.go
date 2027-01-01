@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"cove/internal/agent/env"
 	"cove/internal/agent/mcp"
 	"cove/internal/agent/media"
+	"cove/internal/agent/proc"
 )
 
 var (
@@ -101,6 +103,111 @@ func (req RunRequest) resolveCLI(name string) (string, error) {
 		return "", exec.ErrNotFound
 	}
 	return resolveCLI(name, lookPath, path)
+}
+
+type agentProcess struct {
+	*proc.Process
+}
+
+func newAgentProcess(cmd *exec.Cmd) *agentProcess {
+	return &agentProcess{Process: proc.New(cmd)}
+}
+
+func (p *agentProcess) terminate() bool { return p.Terminate() }
+func (p *agentProcess) kill() error     { return p.Kill() }
+
+type sleepGuard = proc.SleepGuard
+
+func inhibitSleep(ctx context.Context) error { return proc.InhibitSleep(ctx) }
+
+// SetPreventSleep applies to both current and future turns.
+func (r *ExecRunner) SetPreventSleep(enabled bool) {
+	r.sleep.SetEnabled(enabled)
+}
+
+type wslCLI struct {
+	proc.WSLCLI
+}
+
+type wslRun struct {
+	cli     *wslCLI
+	hostDir string
+	images  []string
+	files   []string
+}
+
+func wslCLIBins() []string {
+	bins := make([]string, len(cliProviders))
+	for i, p := range cliProviders {
+		bins[i] = BinaryName(p)
+	}
+	return bins
+}
+
+func wslStatuses(found map[string]proc.WSLBinary) map[Provider]CLIStatus {
+	if found == nil {
+		return nil
+	}
+	statuses := make(map[Provider]CLIStatus, len(found))
+	var shared *wslCLI
+	for _, p := range cliProviders {
+		bin := BinaryName(p)
+		entry, ok := found[bin]
+		if !ok || entry.CLI == nil {
+			continue
+		}
+		if shared == nil {
+			shared = &wslCLI{WSLCLI: *entry.CLI}
+		}
+		statuses[p] = CLIStatus{
+			Provider:  p,
+			Binary:    bin,
+			Installed: true,
+			Path:      entry.Path,
+			wsl:       shared,
+		}
+	}
+	return statuses
+}
+
+func detectWSLCLIs(ctx context.Context) map[Provider]CLIStatus {
+	return wslStatuses(proc.DetectWSLCLIs(ctx, wslCLIBins()))
+}
+
+func parseWSLCLIs(launcher, output string) map[Provider]CLIStatus {
+	return wslStatuses(proc.ParseWSLCLIs(launcher, output, wslCLIBins()))
+}
+
+func wslEnv(current string, overrides []string) string {
+	return proc.WSLEnv(current, overrides)
+}
+
+func (w *wslCLI) command(dir, binary string, args ...string) []string {
+	return w.Command(dir, binary, args...)
+}
+
+func (w *wslCLI) workDir(hostPath string) (string, error) {
+	return w.WorkDir(hostPath)
+}
+
+func (w *wslCLI) linuxRequest(ctx context.Context, req RunRequest) (RunRequest, error) {
+	converted, run, err := w.LinuxRequest(ctx, proc.WSLRequest{
+		WorktreePath:  req.WorktreePath,
+		AddDirs:       req.AddDirs,
+		Images:        req.Images,
+		Files:         req.Files,
+		Prompt:        req.Prompt,
+		ReplaceImages: req.Provider == ProviderCodex,
+	})
+	if err != nil {
+		return RunRequest{}, err
+	}
+	req.wsl = &wslRun{cli: w, hostDir: run.HostDir, images: run.Images, files: run.Files}
+	req.WorktreePath = converted.WorktreePath
+	req.AddDirs = converted.AddDirs
+	req.Images = converted.Images
+	req.Prompt = converted.Prompt
+	return req, nil
 }
 
 // resolveCLICommand handles installs that need a runtime or a platform-specific launcher.

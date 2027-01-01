@@ -8,7 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cove/internal/agent/media"
 	"cove/internal/agent/proc"
+)
+
+var (
+	acpImageMIME         = media.ImageMIME
+	readPromptImage      = media.ReadPromptImage
+	saveBase64Image      = media.SaveBase64Image
+	extractContentImages = media.ExtractContentImages
+	markdownImageBlock   = media.MarkdownImageBlock
 )
 
 type agentProcess struct {

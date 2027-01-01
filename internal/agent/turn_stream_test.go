@@ -3,9 +3,15 @@ package agent
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"cove/internal/agent/media"
 )
+
+// Tiny valid 1x1 transparent PNG.
+const synthetic1x1PNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 
 type fakeActivity struct {
 	kind       string
@@ -223,5 +229,41 @@ func TestPreventSleepReleasedOnCancellation(t *testing.T) {
 	case <-hold.Done():
 	case <-ctx.Done():
 		t.Fatal("cancelled task kept the computer awake")
+	}
+}
+
+func TestClaudeAndCodexParsersEmitMarkdownForToolResultImages(t *testing.T) {
+	t.Cleanup(media.SetDirOverride(t.TempDir()))
+
+	// Claude tool_result containing an inline base64 PNG.
+	var claudeEvents []Event
+	cParse := newClaudeParser()
+	cLine := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":[{"type":"text","text":"ok"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + synthetic1x1PNGBase64 + `"}}]}]}}`
+	cParse(cLine, func(ev Event) { claudeEvents = append(claudeEvents, ev) })
+
+	foundClaudeImg := false
+	for _, ev := range claudeEvents {
+		if ev.Kind == EventText && strings.Contains(ev.Text, "![image](file://") {
+			foundClaudeImg = true
+		}
+	}
+	if !foundClaudeImg {
+		t.Fatalf("expected Claude parser to emit inline Markdown image for base64 tool_result, got %+v", claudeEvents)
+	}
+
+	// Codex mcp_tool_call completed with an inline base64 PNG.
+	var codexEvents []Event
+	xParse := newCodexParser()
+	xLine := `{"type":"item.completed","item":{"id":"it-1","type":"mcp_tool_call","server":"browser","tool":"screenshot","status":"completed","result":{"content":[{"type":"image","mimeType":"image/png","data":"` + synthetic1x1PNGBase64 + `"}]}}}`
+	xParse(xLine, func(ev Event) { codexEvents = append(codexEvents, ev) })
+
+	foundCodexImg := false
+	for _, ev := range codexEvents {
+		if ev.Kind == EventText && strings.Contains(ev.Text, "![image](file://") {
+			foundCodexImg = true
+		}
+	}
+	if !foundCodexImg {
+		t.Fatalf("expected Codex parser to emit inline Markdown image for MCP image result, got %+v", codexEvents)
 	}
 }

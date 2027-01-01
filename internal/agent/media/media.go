@@ -1,4 +1,4 @@
-package agent
+package media
 
 import (
 	"crypto/sha256"
@@ -17,7 +17,9 @@ import (
 
 const maxInlineMediaBytes = 15 << 20 // 15 MiB
 
-func acpImageMIME(path string) string {
+// ImageMIME returns the MIME type for a supported prompt image file extension,
+// or an empty string if the extension is unsupported.
+func ImageMIME(path string) string {
 	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
 	case ".png":
 		return "image/png"
@@ -32,8 +34,9 @@ func acpImageMIME(path string) string {
 	}
 }
 
-func readPromptImage(path string) (string, []byte, error) {
-	mime := acpImageMIME(path)
+// ReadPromptImage validates and reads a prompt image file up to 10 MiB.
+func ReadPromptImage(path string) (string, []byte, error) {
+	mime := ImageMIME(path)
 	if mime == "" {
 		return "", nil, fmt.Errorf("unsupported image format: %s", path)
 	}
@@ -60,12 +63,20 @@ func readPromptImage(path string) (string, []byte, error) {
 	return mime, raw, nil
 }
 
-// mediaDirOverride lets unit tests redirect saved inline media to t.TempDir().
-var mediaDirOverride string
+// dirOverride lets unit tests redirect saved inline media to t.TempDir().
+var dirOverride string
+
+// SetDirOverride redirects saved inline media to dir and returns a function
+// that restores the previous override.
+func SetDirOverride(dir string) func() {
+	prev := dirOverride
+	dirOverride = dir
+	return func() { dirOverride = prev }
+}
 
 func inlineMediaDir() (string, error) {
-	if mediaDirOverride != "" {
-		return mediaDirOverride, nil
+	if dirOverride != "" {
+		return dirOverride, nil
 	}
 	prefsPath, err := config.DefaultPath()
 	if err != nil {
@@ -106,10 +117,10 @@ func isImagePathExt(p string) bool {
 	}
 }
 
-// saveBase64Image decodes an inline base64 image block into a content-addressed
+// SaveBase64Image decodes an inline base64 image block into a content-addressed
 // file alongside Cove's persisted history so its Markdown reference survives
 // temporary-directory cleanup without embedding base64 in the history.
-func saveBase64Image(mimeType, b64 string) string {
+func SaveBase64Image(mimeType, b64 string) string {
 	s := strings.TrimSpace(b64)
 	if s == "" {
 		return ""
@@ -200,10 +211,10 @@ type mediaBlock struct {
 	} `json:"resource"`
 }
 
-// extractContentImages inspects ACP, Claude, or MCP JSON content payloads
+// ExtractContentImages inspects ACP, Claude, or MCP JSON content payloads
 // (single object or array of blocks), persists any base64 image blocks to local
 // content-addressed files, and returns deduplicated local image paths/URIs.
-func extractContentImages(raw json.RawMessage) []string {
+func ExtractContentImages(raw json.RawMessage) []string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return nil
@@ -245,7 +256,7 @@ func extractContentImages(raw json.RawMessage) []string {
 					data = b.Source.Data
 				}
 			}
-			if p := saveBase64Image(mime, data); p != "" {
+			if p := SaveBase64Image(mime, data); p != "" {
 				add(p)
 			} else if isImageURI(b.URI) {
 				add(b.URI)
@@ -258,7 +269,7 @@ func extractContentImages(raw json.RawMessage) []string {
 			}
 		case "resource":
 			if b.Resource != nil {
-				if p := saveBase64Image(b.Resource.MimeType, b.Resource.Blob); p != "" {
+				if p := SaveBase64Image(b.Resource.MimeType, b.Resource.Blob); p != "" {
 					add(p)
 				} else if isImageURI(b.Resource.URI) {
 					add(b.Resource.URI)
@@ -266,13 +277,13 @@ func extractContentImages(raw json.RawMessage) []string {
 			}
 		case "content":
 			if len(b.Content) > 0 {
-				for _, p := range extractContentImages(b.Content) {
+				for _, p := range ExtractContentImages(b.Content) {
 					add(p)
 				}
 			}
 		default:
 			if len(b.Content) > 0 && (b.Content[0] == '{' || b.Content[0] == '[') {
-				for _, p := range extractContentImages(b.Content) {
+				for _, p := range ExtractContentImages(b.Content) {
 					add(p)
 				}
 			}
@@ -296,7 +307,9 @@ func isImageURI(raw string) bool {
 	return isImagePathExt(u.Path)
 }
 
-func markdownImageBlock(pathOrURI string) string {
+// MarkdownImageBlock formats a local file path or file:// URI as a Markdown
+// image block separated by blank lines.
+func MarkdownImageBlock(pathOrURI string) string {
 	s := strings.TrimSpace(pathOrURI)
 	if s == "" {
 		return ""
@@ -310,4 +323,13 @@ func markdownImageBlock(pathOrURI string) string {
 		dest = (&url.URL{Scheme: "file", Path: slash}).String()
 	}
 	return "\n\n![image](" + dest + ")\n\n"
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

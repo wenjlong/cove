@@ -440,4 +440,3 @@ func cleanCodexUserText(s string) string {
 	}
 	return trimmed
 }
-

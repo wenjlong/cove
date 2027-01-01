@@ -341,4 +341,3 @@ func extractRawText(raw json.RawMessage) string {
 	}
 	return ""
 }
-

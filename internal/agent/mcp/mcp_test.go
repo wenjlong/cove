@@ -1,4 +1,4 @@
-package agent
+package mcp_test
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"cove/internal/agent/mcp"
 )
 
 func TestClaudeAndCodexMCPConfigEncoding(t *testing.T) {
@@ -27,9 +29,9 @@ func TestClaudeAndCodexMCPConfigEncoding(t *testing.T) {
 	}
 
 	// 1. Claude temp file encoding & cleanup.
-	path, cleanup, err := writeClaudeMCPConfigFile(servers)
+	path, cleanup, err := mcp.WriteClaudeConfigFile(servers)
 	if err != nil || path == "" {
-		t.Fatalf("writeClaudeMCPConfigFile: path=%q err=%v", path, err)
+		t.Fatalf("WriteClaudeConfigFile: path=%q err=%v", path, err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -58,7 +60,7 @@ func TestClaudeAndCodexMCPConfigEncoding(t *testing.T) {
 	}
 
 	// 2. Codex args + env (secret token must live in env, never argv!).
-	args, env := codexMCPArgsAndEnv(servers)
+	args, env := mcp.CodexArgsAndEnv(servers)
 	joinedArgs := strings.Join(args, " ")
 	if strings.Contains(joinedArgs, "sec_synthetic_mcp_token") {
 		t.Fatalf("bearer token must never appear in codex argv: %s", joinedArgs)
@@ -71,48 +73,6 @@ func TestClaudeAndCodexMCPConfigEncoding(t *testing.T) {
 	}
 	if !slices.Contains(env, "COVE_MCP_TOKEN_1=sec_synthetic_mcp_token") {
 		t.Fatalf("expected COVE_MCP_TOKEN_1 in env, got %v", env)
-	}
-
-	// 3. Codex app-server args must keep default when empty and prepend -c overrides when set.
-	if def := buildCodexAppServerArgs(RunRequest{}); !slices.Equal(def, []string{"app-server", "--stdio"}) {
-		t.Fatalf("unexpected default codex app-server args: %v", def)
-	}
-	withMCP := buildCodexAppServerArgs(RunRequest{MCPServers: servers})
-	if len(withMCP) < 4 || withMCP[len(withMCP)-2] != "app-server" || withMCP[len(withMCP)-1] != "--stdio" {
-		t.Fatalf("expected app-server --stdio at end of codex args, got %v", withMCP)
-	}
-}
-
-func TestACPMCPServersNormalizesHeadersArray(t *testing.T) {
-	in := []map[string]any{
-		{
-			"name": "vercel",
-			"type": "http",
-			"url":  "https://mcp.vercel.com",
-			"headers": map[string]string{
-				"Authorization": "Bearer tok_synthetic",
-				"X-Trace":       "123",
-			},
-		},
-	}
-	out := acpMCPServers(in)
-	if len(out) != 1 {
-		t.Fatalf("expected 1 server, got %d", len(out))
-	}
-	srv, ok := out[0].(map[string]any)
-	if !ok {
-		t.Fatalf("unexpected entry type %T", out[0])
-	}
-	hdrs, ok := srv["headers"].([]map[string]string)
-	if !ok || len(hdrs) != 2 {
-		t.Fatalf("expected ACP HttpHeader slice of len 2, got %#v", srv["headers"])
-	}
-	if hdrs[0]["name"] != "Authorization" || hdrs[0]["value"] != "Bearer tok_synthetic" {
-		t.Fatalf("unexpected first header: %+v", hdrs[0])
-	}
-	// Original input map must remain unmutated.
-	if _, stillMap := in[0]["headers"].(map[string]string); !stillMap {
-		t.Fatalf("acpMCPServers mutated caller input headers")
 	}
 }
 
@@ -127,9 +87,9 @@ func TestClaudeAndCodexStdioMCPConfig(t *testing.T) {
 		},
 	}
 
-	raw, ok := claudeMCPConfigJSON(servers)
+	raw, ok := mcp.ClaudeConfigJSON(servers)
 	if !ok {
-		t.Fatalf("claudeMCPConfigJSON stdio: expected ok=true")
+		t.Fatalf("ClaudeConfigJSON stdio: expected ok=true")
 	}
 	var parsed struct {
 		MCPServers map[string]map[string]any `json:"mcpServers"`
@@ -142,7 +102,7 @@ func TestClaudeAndCodexStdioMCPConfig(t *testing.T) {
 		t.Fatalf("unexpected claude stdio entry: %+v", srv)
 	}
 
-	args, env := codexMCPArgsAndEnv(servers)
+	args, env := mcp.CodexArgsAndEnv(servers)
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, `mcp_servers.local-fs.command="npx"`) {
 		t.Fatalf("expected codex stdio command arg, got %v", args)

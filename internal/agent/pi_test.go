@@ -698,3 +698,17 @@ func TestPiSelectCustomInputSentinel(t *testing.T) {
 type funcWriter func([]byte) (int, error)
 
 func (f funcWriter) Write(p []byte) (int, error) { return f(p) }
+
+func TestPiImportedResumeMismatch(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	rpc := piRPC{stdin: w, prompt: map[string]any{"message": "sample"}, requiredSession: "original"}
+	rpc.parse(`{"type":"response","command":"get_state","success":true,"data":{"sessionId":"different"}}`, func(Event) {})
+	if !rpc.finished || rpc.stream.turnError == "" || rpc.prompt == nil {
+		t.Fatal("sent a prompt to a different session")
+	}
+}

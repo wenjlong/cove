@@ -1,4 +1,4 @@
-package agent
+package history
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/harness"
 	sqlite3 "github.com/ncruces/go-sqlite3"
 )
 
@@ -26,7 +27,7 @@ func zcodeSessionDB() string {
 	return filepath.Join(root, "cli", "db", "db.sqlite")
 }
 
-func localSessionDB(p Provider) string {
+func localSessionDB(p string) string {
 	home, _ := os.UserHomeDir()
 	switch p {
 	case ProviderZCode:
@@ -68,7 +69,7 @@ func hasSessionColumn(db *sqlite3.Conn, table, column string) bool {
 	return err == nil
 }
 
-func listDatabaseSessions(ctx context.Context, p Provider) ([]LocalSession, error) {
+func listDatabaseSessions(ctx context.Context, p string, deps Deps) ([]LocalSession, error) {
 	path := localSessionDB(p)
 	if !regularSessionFile(path) {
 		return nil, nil
@@ -116,7 +117,7 @@ func listDatabaseSessions(ctx context.Context, p Provider) ([]LocalSession, erro
 		updated := time.UnixMilli(stmt.ColumnInt64(3))
 		title := strings.TrimSpace(stmt.ColumnText(1))
 		sessions = append(sessions, LocalSession{
-			provider: p, path: path, named: title != "",
+			provider: p, path: path, named: title != "", deps: deps,
 			ID: stmt.ColumnText(0), Dir: stmt.ColumnText(2), Updated: updated,
 			Title: firstNonEmpty(title, updated.Format("2006-01-02")),
 		})
@@ -126,9 +127,9 @@ func listDatabaseSessions(ctx context.Context, p Provider) ([]LocalSession, erro
 
 // The CLI stores internal context as separate user messages and as synthetic
 // parts of real prompts. Neither belongs in the visible conversation.
-func readDatabaseTranscript(db *sqlite3.Conn, p Provider, id string) (SessionTranscript, error) {
+func readDatabaseTranscript(db *sqlite3.Conn, p, id string, deps Deps) (Transcript, error) {
 	if p == ProviderHermes {
-		return readHermesTranscript(db, id)
+		return readHermesTranscript(db, id, deps)
 	}
 	// OpenCode and ZCode share a message/part layout but use different order keys.
 	query := `
@@ -156,15 +157,15 @@ func readDatabaseTranscript(db *sqlite3.Conn, p Provider, id string) (SessionTra
 	}
 	stmt, _, err := db.Prepare(query)
 	if err != nil {
-		return SessionTranscript{}, err
+		return Transcript{}, err
 	}
 	defer stmt.Close()
 	if err = stmt.BindText(1, id); err != nil {
-		return SessionTranscript{}, err
+		return Transcript{}, err
 	}
-	var b transcriptBuilder
+	var b TranscriptBuilder
 	var lastID string
-	var usage UsageStats
+	var usage harness.Usage
 	for stmt.Step() {
 		var part struct {
 			Type, Text, Tool, CallID, Visibility string
@@ -186,8 +187,8 @@ func readDatabaseTranscript(db *sqlite3.Conn, p Provider, id string) (SessionTra
 			if mid == lastID && len(b.turns) > 0 {
 				b.turns[len(b.turns)-1].Text += "\n" + part.Text
 			} else {
-				b.addUser(part.Text)
-				usage = UsageStats{}
+				b.AddUser(part.Text)
+				usage = harness.Usage{}
 			}
 		case "assistant":
 			// Tool steps can produce several messages per turn. Count each message once.
@@ -209,37 +210,37 @@ func readDatabaseTranscript(db *sqlite3.Conn, p Provider, id string) (SessionTra
 			}
 			switch part.Type {
 			case "text":
-				b.appendAssistantText(part.Text, true)
+				b.AppendAssistantText(part.Text, true)
 			case "reasoning":
-				b.appendThinking(part.Text)
+				b.AppendThinking(part.Text)
 			case "tool":
-				sem := SemanticizeToolCall(part.Tool, part.State.Title, "", part.State.Input)
-				b.addOrUpdateTool(SessionToolCall{
+				sem := deps.semanticize(part.Tool, part.State.Title, "", part.State.Input)
+				b.AddOrUpdateTool(harness.SessionToolCall{
 					ID: part.CallID, Kind: sem.Kind, Action: sem.Action, Target: sem.Target,
 					Summary: sem.Summary, Label: sem.Label, Failed: part.State.Status == "error",
 				})
 			}
-			b.setUsage(usage)
+			b.SetUsage(usage)
 		}
 		lastID = mid
 	}
-	return SessionTranscript{SessionID: id, Turns: b.build()}, stmt.Err()
+	return Transcript{SessionID: id, Turns: b.Build()}, stmt.Err()
 }
 
-func readHermesTranscript(db *sqlite3.Conn, id string) (SessionTranscript, error) {
+func readHermesTranscript(db *sqlite3.Conn, id string, deps Deps) (Transcript, error) {
 	stmt, _, err := db.Prepare(`
 		SELECT m.role, m.content, m.reasoning, m.tool_calls, m.tool_call_id
 		FROM messages m JOIN sessions s ON s.id=m.session_id
 		WHERE m.session_id=? AND m.active AND NOT s.hidden AND NOT s.archived
 		ORDER BY m.timestamp, m.id`)
 	if err != nil {
-		return SessionTranscript{}, err
+		return Transcript{}, err
 	}
 	defer stmt.Close()
 	if err = stmt.BindText(1, id); err != nil {
-		return SessionTranscript{}, err
+		return Transcript{}, err
 	}
-	var b transcriptBuilder
+	var b TranscriptBuilder
 	for stmt.Step() {
 		text := stmt.ColumnText(1)
 		if strings.HasPrefix(text, "[") {
@@ -249,10 +250,10 @@ func readHermesTranscript(db *sqlite3.Conn, id string) (SessionTranscript, error
 		}
 		switch stmt.ColumnText(0) {
 		case "user":
-			b.addUser(text)
+			b.AddUser(text)
 		case "assistant":
-			b.appendThinking(stmt.ColumnText(2))
-			b.appendAssistantText(text, true)
+			b.AppendThinking(stmt.ColumnText(2))
+			b.AppendAssistantText(text, true)
 			var calls []struct {
 				ID       string
 				Function struct {
@@ -267,13 +268,13 @@ func readHermesTranscript(db *sqlite3.Conn, id string) (SessionTranscript, error
 					if json.Unmarshal(args, &raw) == nil {
 						args = json.RawMessage(raw)
 					}
-					sem := SemanticizeToolCall(call.Function.Name, "", "", args)
-					b.addOrUpdateTool(SessionToolCall{ID: call.ID, Kind: sem.Kind, Action: sem.Action, Target: sem.Target, Summary: sem.Summary, Label: sem.Label})
+					sem := deps.semanticize(call.Function.Name, "", "", args)
+					b.AddOrUpdateTool(harness.SessionToolCall{ID: call.ID, Kind: sem.Kind, Action: sem.Action, Target: sem.Target, Summary: sem.Summary, Label: sem.Label})
 				}
 			}
 		case "tool":
-			b.attachToolResult(stmt.ColumnText(4), text, false)
+			b.AttachToolResult(stmt.ColumnText(4), text, false)
 		}
 	}
-	return SessionTranscript{SessionID: id, Turns: b.build()}, stmt.Err()
+	return Transcript{SessionID: id, Turns: b.Build()}, stmt.Err()
 }

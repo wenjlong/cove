@@ -1,4 +1,4 @@
-package agent
+package history
 
 import (
 	"bufio"
@@ -20,19 +20,21 @@ import (
 type LocalSession struct {
 	ID, Title, Dir string
 	Updated        time.Time
-	provider       Provider
+	provider       string
 	path           string
 	named          bool
+	deps           Deps
 }
 
+// LoadedSession pairs a discovered local session with its parsed transcript.
 type LoadedSession struct {
 	Session    LocalSession
-	Transcript SessionTranscript
+	Transcript Transcript
 }
 
 // LoadLocalSessions reads one picker selection, sharing a single SQLite snapshot
 // across sessions from the same database even when the live database has a large WAL.
-func LoadLocalSessions(ctx context.Context, chosen []LocalSession) []LoadedSession {
+func LoadLocalSessions(ctx context.Context, chosen []LocalSession, deps Deps) []LoadedSession {
 	var loaded []LoadedSession
 	if len(chosen) == 0 {
 		return nil
@@ -58,7 +60,7 @@ func LoadLocalSessions(ctx context.Context, chosen []LocalSession) []LoadedSessi
 		if s.provider != first.provider || (db != nil && s.path != first.path) {
 			continue
 		}
-		tr, err := s.load(ctx, db)
+		tr, err := s.load(ctx, db, deps)
 		if err == nil && len(tr.Turns) > 0 {
 			loaded = append(loaded, LoadedSession{s, tr})
 		}
@@ -66,21 +68,22 @@ func LoadLocalSessions(ctx context.Context, chosen []LocalSession) []LoadedSessi
 	return loaded
 }
 
-func (s LocalSession) Load(ctx context.Context) (SessionTranscript, error) {
-	return s.load(ctx, nil)
+// Load reads this session's transcript using the Deps captured at discovery time.
+func (s LocalSession) Load(ctx context.Context) (Transcript, error) {
+	return s.load(ctx, nil, s.deps)
 }
 
-func (s LocalSession) load(ctx context.Context, db *sqlite3.Conn) (SessionTranscript, error) {
-	tr, err := s.readTranscript(ctx, db)
+func (s LocalSession) load(ctx context.Context, db *sqlite3.Conn, deps Deps) (Transcript, error) {
+	tr, err := s.readTranscript(ctx, db, deps)
 	if err != nil {
-		return SessionTranscript{}, err
+		return Transcript{}, err
 	}
 	if tr.Title == "" {
 		tr.Title = s.Title
 		if !s.named {
 			for _, turn := range tr.Turns {
 				if turn.IsUser && turn.Text != "" {
-					tr.Title = sessionPreviewTitle(turn.Text)
+					tr.Title = SessionPreviewTitle(turn.Text)
 					break
 				}
 			}
@@ -89,31 +92,31 @@ func (s LocalSession) load(ctx context.Context, db *sqlite3.Conn) (SessionTransc
 	return tr, nil
 }
 
-func (s LocalSession) readTranscript(ctx context.Context, db *sqlite3.Conn) (SessionTranscript, error) {
+func (s LocalSession) readTranscript(ctx context.Context, db *sqlite3.Conn, deps Deps) (Transcript, error) {
 	if !regularSessionFile(s.path) {
-		return SessionTranscript{}, os.ErrNotExist
+		return Transcript{}, os.ErrNotExist
 	}
 	switch s.provider {
 	case ProviderZCode, ProviderOpenCode, ProviderHermes:
 		if db != nil {
-			return readDatabaseTranscript(db, s.provider, s.ID)
+			return readDatabaseTranscript(db, s.provider, s.ID, deps)
 		}
 		db, closeDB, err := openReadOnlySQLiteSnapshot(ctx, s.path)
 		if err != nil {
-			return SessionTranscript{}, err
+			return Transcript{}, err
 		}
 		defer closeDB()
-		return readDatabaseTranscript(db, s.provider, s.ID)
+		return readDatabaseTranscript(db, s.provider, s.ID, deps)
 	case ProviderClaude:
-		return readClaudeTranscript(ctx, s.path, s.ID)
+		return ReadClaudeTranscript(ctx, s.path, s.ID, deps)
 	case ProviderCodex:
-		return readCodexTranscript(ctx, s.path, s.ID)
+		return ReadCodexTranscript(ctx, s.path, s.ID, deps)
 	case ProviderPi:
-		return readPiTranscript(ctx, s.path, s.ID)
+		return readPiTranscript(ctx, s.path, s.ID, deps)
 	case ProviderAntigravity:
-		return readAntigravityTranscript(ctx, filepath.Dir(s.path), s.ID)
+		return readAntigravityTranscript(ctx, filepath.Dir(s.path), s.ID, deps)
 	}
-	return SessionTranscript{}, fs.ErrInvalid
+	return Transcript{}, fs.ErrInvalid
 }
 
 func regularSessionFile(path string) bool {
@@ -121,7 +124,8 @@ func regularSessionFile(path string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-func SupportsLocalSessions(p Provider) bool {
+// SupportsLocalSessions reports whether provider stores listable local sessions.
+func SupportsLocalSessions(p string) bool {
 	switch p {
 	case ProviderClaude, ProviderCodex, ProviderPi, ProviderAntigravity, ProviderZCode, ProviderOpenCode, ProviderHermes:
 		return true
@@ -131,22 +135,22 @@ func SupportsLocalSessions(p Provider) bool {
 
 // ListLocalSessions never starts a CLI or loads credentials. In particular,
 // session/load can authenticate or create state even if no prompt is sent.
-func ListLocalSessions(ctx context.Context, p Provider) ([]LocalSession, error) {
+func ListLocalSessions(ctx context.Context, p string, deps Deps) ([]LocalSession, error) {
 	var roots []string
 	titles := map[string]string{}
 	switch p {
 	case ProviderZCode, ProviderOpenCode, ProviderHermes:
-		return listDatabaseSessions(ctx, p)
+		return listDatabaseSessions(ctx, p, deps)
 	case ProviderClaude:
 		if root := claudeConfigRoot(); root != "" {
 			roots = []string{filepath.Join(root, "projects")}
 		}
 	case ProviderCodex:
-		if root := codexHomeRoot(); root != "" {
+		if root := CodexHomeRoot(); root != "" {
 			roots = []string{filepath.Join(root, "sessions")}
 			index := filepath.Join(root, "session_index.jsonl")
 			if regularSessionFile(index) {
-				_ = readJSONLLines(ctx, index, 1<<20, func(line []byte) {
+				_ = ReadJSONLLines(ctx, index, 1<<20, func(line []byte) {
 					var row struct {
 						ID   string
 						Name string `json:"thread_name"`
@@ -162,7 +166,7 @@ func ListLocalSessions(ctx context.Context, p Provider) ([]LocalSession, error) 
 			roots = []string{root}
 		}
 	case ProviderAntigravity:
-		roots = agyBrainRoots()
+		roots = deps.agyBrainRoots()
 	default:
 		return nil, fs.ErrInvalid
 	}
@@ -194,7 +198,7 @@ func ListLocalSessions(ctx context.Context, p Provider) ([]LocalSession, error) 
 			if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".jsonl") {
 				return nil
 			}
-			s := LocalSession{provider: p, path: path}
+			s := LocalSession{provider: p, path: path, deps: deps}
 			if p == ProviderAntigravity {
 				id := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(path))))
 				if path != filepath.Join(root, id, ".system_generated", "logs", "transcript.jsonl") {
@@ -211,7 +215,7 @@ func ListLocalSessions(ctx context.Context, p Provider) ([]LocalSession, error) 
 				return nil
 			}
 			s.Updated = st.ModTime()
-			if !s.readPreview(ctx, st.Size(), titles) {
+			if !s.readPreview(ctx, st.Size(), titles, deps) {
 				return nil
 			}
 			if old, ok := byID[s.ID]; !ok || old.Updated.Before(s.Updated) {
@@ -236,7 +240,7 @@ func ListLocalSessions(ctx context.Context, p Provider) ([]LocalSession, error) 
 	return list, ctx.Err()
 }
 
-func (s *LocalSession) readPreview(ctx context.Context, size int64, titles map[string]string) bool {
+func (s *LocalSession) readPreview(ctx context.Context, size int64, titles map[string]string, deps Deps) bool {
 	f, err := os.Open(s.path)
 	if err != nil {
 		return false
@@ -324,8 +328,8 @@ func (s *LocalSession) readPreview(ctx context.Context, size int64, titles map[s
 					case v.Role == "user":
 						first = cleanCodexUserText(extractRawText(v.Content))
 					case v.Type == "item_completed":
-						var b transcriptBuilder
-						if applyCodexCompletedItem(&b, v.Item) && len(b.turns) > 0 && b.turns[0].IsUser {
+						var b TranscriptBuilder
+						if applyCodexCompletedItem(&b, v.Item, deps) && len(b.turns) > 0 && b.turns[0].IsUser {
 							first = cleanCodexUserText(b.turns[0].Text)
 						}
 					}
@@ -344,11 +348,12 @@ func (s *LocalSession) readPreview(ctx context.Context, size int64, titles map[s
 		return false
 	}
 	s.named = strings.TrimSpace(s.Title) != ""
-	s.Title = firstNonEmpty(s.Title, sessionPreviewTitle(first), s.Updated.Format("2006-01-02"))
+	s.Title = firstNonEmpty(s.Title, SessionPreviewTitle(first), s.Updated.Format("2006-01-02"))
 	return true
 }
 
-func sessionPreviewTitle(first string) string {
+// SessionPreviewTitle normalizes and truncates a prompt string into a concise title.
+func SessionPreviewTitle(first string) string {
 	first = strings.Join(strings.Fields(first), " ")
 	if r := []rune(first); len(r) > 80 {
 		first = string(r[:80]) + "…"

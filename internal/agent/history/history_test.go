@@ -1,7 +1,6 @@
-package agent
+package history
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -11,8 +10,41 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/harness"
 	sqlite3 "github.com/ncruces/go-sqlite3"
 )
+
+func testDeps(roots ...string) Deps {
+	return Deps{
+		SemanticizeToolCall: func(name, rawTitle, rawKind string, _ json.RawMessage) SemanticTool {
+			low := strings.ToLower(strings.TrimSpace(name))
+			switch low {
+			case "read", "read_file":
+				return SemanticTool{Kind: "file", Action: harness.ToolActionRead, Label: firstNonEmpty(rawTitle, name)}
+			case "bash", "shell_command":
+				return SemanticTool{Kind: "command", Action: harness.ToolActionCommand, Label: firstNonEmpty(rawTitle, name)}
+			default:
+				return SemanticTool{Kind: "tool", Action: harness.ToolActionTool, Label: firstNonEmpty(rawTitle, name)}
+			}
+		},
+		KindForAction: harness.KindForAction,
+		UnwrapShellCommand: func(cmd string) string {
+			return strings.TrimSpace(cmd)
+		},
+		AgyBrainRoots: func() []string {
+			return roots
+		},
+		FindAgyTranscriptDir: func(convID string) string {
+			for _, root := range roots {
+				cand := filepath.Join(root, convID, ".system_generated", "logs")
+				if st, err := os.Stat(filepath.Join(cand, "transcript.jsonl")); err == nil && !st.IsDir() {
+					return cand
+				}
+			}
+			return ""
+		},
+	}
+}
 
 func TestLoadSessionTranscriptClaude(t *testing.T) {
 	cfgDir := t.TempDir()
@@ -45,11 +77,12 @@ func TestLoadSessionTranscriptClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+	deps := testDeps()
+	tr, err := LoadSessionTranscript(context.Background(), Request{
 		Provider:     ProviderClaude,
 		WorktreePath: worktree,
 		SessionID:    sessionID,
-	})
+	}, deps)
 	if err != nil {
 		t.Fatalf("LoadSessionTranscript: %v", err)
 	}
@@ -68,7 +101,7 @@ func TestLoadSessionTranscriptClaude(t *testing.T) {
 	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Inspecting parser logic." {
 		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
 	}
-	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead || tr.Turns[1].Tools[0].Detail != "package parser" {
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != harness.ToolActionRead || tr.Turns[1].Tools[0].Detail != "package parser" {
 		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
 	}
 	if !tr.Turns[2].IsUser || tr.Turns[2].Text != "Add a regression test" {
@@ -79,11 +112,11 @@ func TestLoadSessionTranscriptClaude(t *testing.T) {
 	}
 
 	// Verify fresh-session discovery when SessionID is empty.
-	discovered, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+	discovered, err := LoadSessionTranscript(context.Background(), Request{
 		Provider:        ProviderClaude,
 		WorktreePath:    worktree,
 		DiscoveredAfter: time.Now().Add(-time.Minute),
-	})
+	}, deps)
 	if err != nil {
 		t.Fatalf("discover Claude session: %v", err)
 	}
@@ -105,6 +138,7 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	deps := testDeps()
 	t.Run("modern item_completed without duplicating response_item", func(t *testing.T) {
 		sid := "019a-modern-codex"
 		path := filepath.Join(sessDir, "rollout-2026-12-14T10-00-00-"+sid+".jsonl")
@@ -123,11 +157,11 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		tr, err := LoadSessionTranscript(context.Background(), Request{
 			Provider:     ProviderCodex,
 			WorktreePath: worktree,
 			SessionID:    sid,
-		})
+		}, deps)
 		if err != nil {
 			t.Fatalf("LoadSessionTranscript: %v", err)
 		}
@@ -143,7 +177,7 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 		if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Running go test." {
 			t.Fatalf("thinking = %+v", tr.Turns[1].Reasoning)
 		}
-		if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionCommand || tr.Turns[1].Tools[0].Detail != "ok" {
+		if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != harness.ToolActionCommand || tr.Turns[1].Tools[0].Detail != "ok" {
 			t.Fatalf("tools = %+v", tr.Turns[1].Tools)
 		}
 
@@ -153,11 +187,11 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 		if err := os.WriteFile(subPath, []byte(subLine), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		discovered, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		discovered, err := LoadSessionTranscript(context.Background(), Request{
 			Provider:        ProviderCodex,
 			WorktreePath:    worktree,
 			DiscoveredAfter: time.Now().Add(-time.Minute),
-		})
+		}, deps)
 		if err != nil {
 			t.Fatalf("discover Codex session: %v", err)
 		}
@@ -181,11 +215,11 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		tr, err := LoadSessionTranscript(context.Background(), Request{
 			Provider:     ProviderCodex,
 			WorktreePath: worktree,
 			SessionID:    sid,
-		})
+		}, deps)
 		if err != nil {
 			t.Fatalf("LoadSessionTranscript classic: %v", err)
 		}
@@ -200,10 +234,6 @@ func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
 
 func TestLoadSessionTranscriptAntigravity(t *testing.T) {
 	brainRoot := t.TempDir()
-	prev := agyBrainRootsOverride
-	agyBrainRootsOverride = []string{brainRoot}
-	t.Cleanup(func() { agyBrainRootsOverride = prev })
-
 	convID := "conv-agy-sync-1"
 	logDir := filepath.Join(brainRoot, convID, ".system_generated", "logs")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
@@ -225,10 +255,10 @@ func TestLoadSessionTranscriptAntigravity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+	tr, err := LoadSessionTranscript(context.Background(), Request{
 		Provider:  ProviderAntigravity,
 		SessionID: convID,
-	})
+	}, testDeps(brainRoot))
 	if err != nil {
 		t.Fatalf("LoadSessionTranscript agy: %v", err)
 	}
@@ -247,7 +277,7 @@ func TestLoadSessionTranscriptAntigravity(t *testing.T) {
 	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Full reasoning trace from transcript_full." {
 		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
 	}
-	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead {
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != harness.ToolActionRead {
 		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
 	}
 }
@@ -255,9 +285,6 @@ func TestLoadSessionTranscriptAntigravity(t *testing.T) {
 func TestLoadSessionTranscriptAntigravityDiscovery(t *testing.T) {
 	baseRoot := t.TempDir()
 	brainRoot := filepath.Join(baseRoot, "brain")
-	prev := agyBrainRootsOverride
-	agyBrainRootsOverride = []string{brainRoot}
-	t.Cleanup(func() { agyBrainRootsOverride = prev })
 
 	worktree := filepath.Join(t.TempDir(), "sample-worktree")
 	otherWorktree := filepath.Join(t.TempDir(), "other-worktree")
@@ -334,15 +361,16 @@ func TestLoadSessionTranscriptAntigravityDiscovery(t *testing.T) {
 	_ = stmt.Close()
 	_ = conn.Close()
 
-	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+	deps := testDeps(brainRoot)
+	tr, err := LoadSessionTranscript(context.Background(), Request{
 		Provider:        ProviderAntigravity,
 		WorktreePath:    worktree,
 		DiscoveredAfter: now,
-	})
+	}, deps)
 	if err != nil {
 		t.Fatalf("LoadSessionTranscript agy discovery: %v", err)
 	}
-	sessions, err := ListLocalSessions(t.Context(), ProviderAntigravity)
+	sessions, err := ListLocalSessions(t.Context(), ProviderAntigravity, deps)
 	if err != nil || len(sessions) != 1 || sessions[0].ID != targetID || sessions[0].Dir != worktree {
 		t.Fatalf("session metadata %#v, %v", sessions, err)
 	}
@@ -378,11 +406,11 @@ func TestLoadSessionTranscriptPi(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+	tr, err := LoadSessionTranscript(context.Background(), Request{
 		Provider:     ProviderPi,
 		WorktreePath: worktree,
 		SessionID:    sid,
-	})
+	}, testDeps())
 	if err != nil {
 		t.Fatalf("LoadSessionTranscript pi: %v", err)
 	}
@@ -397,89 +425,46 @@ func TestLoadSessionTranscriptPi(t *testing.T) {
 	}
 }
 
-func TestLoadSessionTranscriptACPReplay(t *testing.T) {
-	// Use the current test binary as a synthetic ACP server.
-	tr, err := loadACPSessionTranscriptWithCmd(
-		context.Background(),
-		os.Args[0],
-		[]string{"-test.run=TestHelperACPReplayProcess"},
-		[]string{"COVE_TEST_ACP_REPLAY=1"},
-		ProviderOpenCode,
-		t.TempDir(),
-		"acp-sess-99",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("loadACPSessionTranscriptWithCmd: %v", err)
+func TestLoadSessionTranscriptACPFallback(t *testing.T) {
+	var calls []Request
+	deps := testDeps()
+	deps.LoadACP = func(_ context.Context, req Request) (Transcript, error) {
+		calls = append(calls, req)
+		return Transcript{
+			SessionID: req.SessionID,
+			Turns: []harness.SessionTurn{
+				{IsUser: true, Text: "Explain"},
+				{IsUser: false, Text: "Replayed via ACP"},
+			},
+		}, nil
 	}
-	if tr.SessionID != "acp-sess-99" {
-		t.Fatalf("SessionID = %q", tr.SessionID)
-	}
-	if len(tr.Turns) != 4 {
-		t.Fatalf("turns = %d, want 4: %+v", len(tr.Turns), tr.Turns)
-	}
-	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Explain architecture" {
-		t.Fatalf("turn 0 = %+v", tr.Turns[0])
-	}
-	if tr.Turns[1].IsUser || tr.Turns[1].Text != "It uses pure Go." {
-		t.Fatalf("turn 1 = %+v", tr.Turns[1])
-	}
-	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Reading layout." {
-		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
-	}
-	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "go.mod contents" {
-		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
-	}
-	if !tr.Turns[2].IsUser || tr.Turns[2].Text != "Any CGO?" {
-		t.Fatalf("turn 2 = %+v", tr.Turns[2])
-	}
-	if tr.Turns[3].IsUser || tr.Turns[3].Text != "None." {
-		t.Fatalf("turn 3 = %+v", tr.Turns[3])
-	}
-}
 
-func TestHelperACPReplayProcess(t *testing.T) {
-	if os.Getenv("COVE_TEST_ACP_REPLAY") != "1" {
-		return
+	tr, err := LoadSessionTranscript(context.Background(), Request{
+		Provider:     ProviderOpenCode,
+		WorktreePath: t.TempDir(),
+		SessionID:    "acp-1",
+	}, deps)
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript ACP: %v", err)
 	}
-	enc := json.NewEncoder(os.Stdout)
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		var req struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params struct {
-				SessionID string `json:"sessionId"`
-			} `json:"params"`
-		}
-		if json.Unmarshal(sc.Bytes(), &req) != nil {
-			continue
-		}
-		switch req.Method {
-		case "initialize":
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1}})
-		case "session/load":
-			sid := req.Params.SessionID
-			sendUpdate := func(upd map[string]any) {
-				_ = enc.Encode(map[string]any{
-					"jsonrpc": "2.0",
-					"method":  "session/update",
-					"params":  map[string]any{"sessionId": sid, "update": upd},
-				})
-			}
-			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Explain "}})
-			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "architecture"}})
-			sendUpdate(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "Reading layout."}})
-			sendUpdate(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Read go.mod", "kind": "read", "rawInput": map[string]any{"path": "go.mod"}})
-			sendUpdate(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed", "rawOutput": "go.mod contents"})
-			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "It uses pure Go."}})
-			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Any CGO?"}})
-			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "None."}})
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
-			os.Exit(0)
-		}
+	if len(calls) != 1 || calls[0].SessionID != "acp-1" || calls[0].Provider != ProviderOpenCode {
+		t.Fatalf("LoadACP calls = %+v", calls)
 	}
-	os.Exit(0)
+	if len(tr.Turns) != 2 || tr.Turns[1].Text != "Replayed via ACP" {
+		t.Fatalf("turns = %+v", tr.Turns)
+	}
+
+	// Antigravity falls back to LoadACP when no local disk transcript exists.
+	trAgy, err := LoadSessionTranscript(context.Background(), Request{
+		Provider:  ProviderAntigravity,
+		SessionID: "missing-agy-1",
+	}, deps)
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript agy fallback: %v", err)
+	}
+	if len(calls) != 2 || calls[1].SessionID != "missing-agy-1" || len(trAgy.Turns) != 2 {
+		t.Fatalf("agy fallback calls=%+v tr=%+v", calls, trAgy)
+	}
 }
 
 func TestLoadCodexClassicRolloutDeduplicatesEventMsgAndResponseItem(t *testing.T) {
@@ -503,10 +488,10 @@ func TestLoadCodexClassicRolloutDeduplicatesEventMsgAndResponseItem(t *testing.T
 		t.Fatal(err)
 	}
 
-	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+	tr, err := LoadSessionTranscript(context.Background(), Request{
 		Provider:  ProviderCodex,
 		SessionID: sid,
-	})
+	}, testDeps())
 	if err != nil {
 		t.Fatalf("LoadSessionTranscript: %v", err)
 	}
@@ -574,7 +559,8 @@ func TestZCodeLocalSessions(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	list, err := ListLocalSessions(t.Context(), ProviderZCode)
+	deps := testDeps()
+	list, err := ListLocalSessions(t.Context(), ProviderZCode, deps)
 	if err != nil || len(list) != 2 || list[0].Title != "Sample" || list[0].ID != "root" || list[0].Dir != "/sample" || list[0].Updated.UnixMilli() != 1234567890000 {
 		t.Fatalf("sessions %+v err=%v", list, err)
 	}
@@ -586,15 +572,16 @@ func TestZCodeLocalSessions(t *testing.T) {
 	if a.Text != "Answer" || len(a.Reasoning) != 1 || len(a.Tools) != 1 || a.Tools[0].ID != "mock-tool" || a.Usage == nil || a.Usage.TotalTokens != 10 || a.Usage.CachedTokens != 2 {
 		t.Fatalf("reply %+v", a)
 	}
-	loaded := LoadLocalSessions(t.Context(), list)
+	loaded := LoadLocalSessions(t.Context(), list, deps)
 	if len(loaded) != 2 || loaded[0].Transcript.SessionID != "root" || loaded[1].Transcript.SessionID != "second" || loaded[1].Transcript.Title != "Other question" {
 		t.Fatalf("batch loaded %+v", loaded)
 	}
 }
 
 func TestLocalDatabaseImports(t *testing.T) {
-	for _, p := range []Provider{ProviderOpenCode, ProviderHermes} {
-		t.Run(string(p), func(t *testing.T) {
+	deps := testDeps()
+	for _, p := range []string{ProviderOpenCode, ProviderHermes} {
+		t.Run(p, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("HERMES_HOME", root)
 			t.Setenv("OPENCODE_DB", filepath.Join(root, "opencode.db"))
@@ -636,11 +623,11 @@ func TestLocalDatabaseImports(t *testing.T) {
 			if err := db.Exec("PRAGMA journal_mode=WAL;" + schema); err != nil {
 				t.Fatal(err)
 			}
-			sessions, err := ListLocalSessions(t.Context(), p)
+			sessions, err := ListLocalSessions(t.Context(), p, deps)
 			if err != nil || len(sessions) != 1 || sessions[0].ID != "primary" || sessions[0].Dir != "/mock" || sessions[0].Title != "Example" || sessions[0].Updated.Unix() != 1700000000 {
 				t.Fatalf("sessions=%+v, err=%v", sessions, err)
 			}
-			loaded := LoadLocalSessions(t.Context(), sessions)
+			loaded := LoadLocalSessions(t.Context(), sessions, deps)
 			if len(loaded) != 1 {
 				t.Fatalf("loaded %+v", loaded)
 			}
@@ -675,7 +662,8 @@ func TestOpenCodeV2LocalSessions(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	list, err := ListLocalSessions(t.Context(), ProviderOpenCode)
+	deps := testDeps()
+	list, err := ListLocalSessions(t.Context(), ProviderOpenCode, deps)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list %+v err %v", list, err)
 	}

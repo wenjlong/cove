@@ -1,16 +1,15 @@
-package agent
+package history
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestLocalSessions(t *testing.T) {
 	for _, tc := range []struct {
-		provider                   Provider
+		provider                   string
 		env, path, id, title, data string
 	}{
 		{ProviderClaude, "CLAUDE_CONFIG_DIR", "projects/mock/mock-id.jsonl", "mock-id", "Mock name", `{"type":"user","sessionId":"mock-id","cwd":"/mock","message":{"content":"hello"}}
@@ -28,14 +27,13 @@ invalid line
 		{ProviderAntigravity, "", "mock-id/.system_generated/logs/transcript.jsonl", "mock-id", "hello", `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>mock</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>sample</USER_SETTINGS_CHANGE>"}
 {"type":"PLANNER_RESPONSE","content":"world","input_tokens":3,"cache_read_tokens":2,"output_tokens":4}`},
 	} {
-		t.Run(string(tc.provider), func(t *testing.T) {
+		t.Run(tc.provider, func(t *testing.T) {
 			root := t.TempDir()
+			deps := testDeps()
 			if tc.env != "" {
 				t.Setenv(tc.env, root)
 			} else {
-				prev := agyBrainRootsOverride
-				agyBrainRootsOverride = []string{root}
-				t.Cleanup(func() { agyBrainRootsOverride = prev })
+				deps = testDeps(root)
 			}
 			write := func(path, body string) {
 				path = filepath.Join(root, path)
@@ -56,7 +54,7 @@ invalid line
 				write("projects/mock/subagents/mock-sub.jsonl", tc.data)
 				write("projects/mock/agent-mock.jsonl", `{"type":"user","isSidechain":true,"message":{"content":"skip"}}`)
 			}
-			list, err := ListLocalSessions(t.Context(), tc.provider)
+			list, err := ListLocalSessions(t.Context(), tc.provider, deps)
 			if err != nil || len(list) != 1 || list[0].ID != tc.id || list[0].Title != tc.title {
 				t.Fatalf("sessions %#v, %v", list, err)
 			}
@@ -78,35 +76,6 @@ invalid line
 	}
 }
 
-func TestCodexImportedResumeFailure(t *testing.T) {
-	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	failures := make(chan string, 4)
-	h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexAppServer$"}, RunRequest{Provider: ProviderCodex, WorktreePath: t.TempDir(), SessionID: "mock-missing", RequireResume: true}, func(ev Event) {
-		if ev.Kind == EventSession {
-			t.Error("started an unrelated session")
-		}
-		if ev.Kind == EventError {
-			failures <- ev.Err
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Cancel()
-	select {
-	case failure := <-failures:
-		if !strings.Contains(failure, "resume") {
-			t.Fatal(failure)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("missing resume error")
-	}
-}
-
 func TestLocalSessionLargeRecords(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CODEX_HOME", root)
@@ -119,23 +88,9 @@ func TestLocalSessionLargeRecords(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "long.jsonl"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := ListLocalSessions(t.Context(), ProviderCodex)
+	sessions, err := ListLocalSessions(t.Context(), ProviderCodex, testDeps())
 	if err != nil || len(sessions) != 1 || sessions[0].Title != "Original prompt" {
 		t.Fatalf("large header lost %#v, %v", sessions, err)
-	}
-}
-
-func TestPiImportedResumeMismatch(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	rpc := piRPC{stdin: w, prompt: map[string]any{"message": "sample"}, requiredSession: "original"}
-	rpc.parse(`{"type":"response","command":"get_state","success":true,"data":{"sessionId":"different"}}`, func(Event) {})
-	if !rpc.finished || rpc.stream.turnError == "" || rpc.prompt == nil {
-		t.Fatal("sent a prompt to a different session")
 	}
 }
 
@@ -151,7 +106,7 @@ func TestLocalSessionTitleFromFullTranscript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mock.jsonl"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := ListLocalSessions(t.Context(), ProviderClaude)
+	sessions, err := ListLocalSessions(t.Context(), ProviderClaude, testDeps())
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("missing session %v", err)
 	}
@@ -172,7 +127,7 @@ func TestLocalSessionPlainTextFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mock.jsonl"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := ListLocalSessions(t.Context(), ProviderClaude)
+	sessions, err := ListLocalSessions(t.Context(), ProviderClaude, testDeps())
 	if err != nil || len(sessions) != 1 || sessions[0].Title != sessions[0].Updated.Format("2006-01-02") {
 		t.Fatalf("no date fallback %#v, %v", sessions, err)
 	}

@@ -459,3 +459,88 @@ func TestACPProviderCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSessionTranscriptACPReplay(t *testing.T) {
+	// Verify LoadSessionTranscript routes ACP-backed providers through the real loadACPSessionTranscript path.
+	tr, err := loadACPSessionTranscriptWithCmd(
+		context.Background(),
+		os.Args[0],
+		[]string{"-test.run=TestHelperACPReplayProcess"},
+		[]string{"COVE_TEST_ACP_REPLAY=1"},
+		ProviderOpenCode,
+		t.TempDir(),
+		"acp-sess-99",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("loadACPSessionTranscriptWithCmd: %v", err)
+	}
+	if tr.SessionID != "acp-sess-99" {
+		t.Fatalf("SessionID = %q", tr.SessionID)
+	}
+	if len(tr.Turns) != 4 {
+		t.Fatalf("turns = %d, want 4: %+v", len(tr.Turns), tr.Turns)
+	}
+	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Explain architecture" {
+		t.Fatalf("turn 0 = %+v", tr.Turns[0])
+	}
+	if tr.Turns[1].IsUser || tr.Turns[1].Text != "It uses pure Go." {
+		t.Fatalf("turn 1 = %+v", tr.Turns[1])
+	}
+	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Reading layout." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
+	}
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "go.mod contents" {
+		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
+	}
+	if !tr.Turns[2].IsUser || tr.Turns[2].Text != "Any CGO?" {
+		t.Fatalf("turn 2 = %+v", tr.Turns[2])
+	}
+	if tr.Turns[3].IsUser || tr.Turns[3].Text != "None." {
+		t.Fatalf("turn 3 = %+v", tr.Turns[3])
+	}
+}
+
+func TestHelperACPReplayProcess(t *testing.T) {
+	if os.Getenv("COVE_TEST_ACP_REPLAY") != "1" {
+		return
+	}
+	enc := json.NewEncoder(os.Stdout)
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				SessionID string `json:"sessionId"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1}})
+		case "session/load":
+			sid := req.Params.SessionID
+			sendUpdate := func(upd map[string]any) {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params":  map[string]any{"sessionId": sid, "update": upd},
+				})
+			}
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Explain "}})
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "architecture"}})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "Reading layout."}})
+			sendUpdate(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Read go.mod", "kind": "read", "rawInput": map[string]any{"path": "go.mod"}})
+			sendUpdate(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed", "rawOutput": "go.mod contents"})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "It uses pure Go."}})
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Any CGO?"}})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "None."}})
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
+			os.Exit(0)
+		}
+	}
+	os.Exit(0)
+}

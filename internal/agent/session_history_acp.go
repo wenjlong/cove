@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/agent/history"
 )
 
 const (
@@ -370,7 +372,7 @@ func loadACPSessionTranscriptWithProcess(
 
 type acpReplayCollector struct {
 	mu           sync.Mutex
-	b            transcriptBuilder
+	b            history.TranscriptBuilder
 	userBuf      strings.Builder
 	thoughtBuf   strings.Builder
 	assistantBuf strings.Builder
@@ -378,21 +380,21 @@ type acpReplayCollector struct {
 
 func (c *acpReplayCollector) flushUserLocked() {
 	if c.userBuf.Len() > 0 {
-		c.b.addUser(c.userBuf.String())
+		c.b.AddUser(c.userBuf.String())
 		c.userBuf.Reset()
 	}
 }
 
 func (c *acpReplayCollector) flushThoughtLocked() {
 	if c.thoughtBuf.Len() > 0 {
-		c.b.appendThinking(c.thoughtBuf.String())
+		c.b.AppendThinking(c.thoughtBuf.String())
 		c.thoughtBuf.Reset()
 	}
 }
 
 func (c *acpReplayCollector) flushAssistantTextLocked() {
 	if c.assistantBuf.Len() > 0 {
-		c.b.appendAssistantText(c.assistantBuf.String(), true)
+		c.b.AppendAssistantText(c.assistantBuf.String(), true)
 		c.assistantBuf.Reset()
 	}
 }
@@ -447,7 +449,7 @@ func (c *acpReplayCollector) handleParams(wantSession string, raw json.RawMessag
 		c.flushThoughtLocked()
 		c.flushAssistantTextLocked()
 		sem := SemanticizeToolCall(upd.Title, upd.Title, upd.Kind, upd.RawInput)
-		c.b.addOrUpdateTool(SessionToolCall{
+		c.b.AddOrUpdateTool(SessionToolCall{
 			ID:      upd.ToolCallID,
 			Kind:    sem.Kind,
 			Action:  sem.Action,
@@ -465,7 +467,7 @@ func (c *acpReplayCollector) handleParams(wantSession string, raw json.RawMessag
 		failed := strings.EqualFold(upd.Status, "failed")
 		if upd.Title != "" || len(upd.RawInput) > 0 {
 			sem := SemanticizeToolCall(upd.Title, upd.Title, upd.Kind, upd.RawInput)
-			c.b.addOrUpdateTool(SessionToolCall{
+			c.b.AddOrUpdateTool(SessionToolCall{
 				ID:      upd.ToolCallID,
 				Kind:    sem.Kind,
 				Action:  sem.Action,
@@ -476,7 +478,7 @@ func (c *acpReplayCollector) handleParams(wantSession string, raw json.RawMessag
 				Failed:  failed,
 			})
 		} else {
-			c.b.attachToolResult(upd.ToolCallID, detail, failed)
+			c.b.AttachToolResult(upd.ToolCallID, detail, failed)
 		}
 	}
 }
@@ -487,5 +489,5 @@ func (c *acpReplayCollector) build() []SessionTurn {
 	c.flushUserLocked()
 	c.flushThoughtLocked()
 	c.flushAssistantTextLocked()
-	return c.b.build()
+	return c.b.Build()
 }

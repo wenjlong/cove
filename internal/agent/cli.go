@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"cove/internal/agent/env"
 	"cove/internal/agent/mcp"
 	"cove/internal/agent/media"
 )
@@ -22,6 +24,83 @@ var (
 	writeClaudeMCPConfigFile = mcp.WriteClaudeConfigFile
 	codexMCPArgsAndEnv       = mcp.CodexArgsAndEnv
 )
+
+// HydrateShellPATH enriches the current process PATH with the user's shell /
+// registry PATH plus common CLI installation directories.
+func HydrateShellPATH() { env.HydrateShellPATH() }
+
+func windowsCodexPath() string { return env.WindowsCodexPath() }
+
+func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
+	return env.CommonWindowsCLIDirs(home, getenv)
+}
+
+func (req RunRequest) environ() []string {
+	if req.Environment == nil {
+		return os.Environ()
+	}
+	return append([]string{}, req.Environment...)
+}
+
+func (req RunRequest) getenv(name string) string {
+	if req.Environment == nil {
+		return os.Getenv(name)
+	}
+	for i := len(req.Environment) - 1; i >= 0; i-- {
+		key, value, ok := strings.Cut(req.Environment[i], "=")
+		if !ok {
+			continue
+		}
+		if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
+			return value
+		}
+	}
+	return ""
+}
+
+func (req RunRequest) resolveCLI(name string) (string, error) {
+	if req.Environment == nil {
+		return ResolveCLI(name)
+	}
+	path := req.getenv("PATH")
+	var winExts []string
+	if runtime.GOOS == "windows" {
+		for _, ext := range strings.Split(env.MergeWindowsPATHEXT(req.getenv("PATHEXT")), ";") {
+			if ext != "" {
+				winExts = append(winExts, strings.ToLower(ext))
+			}
+		}
+	}
+	lookPath := func(name string) (string, error) {
+		for _, dir := range filepath.SplitList(path) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			if runtime.GOOS == "windows" {
+				if filepath.Ext(name) != "" {
+					executable := filepath.Join(dir, name)
+					if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
+						return executable, nil
+					}
+					continue
+				}
+				for _, ext := range winExts {
+					executable := filepath.Join(dir, name+ext)
+					if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
+						return executable, nil
+					}
+				}
+				continue
+			}
+			executable := filepath.Join(dir, name)
+			if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+				return executable, nil
+			}
+		}
+		return "", exec.ErrNotFound
+	}
+	return resolveCLI(name, lookPath, path)
+}
 
 // resolveCLICommand handles installs that need a runtime or a platform-specific launcher.
 func resolveCLICommand(req RunRequest, bin string, args []string, inWSL bool) (string, []string, error) {

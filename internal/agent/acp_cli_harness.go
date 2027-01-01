@@ -34,6 +34,38 @@ type acpCLIAdapterSpec struct {
 	display  harness.Display
 }
 
+var acpCLIAdapterSpecs = []acpCLIAdapterSpec{
+	{provider: ProviderKiro, aliases: []string{"kiro-cli", "kiro cli"}, display: harness.Display{Name: "Kiro", Label: "Kiro"}},
+	{provider: ProviderCline, aliases: []string{"cline-cli", "cline cli"}, display: harness.Display{Name: "Cline", Label: "Cline"}},
+	{provider: ProviderOhMyPi, aliases: []string{"oh-my-pi", "oh my pi", "omp"}, display: harness.Display{Name: "Oh My Pi", Label: "Oh My Pi"}},
+	{provider: ProviderQwen, aliases: []string{"qwen code", "qwen-code", "qwencode"}, display: harness.Display{Name: "Qwen Code", Label: "Qwen Code"}},
+	{provider: ProviderCodeBuddy, aliases: []string{"codebuddy-code", "cbc"}, display: harness.Display{Name: "CodeBuddy", Label: "CodeBuddy"}},
+	{provider: ProviderCursor, aliases: []string{"cursor-agent", "cursor agent"}, display: harness.Display{Name: "Cursor Agent", Label: "Cursor Agent"}},
+	{provider: ProviderCopilot, aliases: []string{"github copilot", "github copilot cli", "github-copilot"}, display: harness.Display{Name: "GitHub Copilot CLI", Label: "GitHub Copilot CLI"}},
+}
+
+func init() {
+	for _, spec := range acpCLIAdapterSpecs {
+		spec := spec
+		registerHarnessAdapter(harness.ID(spec.provider), func(rt *adapterRuntime) harness.Adapter {
+			return newACPLIAdapter(spec, acpCLIAdapterOptions{runtime: rt})
+		})
+	}
+}
+
+func acpCLIAdapterSpecFor(provider Provider) acpCLIAdapterSpec {
+	for _, spec := range acpCLIAdapterSpecs {
+		if spec.provider == provider {
+			return spec
+		}
+	}
+	panic(fmt.Sprintf("agent: unknown ACP CLI adapter provider %q", provider))
+}
+
+func newACPCLIAdapterFor(provider Provider, opts acpCLIAdapterOptions) *acpCLIAdapter {
+	return newACPLIAdapter(acpCLIAdapterSpecFor(provider), opts)
+}
+
 // acpCLIStartFunc is injectable for focused tests. Production adapters resolve
 // the CLI, apply WSL path/environment rewrites, and call startACPWithPool.
 type acpCLIStartFunc func(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error)

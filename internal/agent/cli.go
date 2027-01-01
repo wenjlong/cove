@@ -6,6 +6,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"cove/internal/agent/media"
+)
+
+var (
+	acpImageMIME         = media.ImageMIME
+	readPromptImage      = media.ReadPromptImage
+	saveBase64Image      = media.SaveBase64Image
+	extractContentImages = media.ExtractContentImages
+	markdownImageBlock   = media.MarkdownImageBlock
 )
 
 // resolveCLICommand handles installs that need a runtime or a platform-specific launcher.

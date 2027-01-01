@@ -1,4 +1,4 @@
-package agent
+package proc
 
 import (
 	"fmt"
@@ -14,7 +14,7 @@ type processGroup struct {
 	job windows.Handle
 }
 
-func (p *agentProcess) startGroup() error {
+func (p *Process) startGroup() error {
 	p.group.mu.Lock()
 	// Assign the process to its job before it can spawn any descendants.
 	p.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
@@ -33,7 +33,7 @@ func (p *agentProcess) startGroup() error {
 	return err
 }
 
-func (p *agentProcess) attachJob() error {
+func (p *Process) attachJob() error {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return fmt.Errorf("create agent process job: %w", err)
@@ -88,9 +88,9 @@ func resumeProcess(pid uint32) error {
 	}
 }
 
-func (p *agentProcess) terminate() bool { return false }
+func (p *Process) terminate() bool { return false }
 
-func (p *agentProcess) kill() error {
+func (p *Process) kill() error {
 	p.group.mu.Lock()
 	defer p.group.mu.Unlock()
 	if p.group.job == 0 {
@@ -103,6 +103,6 @@ func (p *agentProcess) kill() error {
 	return nil
 }
 
-func (p *agentProcess) releaseGroup() {
+func (p *Process) releaseGroup() {
 	_ = p.kill()
 }

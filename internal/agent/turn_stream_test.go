@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"slices"
 	"testing"
+	"time"
 )
 
 type fakeActivity struct {
@@ -188,5 +190,38 @@ func TestTurnStreamApplyReasoningRules(t *testing.T) {
 	}
 	if turn.applyReasoning(Event{Kind: EventThinking, Text: "", ReplaceBlock: true}) {
 		t.Fatal("expected second empty unkeyed ReplaceBlock to report changed=false")
+	}
+}
+
+func TestPreventSleepReleasedOnCancellation(t *testing.T) {
+	worktree := startACPSessionFixture(t, ProviderOhMyPi, "steering")
+	runner := NewExecRunner()
+	defer runner.Close()
+	held := make(chan context.Context, 1)
+	runner.sleep.Inhibit = func(ctx context.Context) error {
+		held <- ctx
+		<-ctx.Done()
+		return nil
+	}
+	runner.SetPreventSleep(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	handle, err := runner.Start(ctx, RunRequest{
+		Provider: ProviderOhMyPi, WorktreePath: worktree, ThreadID: "mock-thread", Prompt: "Mock task",
+	}, func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hold context.Context
+	select {
+	case hold = <-held:
+	case <-ctx.Done():
+		t.Fatal("task did not request sleep prevention")
+	}
+	handle.Cancel()
+	select {
+	case <-hold.Done():
+	case <-ctx.Done():
+		t.Fatal("cancelled task kept the computer awake")
 	}
 }

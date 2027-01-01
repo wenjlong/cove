@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"fmt"
@@ -69,7 +69,7 @@ func TestZCodeQuotaProviderPriority(t *testing.T) {
 					return w.Result(), nil
 				})},
 			}
-			q, err := s.read(t.Context(), CLIStatus{Provider: ProviderZCode, Installed: true})
+			q, err := s.read(t.Context(), Target{Provider: providerZCode, Installed: true})
 			if err != nil || q.Plan != "fixture" || len(q.Windows) != 1 || calls != 1 {
 				t.Fatalf("quota read = %+v, err = %v, requests = %d", q, err, calls)
 			}
@@ -119,7 +119,7 @@ func TestZCodeQuotaProviderPriority(t *testing.T) {
 			})},
 		}
 
-		q, err := s.read(t.Context(), CLIStatus{Provider: ProviderZCode, Installed: true})
+		q, err := s.read(t.Context(), Target{Provider: providerZCode, Installed: true})
 		if err != nil || q.Plan != "fixture" || len(q.Windows) != 1 {
 			t.Fatalf("quota read = %+v, err = %v", q, err)
 		}

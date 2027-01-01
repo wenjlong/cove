@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func (s quotaSource) droid(ctx context.Context) (Quota, error) {
 	credentials := s.droidCredentials(ctx)
 	token := credentials.token
 	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 
 	webHeaders := droidQuotaHeaders()
@@ -61,7 +61,7 @@ func (s quotaSource) droid(ctx context.Context) (Quota, error) {
 	// Prefer Factory's rolling token-rate-limits endpoint when enabled for the account.
 	if body, status, err := s.droidGET(ctx, droidAPIBaseURL+droidBillingLimitsPath, token, billingHeaders); err == nil {
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return Quota{}, ErrQuotaUnavailable
+			return Quota{}, ErrUnavailable
 		}
 		if status == http.StatusOK {
 			if q, ok, parseErr := parseDroidBillingLimits(body, time.Now()); ok && parseErr == nil {
@@ -433,7 +433,7 @@ func parseDroidSubscriptionUsage(data []byte) (Quota, error) {
 		return Quota{}, err
 	}
 	if reply.Usage == nil {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 
 	reset := quotaTimestamp(reply.Usage.EndDate)

@@ -1,4 +1,4 @@
-package agent
+package history
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 // discoverAntigravitySession finds the most recently modified root Antigravity
 // conversation for worktreePath in conversation_summaries.db at or after
 // discoveredAfter. It never writes to or locks the live Antigravity database.
-func discoverAntigravitySession(ctx context.Context, worktreePath string, discoveredAfter time.Time) string {
+func discoverAntigravitySession(ctx context.Context, worktreePath string, discoveredAfter time.Time, deps Deps) string {
 	worktreePath = strings.TrimSpace(worktreePath)
 	if worktreePath == "" || discoveredAfter.IsZero() {
 		return ""
@@ -27,7 +27,7 @@ func discoverAntigravitySession(ctx context.Context, worktreePath string, discov
 	var bestTime time.Time
 
 	seenDB := make(map[string]bool)
-	for _, brainRoot := range agyBrainRoots() {
+	for _, brainRoot := range deps.agyBrainRoots() {
 		dbPath := filepath.Join(filepath.Dir(brainRoot), "conversation_summaries.db")
 		if seenDB[dbPath] {
 			continue
@@ -88,7 +88,7 @@ func agyWorkspaceURIsMatch(rawJSON, worktreePath string) bool {
 		return false
 	}
 	for _, raw := range uris {
-		if p := fileURIToLocalPath(raw); p != "" && sameWorkspaceDir(p, worktreePath) {
+		if p := fileURIToLocalPath(raw); p != "" && SameWorkspaceDir(p, worktreePath) {
 			return true
 		}
 	}

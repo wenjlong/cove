@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -256,6 +257,15 @@ func newClaudeHarnessFixture(t *testing.T) (harnesstest.Fixture, *scriptedHarnes
 		},
 	}
 	return fixture, driver, adapter, registry
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestClaudeAdapterConformance(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -457,5 +458,208 @@ func TestACPProviderCommands(t *testing.T) {
 				req.Prompt = "/" + tc.name + " " + args
 			}
 		})
+	}
+}
+
+func TestHistoryFacade(t *testing.T) {
+	t.Run("supports_local_sessions", func(t *testing.T) {
+		for _, p := range []Provider{
+			ProviderClaude, ProviderCodex, ProviderPi,
+			ProviderAntigravity, ProviderZCode, ProviderOpenCode, ProviderHermes,
+		} {
+			if !SupportsLocalSessions(p) {
+				t.Errorf("SupportsLocalSessions(%q) = false, want true", p)
+			}
+		}
+		for _, p := range []Provider{ProviderCursor, ProviderCopilot, ProviderOhMyPi, Provider("unknown")} {
+			if SupportsLocalSessions(p) {
+				t.Errorf("SupportsLocalSessions(%q) = true, want false", p)
+			}
+		}
+	})
+
+	t.Run("claude_list_and_load", func(t *testing.T) {
+		home := t.TempDir()
+		claudeDir := filepath.Join(home, ".claude")
+		projDir := filepath.Join(claudeDir, "projects", "mock-proj")
+		if err := os.MkdirAll(projDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+
+		worktree := t.TempDir()
+		const sid = "facade-claude-1"
+		lines := []string{
+			`{"type":"user","cwd":` + mustJSON(t, worktree) + `,"sessionId":"` + sid + `","message":{"role":"user","content":"Hello facade"}}`,
+			`{"type":"assistant","sessionId":"` + sid + `","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Hi from fixture"}]}}`,
+		}
+		sessFile := filepath.Join(projDir, sid+".jsonl")
+		if err := os.WriteFile(sessFile, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		sessions, err := ListLocalSessions(t.Context(), ProviderClaude)
+		if err != nil {
+			t.Fatalf("ListLocalSessions: %v", err)
+		}
+		if len(sessions) != 1 || sessions[0].ID != sid {
+			t.Fatalf("ListLocalSessions = %+v, want single session %q", sessions, sid)
+		}
+
+		tr, err := LoadSessionTranscript(t.Context(), SessionHistoryRequest{
+			Provider:     ProviderClaude,
+			WorktreePath: worktree,
+			SessionID:    sid,
+		})
+		if err != nil {
+			t.Fatalf("LoadSessionTranscript: %v", err)
+		}
+		if tr.SessionID != sid || len(tr.Turns) != 2 {
+			t.Fatalf("transcript = %+v, want 2 turns for %q", tr, sid)
+		}
+		if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Hello facade" || tr.Turns[1].IsUser || tr.Turns[1].Text != "Hi from fixture" {
+			t.Fatalf("unexpected turns: %+v", tr.Turns)
+		}
+	})
+
+	t.Run("acp_route_via_default_deps", func(t *testing.T) {
+		worktree := startACPSessionFixture(t, ProviderCursor, "cursor")
+		bin, err := ResolveCLI(BinaryName(ProviderCursor))
+		if err != nil {
+			t.Fatalf("ResolveCLI: %v", err)
+		}
+		tr, err := LoadSessionTranscript(t.Context(), SessionHistoryRequest{
+			Provider:     ProviderCursor,
+			WorktreePath: worktree,
+			SessionID:    "mock-acp-session",
+			CLI: CLIStatus{
+				Provider:  ProviderCursor,
+				Binary:    BinaryName(ProviderCursor),
+				Path:      bin,
+				Installed: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("LoadSessionTranscript(cursor): %v", err)
+		}
+		if tr.SessionID != "mock-acp-session" || len(tr.Turns) != 1 || tr.Turns[0].IsUser || tr.Turns[0].Text != "mock replay" {
+			t.Fatalf("ACP replay via LoadSessionTranscript = %+v, want assistant 'mock replay'", tr)
+		}
+	})
+}
+
+func TestLoadSessionTranscriptACPReplay(t *testing.T) {
+	// Verify loadACPSessionTranscriptWithCmd replays ACP session/load updates into normalized turns.
+	tr, err := loadACPSessionTranscriptWithCmd(
+		context.Background(),
+		os.Args[0],
+		[]string{"-test.run=TestHelperACPReplayProcess"},
+		[]string{"COVE_TEST_ACP_REPLAY=1"},
+		ProviderOpenCode,
+		t.TempDir(),
+		"acp-sess-99",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("loadACPSessionTranscriptWithCmd: %v", err)
+	}
+	if tr.SessionID != "acp-sess-99" {
+		t.Fatalf("SessionID = %q", tr.SessionID)
+	}
+	if len(tr.Turns) != 4 {
+		t.Fatalf("turns = %d, want 4: %+v", len(tr.Turns), tr.Turns)
+	}
+	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Explain architecture" {
+		t.Fatalf("turn 0 = %+v", tr.Turns[0])
+	}
+	if tr.Turns[1].IsUser || tr.Turns[1].Text != "It uses pure Go." {
+		t.Fatalf("turn 1 = %+v", tr.Turns[1])
+	}
+	if len(tr.Turns[1].Reasoning) != 1 || tr.Turns[1].Reasoning[0] != "Reading layout." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Reasoning)
+	}
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "go.mod contents" {
+		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
+	}
+	if !tr.Turns[2].IsUser || tr.Turns[2].Text != "Any CGO?" {
+		t.Fatalf("turn 2 = %+v", tr.Turns[2])
+	}
+	if tr.Turns[3].IsUser || tr.Turns[3].Text != "None." {
+		t.Fatalf("turn 3 = %+v", tr.Turns[3])
+	}
+}
+
+func TestHelperACPReplayProcess(t *testing.T) {
+	if os.Getenv("COVE_TEST_ACP_REPLAY") != "1" {
+		return
+	}
+	enc := json.NewEncoder(os.Stdout)
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				SessionID string `json:"sessionId"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1}})
+		case "session/load":
+			sid := req.Params.SessionID
+			sendUpdate := func(upd map[string]any) {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params":  map[string]any{"sessionId": sid, "update": upd},
+				})
+			}
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Explain "}})
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "architecture"}})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "Reading layout."}})
+			sendUpdate(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Read go.mod", "kind": "read", "rawInput": map[string]any{"path": "go.mod"}})
+			sendUpdate(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed", "rawOutput": "go.mod contents"})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "It uses pure Go."}})
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Any CGO?"}})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "None."}})
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
+			os.Exit(0)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestCodexImportedResumeFailure(t *testing.T) {
+	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := make(chan string, 4)
+	h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexAppServer$"}, RunRequest{Provider: ProviderCodex, WorktreePath: t.TempDir(), SessionID: "mock-missing", RequireResume: true}, func(ev Event) {
+		if ev.Kind == EventSession {
+			t.Error("started an unrelated session")
+		}
+		if ev.Kind == EventError {
+			failures <- ev.Err
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	select {
+	case failure := <-failures:
+		if !strings.Contains(failure, "resume") {
+			t.Fatal(failure)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing resume error")
 	}
 }

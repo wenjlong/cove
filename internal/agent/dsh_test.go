@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -299,78 +298,5 @@ func TestProbeACPModelsForDSH(t *testing.T) {
 	}
 	if models[0].ID != "deepseek-v4-pro" || len(models[0].Efforts) != 4 || models[0].Efforts[3].Level != "max" {
 		t.Fatalf("models[0] = %+v", models[0])
-	}
-}
-
-func TestDSHQuotaParsingAndCredentials(t *testing.T) {
-	payload := `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"100.00","granted_balance":"10.00","topped_up_balance":"90.00"}]}`
-	q, err := parseDSHQuota([]byte(payload))
-	if err != nil {
-		t.Fatalf("parseDSHQuota: %v", err)
-	}
-	if len(q.Details) == 0 || !strings.Contains(q.Details[0], "100.00") || !strings.Contains(q.Details[0], "CNY") {
-		t.Fatalf("Details = %+v", q.Details)
-	}
-
-	home := t.TempDir()
-	dshDir := filepath.Join(home, ".dsh")
-	if err := os.MkdirAll(dshDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte("deepseek:\n  apiKey: sk-ds-synthetic\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var gotHost, gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHost = r.Host
-		gotAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(payload))
-	}))
-	defer srv.Close()
-
-	client := &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
-		clone := r.Clone(r.Context())
-		clone.URL.Scheme = "http"
-		clone.URL.Host = strings.TrimPrefix(srv.URL, "http://")
-		clone.Host = r.URL.Host
-		return http.DefaultTransport.RoundTrip(clone)
-	})}
-	src := quotaSource{home: home, getenv: func(string) string { return "" }, http: client}
-	got, err := src.read(context.Background(), CLIStatus{Provider: ProviderDSH, Installed: true})
-	if err != nil {
-		t.Fatalf("src.read(dsh): %v", err)
-	}
-	if gotHost != "api.deepseek.com" || gotAuth != "Bearer sk-ds-synthetic" {
-		t.Fatalf("request host=%q auth=%q, want api.deepseek.com / Bearer sk-ds-synthetic", gotHost, gotAuth)
-	}
-	if len(got.Details) == 0 {
-		t.Fatalf("got quota = %+v", got)
-	}
-}
-
-func TestDSHQuotaCredentialPrecedence(t *testing.T) {
-	dir := t.TempDir()
-	managed := filepath.Join(dir, ".credentials.yaml")
-	records := "version: 1\nrecords:\n  test-plugin/example:\n    kind: api-key\n    env:\n      DEEPSEEK_API_KEY: mock-plugin-key\n"
-	if err := os.WriteFile(managed, []byte(records+"refs:\n  DEEPSEEK_API_KEY: mock-saved\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("OTHER_KEY=unused\nexport DEEPSEEK_API_KEY = 'mock-dotenv' # comment\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{"DSH_HOME": dir, "DEEPSEEK_API_KEY": "mock-process"}
-	source := quotaSource{getenv: func(name string) string { return env[name] }}
-	if got := source.dshToken(); got != "mock-saved" {
-		t.Errorf("expected managed credentials to take precedence")
-	}
-	if err := os.WriteFile(managed, []byte(records), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := source.dshToken(); got != "mock-process" {
-		t.Errorf("expected the process environment before the harness .env, without using a plugin key")
-	}
-	delete(env, "DEEPSEEK_API_KEY")
-	if got := source.dshToken(); got != "mock-dotenv" {
-		t.Errorf("expected the harness .env fallback")
 	}
 }

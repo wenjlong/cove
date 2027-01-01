@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"bytes"
@@ -15,11 +15,11 @@ import (
 
 type Quota struct {
 	Plan    string
-	Windows []QuotaWindow
+	Windows []Window
 	Details []string
 }
 
-type QuotaWindow struct {
+type Window struct {
 	Name        string
 	Minutes     int
 	UsedPercent float64
@@ -27,9 +27,9 @@ type QuotaWindow struct {
 }
 
 var (
-	ErrQuotaUnavailable = errors.New("account usage unavailable")
-	ErrQuotaOSKeychain  = errors.New("account credentials locked in OS keychain")
-	ErrQuotaNoPlan      = errors.New("no coding plan active for account")
+	ErrUnavailable = errors.New("account usage unavailable")
+	ErrOSKeychain  = errors.New("account credentials locked in OS keychain")
+	ErrNoPlan      = errors.New("no coding plan active for account")
 )
 
 var zcodeNoPlanRe = regexp.MustCompile(`(?i)(不存在\s*coding\s*plan|no\s+coding\s+plan)`)
@@ -42,13 +42,13 @@ const (
 
 func (q *Quota) addWindow(name string, minutes int, percent *float64, reset time.Time) {
 	if percent != nil && !math.IsNaN(*percent) && !math.IsInf(*percent, 0) && (minutes > 0 || name != "") {
-		q.Windows = append(q.Windows, QuotaWindow{name, minutes, min(100, max(0, *percent)), reset})
+		q.Windows = append(q.Windows, Window{name, minutes, min(100, max(0, *percent)), reset})
 	}
 }
 
 func (q Quota) reading() (Quota, error) {
 	if len(q.Windows) == 0 && len(q.Details) == 0 {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	return q, nil
 }
@@ -235,7 +235,7 @@ func parseAntigravityQuota(data []byte) (Quota, error) {
 		}
 		return q.reading()
 	}
-	return Quota{}, ErrQuotaUnavailable
+	return Quota{}, ErrUnavailable
 }
 
 func parseOpenCodeQuota(data []byte) (Quota, error) {
@@ -276,7 +276,7 @@ func parseHermesQuota(data []byte) (Quota, error) {
 		return Quota{}, err
 	}
 	if reply.Unavailable != "" || reply.Provider == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	q := Quota{Plan: reply.Plan, Details: reply.Details}
 	for _, w := range reply.Windows {
@@ -312,13 +312,13 @@ func parseZCodeQuotaAt(data []byte, now time.Time) (Quota, error) {
 		return Quota{}, err
 	}
 	// Personal endpoint returns code 500 with a "no coding plan" message for Team-only
-	// or non-Coding-Plan accounts; signal ErrQuotaNoPlan so zcodeWeb can probe Team plans.
+	// or non-Coding-Plan accounts; signal ErrNoPlan so zcodeWeb can probe Team plans.
 	if reply.Code == 500 && zcodeNoPlanRe.MatchString(reply.Msg) {
-		return Quota{}, ErrQuotaNoPlan
+		return Quota{}, ErrNoPlan
 	}
 	// Some BigModel / Z.AI responses omit "success" when code is 200; treat nil as ok.
 	if (reply.Success != nil && !*reply.Success) || (reply.Code != 0 && reply.Code != 200) {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	q := Quota{Plan: reply.Data.Plan}
 	multipliers := map[int]int{1: 1440, 3: 60, 5: 1, 6: quotaWeek}
@@ -390,7 +390,7 @@ func parseZCodeStartPlanQuota(data []byte) (Quota, error) {
 		return Quota{}, err
 	}
 	if envelope.Code != 0 && envelope.Code != 200 {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	var body balanceBody
 	raw := envelope.Data

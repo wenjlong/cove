@@ -1,4 +1,6 @@
-package agent
+//go:build windows
+
+package quota
 
 import (
 	"bytes"

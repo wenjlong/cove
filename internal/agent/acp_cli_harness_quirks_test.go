@@ -107,7 +107,7 @@ func TestACPLIStrictResumeForkAndLegacyRequestMapping(t *testing.T) {
 		captured  []RunRequest
 		startCall atomic.Int32
 	)
-	adapter := newOhMyPiHarnessAdapter(acpCLIAdapterOptions{
+	adapter := newACPCLIAdapterFor(ProviderOhMyPi, acpCLIAdapterOptions{
 		runtime: &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/omp", nil }},
 		start: func(_ context.Context, _ CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 			startCall.Add(1)
@@ -270,7 +270,7 @@ func TestACPLISlashReviewCommandsAndGoalMetadata(t *testing.T) {
 		captured     []RunRequest
 		emitCommands []SlashCommand
 	)
-	adapter := newCopilotHarnessAdapter(acpCLIAdapterOptions{
+	adapter := newACPCLIAdapterFor(ProviderCopilot, acpCLIAdapterOptions{
 		runtime: &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/copilot", nil }},
 		start: func(_ context.Context, _ CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 			mu.Lock()
@@ -394,7 +394,7 @@ func TestACPLICatalogNormalizationAndWorkspaceModes(t *testing.T) {
 	workspace := t.TempDir()
 
 	t.Run("cursor", func(t *testing.T) {
-		adapter := newCursorHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderCursor, acpCLIAdapterOptions{
 			runtime:   &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/cursor-agent", nil }},
 			synthetic: newScriptedHarnessDriver(),
 		})
@@ -427,18 +427,15 @@ func TestACPLICatalogNormalizationAndWorkspaceModes(t *testing.T) {
 	})
 
 	t.Run("workspace_modes", func(t *testing.T) {
-		for _, tc := range []struct {
-			provider Provider
-			new      func(acpCLIAdapterOptions) *acpCLIAdapter
-		}{
-			{ProviderCopilot, newCopilotHarnessAdapter},
-			{ProviderQwen, newQwenHarnessAdapter},
-			{ProviderKiro, newKiroHarnessAdapter},
-			{ProviderCline, newClineHarnessAdapter},
+		for _, provider := range []Provider{
+			ProviderCopilot,
+			ProviderQwen,
+			ProviderKiro,
+			ProviderCline,
 		} {
-			t.Run(string(tc.provider), func(t *testing.T) {
+			t.Run(string(provider), func(t *testing.T) {
 				driver := newScriptedHarnessDriver()
-				adapter := tc.new(acpCLIAdapterOptions{
+				adapter := newACPCLIAdapterFor(provider, acpCLIAdapterOptions{
 					runtime:   &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/x", nil }},
 					synthetic: driver,
 					fetchModes: func(context.Context, string) ([]PermissionOption, error) {
@@ -462,12 +459,12 @@ func TestACPLICatalogNormalizationAndWorkspaceModes(t *testing.T) {
 						defaults++
 					}
 				}
-				namespacedAct := harness.PermissionModeID(string(tc.provider) + ":act")
-				namespacedReviewer := harness.PermissionModeID(string(tc.provider) + ":reviewer")
+				namespacedAct := harness.PermissionModeID(string(provider) + ":act")
+				namespacedReviewer := harness.PermissionModeID(string(provider) + ":reviewer")
 				if defaults != 1 || !byID["ask"].Default || !byID["plan"].ReadOnly || byID[namespacedAct].ReadOnly || byID[namespacedReviewer].Label != "Reviewer" {
 					t.Fatalf("workspace modes = %+v", catalog.PermissionModes)
 				}
-				if tc.provider == ProviderCline && byID["cline:act"].Label != "Act" {
+				if provider == ProviderCline && byID["cline:act"].Label != "Act" {
 					t.Fatalf("cline static act mode = %+v", catalog.PermissionModes)
 				}
 				for raw, want := range map[harness.PermissionModeID]harness.PermissionModeID{
@@ -496,7 +493,7 @@ func TestACPLICatalogNormalizationAndWorkspaceModes(t *testing.T) {
 
 	t.Run("codebuddy", func(t *testing.T) {
 		driver := newScriptedHarnessDriver()
-		adapter := newCodeBuddyHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderCodeBuddy, acpCLIAdapterOptions{
 			runtime:   &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/codebuddy", nil }},
 			synthetic: driver,
 			fetchModels: func(context.Context, string) ([]ModelChoice, error) {
@@ -545,20 +542,19 @@ func TestACPLICatalogNormalizationAndWorkspaceModes(t *testing.T) {
 	t.Run("goal_metadata", func(t *testing.T) {
 		for _, tc := range []struct {
 			provider Provider
-			new      func(acpCLIAdapterOptions) *acpCLIAdapter
 			command  string
 			actions  []string
 		}{
-			{ProviderOhMyPi, newOhMyPiHarnessAdapter, "goal", []string{"status", "pause", "resume", "clear"}},
-			{ProviderCodeBuddy, newCodeBuddyHarnessAdapter, "goal", []string{"status", "clear"}},
-			{ProviderCursor, newCursorHarnessAdapter, "", nil},
-			{ProviderCopilot, newCopilotHarnessAdapter, "autopilot", []string{"off"}},
-			{ProviderQwen, newQwenHarnessAdapter, "goal", []string{"status", "pause", "resume", "clear"}},
-			{ProviderKiro, newKiroHarnessAdapter, "goal", []string{"clear"}},
-			{ProviderCline, newClineHarnessAdapter, "goal", []string{"status", "off"}},
+			{ProviderOhMyPi, "goal", []string{"status", "pause", "resume", "clear"}},
+			{ProviderCodeBuddy, "goal", []string{"status", "clear"}},
+			{ProviderCursor, "", nil},
+			{ProviderCopilot, "autopilot", []string{"off"}},
+			{ProviderQwen, "goal", []string{"status", "pause", "resume", "clear"}},
+			{ProviderKiro, "goal", []string{"clear"}},
+			{ProviderCline, "goal", []string{"status", "off"}},
 		} {
 			t.Run(string(tc.provider), func(t *testing.T) {
-				adapter := tc.new(acpCLIAdapterOptions{
+				adapter := newACPCLIAdapterFor(tc.provider, acpCLIAdapterOptions{
 					runtime:   &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/x", nil }},
 					synthetic: newScriptedHarnessDriver(),
 				})
@@ -584,7 +580,7 @@ func TestACPLICatalogNormalizationAndWorkspaceModes(t *testing.T) {
 	})
 
 	t.Run("invalid_options", func(t *testing.T) {
-		adapter := newOhMyPiHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderOhMyPi, acpCLIAdapterOptions{
 			runtime:   &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/omp", nil }},
 			synthetic: newScriptedHarnessDriver(),
 		})
@@ -619,7 +615,7 @@ func TestACPLILegacyInteractionsHandoffAndExport(t *testing.T) {
 		)
 		responder := newRecordingQuestionResponder()
 		done := make(chan struct{})
-		adapter := newOhMyPiHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderOhMyPi, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/omp", nil }},
 			start: func(_ context.Context, _ CLIStatus, _ RunRequest, onEvent func(Event)) (*RunHandle, error) {
 				onEvent(Event{Kind: EventSession, SessionID: "interaction-session"})
@@ -737,7 +733,7 @@ func TestACPLILegacyInteractionsHandoffAndExport(t *testing.T) {
 			handle   *RunHandle
 		)
 		done := make(chan struct{})
-		adapter := newOhMyPiHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderOhMyPi, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/omp", nil }},
 			start: func(_ context.Context, _ CLIStatus, req RunRequest, _ func(Event)) (*RunHandle, error) {
 				mu.Lock()
@@ -802,7 +798,7 @@ func TestACPLILegacyInteractionsHandoffAndExport(t *testing.T) {
 			loadErr    error
 			legacy     SessionTranscript
 		)
-		adapter := newCursorHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderCursor, acpCLIAdapterOptions{
 			runtime:   &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/cursor-agent", nil }},
 			synthetic: driver,
 			loadTranscript: func(_ context.Context, req SessionHistoryRequest) (SessionTranscript, error) {
@@ -886,7 +882,7 @@ func TestACPLILegacyInteractionsHandoffAndExport(t *testing.T) {
 
 func TestACPLILegacySessionConfigNormalizesWorkspaceModes(t *testing.T) {
 	workspace := t.TempDir()
-	adapter := newClineHarnessAdapter(acpCLIAdapterOptions{
+	adapter := newACPCLIAdapterFor(ProviderCline, acpCLIAdapterOptions{
 		runtime: &adapterRuntime{resolveCLI: func(string) (string, error) { return "/synthetic/bin/cline", nil }},
 		start: func(_ context.Context, _ CLIStatus, _ RunRequest, onEvent func(Event)) (*RunHandle, error) {
 			onEvent(Event{Kind: EventSession, SessionID: "cline-session"})
@@ -936,7 +932,7 @@ func TestACPLIAdapterDefaultStartPreservesProviderProtocols(t *testing.T) {
 		}
 		runner := NewExecRunner()
 		t.Cleanup(runner.Close)
-		adapter := newKiroHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderKiro, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{runner: runner, resolveCLI: func(string) (string, error) { return bin, nil }},
 		})
 		var text strings.Builder
@@ -973,7 +969,7 @@ func TestACPLIAdapterDefaultStartPreservesProviderProtocols(t *testing.T) {
 		}
 		runner := NewExecRunner()
 		t.Cleanup(runner.Close)
-		adapter := newClineHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderCline, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{runner: runner, resolveCLI: func(string) (string, error) { return bin, nil }},
 		})
 		var text strings.Builder
@@ -1010,7 +1006,7 @@ func TestACPLIAdapterDefaultStartPreservesProviderProtocols(t *testing.T) {
 		}
 		runner := NewExecRunner()
 		t.Cleanup(runner.Close)
-		adapter := newCursorHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderCursor, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{runner: runner, resolveCLI: func(string) (string, error) { return bin, nil }},
 		})
 		catalog, err := adapter.Catalog(context.Background(), harness.CatalogScope{WorkspaceDir: workspace})
@@ -1083,7 +1079,7 @@ func TestACPLIAdapterDefaultStartPreservesProviderProtocols(t *testing.T) {
 		}
 		runner := NewExecRunner()
 		t.Cleanup(runner.Close)
-		adapter := newCursorHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderCursor, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{runner: runner, resolveCLI: func(string) (string, error) { return bin, nil }},
 		})
 		run, err := adapter.BeginTurn(context.Background(), harness.TurnRequest{
@@ -1117,7 +1113,7 @@ func TestACPLIAdapterDefaultStartPreservesProviderProtocols(t *testing.T) {
 		}
 		runner := NewExecRunner()
 		t.Cleanup(runner.Close)
-		adapter := newOhMyPiHarnessAdapter(acpCLIAdapterOptions{
+		adapter := newACPCLIAdapterFor(ProviderOhMyPi, acpCLIAdapterOptions{
 			runtime: &adapterRuntime{runner: runner, resolveCLI: func(string) (string, error) { return bin, nil }},
 		})
 		events := make(chan harness.Event, 32)

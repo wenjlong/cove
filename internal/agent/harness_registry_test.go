@@ -253,3 +253,33 @@ func TestClaudeCapabilitiesAdvertiseImplementedFeatures(t *testing.T) {
 		t.Fatalf("input capabilities = %+v", caps.Inputs)
 	}
 }
+
+func TestACPCLIAdapterDuplicateRegistrationPanics(t *testing.T) {
+	// Literal 7-provider list is intentionally independent of acpCLIAdapterSpecs to catch accidental deletions.
+	providers := []Provider{
+		ProviderOhMyPi,
+		ProviderCodeBuddy,
+		ProviderCursor,
+		ProviderCopilot,
+		ProviderQwen,
+		ProviderKiro,
+		ProviderCline,
+	}
+	for _, provider := range providers {
+		t.Run(string(provider), func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatalf("registerHarnessAdapter(%q) did not panic", provider)
+				}
+				msg, ok := r.(string)
+				if !ok || !strings.Contains(msg, "duplicate harness adapter registration") {
+					t.Fatalf("panic = %v, want duplicate harness adapter registration", r)
+				}
+			}()
+			registerHarnessAdapter(harness.ID(provider), func(rt *adapterRuntime) harness.Adapter {
+				return newACPCLIAdapterFor(provider, acpCLIAdapterOptions{runtime: rt})
+			})
+		})
+	}
+}

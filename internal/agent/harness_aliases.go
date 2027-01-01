@@ -22,6 +22,7 @@ type QuestionTextInput = harness.QuestionTextInput
 type QuestionNumber = harness.QuestionNumber
 type QuestionAnswer = harness.QuestionAnswer
 type SessionToolCall = harness.SessionToolCall
+type SessionTurn = harness.SessionTurn
 type PermissionMode = harness.PermissionModeID
 type PermissionOption = harness.PermissionOption
 type SlashCommand = harness.SlashCommand

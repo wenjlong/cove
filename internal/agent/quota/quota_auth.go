@@ -1,4 +1,4 @@
-package agent
+package quota
 
 import (
 	"context"
@@ -25,7 +25,7 @@ func (s quotaSource) claude(ctx context.Context) (Quota, error) {
 	}
 	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
 		if v := s.getenv(name); v != "" && v != "0" && v != "false" {
-			return Quota{}, ErrQuotaUnavailable
+			return Quota{}, ErrUnavailable
 		}
 	}
 	type credential struct {
@@ -189,7 +189,7 @@ func openCodeConsoleServer(server string) bool {
 func (s quotaSource) grok(ctx context.Context) (Quota, error) {
 	dir := s.dir("GROK_HOME", ".grok")
 	if dir == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	type credential struct {
 		Key     string `json:"key"`
@@ -214,7 +214,7 @@ func (s quotaSource) grok(ctx context.Context) (Quota, error) {
 		headers["x-userid"] = auth.User
 	}
 	q, err := s.fetch(ctx, grokUsageURL+"?format=credits", auth.Key, headers, parseGrokQuota)
-	if err != ErrQuotaUnavailable || auth.Key == "" {
+	if err != ErrUnavailable || auth.Key == "" {
 		return q, err
 	}
 	return s.fetch(ctx, grokUsageURL, auth.Key, headers, parseGrokQuota)
@@ -223,7 +223,7 @@ func (s quotaSource) grok(ctx context.Context) (Quota, error) {
 func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 	dir := s.dir("PI_CODING_AGENT_DIR", ".pi", "agent")
 	if dir == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return Quota{}, ErrUnavailable
 	}
 	type credential struct {
 		Type    string `json:"type"`
@@ -234,8 +234,8 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 	}
 	auth, _ := quotaJSON[map[string]credential](filepath.Join(dir, "auth.json"))
 	var result Quota
-	var readErr error = ErrQuotaUnavailable
-	var cooldown *QuotaRateLimit
+	var readErr error = ErrUnavailable
+	var cooldown *RateLimit
 	for _, id := range []string{"openai-codex", "anthropic", "opencode-go", "zai", "zai-coding-cn"} {
 		entry := auth[id]
 		var q Quota
@@ -267,12 +267,12 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 			continue
 		}
 		if err != nil {
-			var limited *QuotaRateLimit
+			var limited *RateLimit
 			if errors.As(err, &limited) {
 				if cooldown == nil || limited.RetryAt.After(cooldown.RetryAt) {
 					cooldown = limited
 				}
-			} else if errors.Is(readErr, ErrQuotaUnavailable) {
+			} else if errors.Is(readErr, ErrUnavailable) {
 				readErr = err
 			}
 			continue

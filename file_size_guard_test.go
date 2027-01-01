@@ -31,7 +31,7 @@ var skippedFileSizeGuardDirs = map[string]bool{
 var fileLineAllowlist = map[string]int{
 	"internal/agent/acp.go":                                   2262,
 	"internal/agent/acp_cli_harness.go":                       1234,
-	"internal/agent/acp_cli_harness_quirks_test.go":           1161,
+	"internal/agent/acp_cli_harness_quirks_test.go":           1157,
 	"internal/agent/acp_general_harness.go":                   1483,
 	"internal/agent/acp_pool.go":                              1197,
 	"internal/agent/acp_safety_test.go":                       910,
@@ -48,9 +48,6 @@ var fileLineAllowlist = map[string]int{
 	"internal/agent/codex_harness.go":                         1030,
 	"internal/agent/codex_harness_test.go":                    1622,
 	"internal/agent/models.go":                                1456,
-	"internal/agent/quota_test.go":                            1080,
-	"internal/agent/quota_zcode.go":                           934,
-	"internal/agent/session_history.go":                       1388,
 	"internal/agent/tool_semantic.go":                         1138,
 	"internal/agent/types.go":                                 890,
 	"internal/agent/update.go":                                1054,

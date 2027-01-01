@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"cove/internal/agent/lifecycle"
 )
 
 func TestMiMoCodeTrailingUpdates(t *testing.T) {
@@ -117,7 +119,7 @@ func TestMiMoCodeCLI(t *testing.T) {
 func TestMiMoCodeUpdatePlan(t *testing.T) {
 	p := Provider("mimocode")
 	bin := "/example/user/.mimocode/bin/mimo"
-	method := classifyInstallPath(bin)
+	method := lifecycle.ClassifyInstallPath(bin)
 	plan, err := ResolveUpdatePlan(p, bin, method, nil)
 	if err != nil || method != InstallMethodNative || plan.Command != bin || plan.DisplayCommand != "mimo upgrade" {
 		t.Fatalf("update plan = %+v, method = %q, err = %v", plan, method, err)

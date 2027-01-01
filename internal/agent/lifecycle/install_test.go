@@ -1,4 +1,4 @@
-package agent
+package lifecycle
 
 import (
 	"context"
@@ -11,7 +11,69 @@ import (
 	"testing"
 )
 
+func testDeps() Deps {
+	bins := map[string]string{
+		providerClaude:      "claude",
+		providerCodex:       "codex",
+		providerAntigravity: "agy",
+		providerOpenCode:    "opencode",
+		providerHermes:      "hermes",
+		providerZCode:       "zcode",
+		providerPi:          "pi",
+		providerGrok:        "grok",
+		providerMiMoCode:    "mimo",
+		providerKimi:        "kimi",
+		providerDSH:         "dsh",
+		providerDroid:       "droid",
+		providerOhMyPi:      "omp",
+		providerCodeBuddy:   "codebuddy",
+		providerCursor:      "cursor-agent",
+		providerCopilot:     "copilot",
+		providerQwen:        "qwen",
+		providerKiro:        "kiro-cli",
+		providerCline:       "cline",
+	}
+	return Deps{
+		BinaryName: func(p string) string {
+			if b, ok := bins[p]; ok {
+				return b
+			}
+			return p
+		},
+		ACPPkgNames: map[string]string{
+			providerOhMyPi:    "@oh-my-pi/pi-coding-agent",
+			providerCodeBuddy: "@tencent-ai/codebuddy-code",
+			providerCopilot:   "@github/copilot",
+			providerQwen:      "@qwen-code/qwen-code",
+			providerCline:     "cline",
+		},
+	}
+}
+
+var allTestProviders = []string{
+	providerClaude,
+	providerCodex,
+	providerAntigravity,
+	providerOpenCode,
+	providerHermes,
+	providerZCode,
+	providerPi,
+	providerGrok,
+	providerMiMoCode,
+	providerKimi,
+	providerDSH,
+	providerDroid,
+	providerOhMyPi,
+	providerCodeBuddy,
+	providerCursor,
+	providerCopilot,
+	providerQwen,
+	providerKiro,
+	providerCline,
+}
+
 func TestResolveInstallPlanForOS(t *testing.T) {
+	deps := testDeps()
 	fakeLook := func(avail map[string]string) func(string) (string, error) {
 		return func(name string) (string, error) {
 			if p, ok := avail[name]; ok {
@@ -31,8 +93,8 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	})
 
 	// All 19 built-in providers must resolve cleanly on POSIX when standard tools exist.
-	for _, p := range cliProviders {
-		plan, err := resolveInstallPlanForOS(p, "darwin", posixShells)
+	for _, p := range allTestProviders {
+		plan, err := resolveInstallPlanForOS(p, "darwin", posixShells, deps)
 		if err != nil {
 			t.Fatalf("resolveInstallPlanForOS(%s, darwin) unexpected error: %v", p, err)
 		}
@@ -42,7 +104,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	}
 
 	// Claude prefers official native curl|bash script on POSIX.
-	plan, err := resolveInstallPlanForOS(ProviderClaude, "darwin", posixShells)
+	plan, err := resolveInstallPlanForOS(providerClaude, "darwin", posixShells, deps)
 	if err != nil {
 		t.Fatalf("claude darwin install plan: %v", err)
 	}
@@ -51,7 +113,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	}
 
 	// Codex sets CODEX_NON_INTERACTIVE=1 so the script never blocks on a prompt.
-	plan, err = resolveInstallPlanForOS(ProviderCodex, "linux", posixShells)
+	plan, err = resolveInstallPlanForOS(providerCodex, "linux", posixShells, deps)
 	if err != nil {
 		t.Fatalf("codex linux install plan: %v", err)
 	}
@@ -61,7 +123,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 
 	// Claude falls back to npm when curl is unavailable.
 	npmOnly := fakeLook(map[string]string{"npm": "/usr/local/bin/npm"})
-	plan, err = resolveInstallPlanForOS(ProviderClaude, "darwin", npmOnly)
+	plan, err = resolveInstallPlanForOS(providerClaude, "darwin", npmOnly, deps)
 	if err != nil {
 		t.Fatalf("claude npm fallback: %v", err)
 	}
@@ -70,7 +132,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	}
 
 	// OhMyPi prefers bun over npm when both are installed.
-	plan, err = resolveInstallPlanForOS(ProviderOhMyPi, "darwin", posixShells)
+	plan, err = resolveInstallPlanForOS(providerOhMyPi, "darwin", posixShells, deps)
 	if err != nil {
 		t.Fatalf("ohmypi install plan: %v", err)
 	}
@@ -79,7 +141,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	}
 
 	// OhMyPi falls back to npm when bun is absent.
-	plan, err = resolveInstallPlanForOS(ProviderOhMyPi, "darwin", npmOnly)
+	plan, err = resolveInstallPlanForOS(providerOhMyPi, "darwin", npmOnly, deps)
 	if err != nil {
 		t.Fatalf("ohmypi npm fallback: %v", err)
 	}
@@ -89,7 +151,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 
 	// Kiro falls back to brew when curl is absent on macOS.
 	brewOnly := fakeLook(map[string]string{"brew": "/opt/homebrew/bin/brew"})
-	plan, err = resolveInstallPlanForOS(ProviderKiro, "darwin", brewOnly)
+	plan, err = resolveInstallPlanForOS(providerKiro, "darwin", brewOnly, deps)
 	if err != nil {
 		t.Fatalf("kiro brew fallback: %v", err)
 	}
@@ -102,7 +164,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 		"powershell.exe": `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
 		"npm":            `C:\Program Files\nodejs\npm.cmd`,
 	})
-	plan, err = resolveInstallPlanForOS(ProviderCodex, "windows", winTools)
+	plan, err = resolveInstallPlanForOS(providerCodex, "windows", winTools, deps)
 	if err != nil {
 		t.Fatalf("codex windows install plan: %v", err)
 	}
@@ -114,7 +176,7 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	}
 
 	// OpenCode on Windows uses npm since there is no official PowerShell script.
-	plan, err = resolveInstallPlanForOS(ProviderOpenCode, "windows", winTools)
+	plan, err = resolveInstallPlanForOS(providerOpenCode, "windows", winTools, deps)
 	if err != nil {
 		t.Fatalf("opencode windows install plan: %v", err)
 	}
@@ -123,16 +185,16 @@ func TestResolveInstallPlanForOS(t *testing.T) {
 	}
 
 	// Missing prerequisites return an actionable error while preview still works.
-	if _, err := resolveInstallPlanForOS(ProviderQwen, "darwin", fakeLook(nil)); err == nil {
+	if _, err := resolveInstallPlanForOS(providerQwen, "darwin", fakeLook(nil), deps); err == nil {
 		t.Fatalf("expected error when no package manager is available for qwen")
 	}
-	if preview := installCommandPreviewForOS(ProviderQwen, "darwin", fakeLook(nil)); preview != "npm install -g @qwen-code/qwen-code@latest" {
+	if preview := installCommandPreviewForOS(providerQwen, "darwin", fakeLook(nil), deps); preview != "npm install -g @qwen-code/qwen-code@latest" {
 		t.Fatalf("unexpected qwen preview: %q", preview)
 	}
-	if preview := installCommandPreviewForOS(ProviderClaude, "windows", fakeLook(nil)); !strings.Contains(preview, "https://claude.ai/install.ps1") {
+	if preview := installCommandPreviewForOS(providerClaude, "windows", fakeLook(nil), deps); !strings.Contains(preview, "https://claude.ai/install.ps1") {
 		t.Fatalf("unexpected claude windows preview: %q", preview)
 	}
-	if _, err := resolveInstallPlanForOS(Provider("unknown-agent"), "darwin", posixShells); err == nil {
+	if _, err := resolveInstallPlanForOS("unknown-agent", "darwin", posixShells, deps); err == nil {
 		t.Fatalf("expected error for unknown provider")
 	}
 }
@@ -151,7 +213,7 @@ func TestRunUpdateForwardsPlanEnv(t *testing.T) {
 	u := &CLIUpdater{}
 	var logs []string
 	err := u.RunUpdate(context.Background(), UpdatePlan{
-		Provider: ProviderCodex,
+		Provider: providerCodex,
 		Command:  scriptPath,
 		Env:      []string{"CODEX_NON_INTERACTIVE=1"},
 	}, func(line string) {
@@ -162,22 +224,5 @@ func TestRunUpdateForwardsPlanEnv(t *testing.T) {
 	}
 	if !slices.Contains(logs, "NONINTERACTIVE=1") {
 		t.Fatalf("expected plan.Env to be forwarded, got logs %v", logs)
-	}
-}
-
-func TestCommonWindowsCLIDirsIncludesVendorInstallers(t *testing.T) {
-	env := map[string]string{
-		"LOCALAPPDATA": `C:\Users\dev\AppData\Local`,
-	}
-	dirs := commonWindowsCLIDirs(`C:\Users\dev`, func(k string) string { return env[k] })
-	for _, want := range []string{
-		`C:\Users\dev\AppData\Local\Programs\OpenAI\Codex\bin`,
-		`C:\Users\dev\AppData\Local\agy\bin`,
-		`C:\Users\dev\AppData\Local\cursor-agent`,
-		`C:\Users\dev\AppData\Local\kiro\bin`,
-	} {
-		if !slices.Contains(dirs, want) {
-			t.Errorf("commonWindowsCLIDirs missing %q", want)
-		}
 	}
 }

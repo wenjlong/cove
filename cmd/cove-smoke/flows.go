@@ -20,12 +20,12 @@ const (
 )
 
 func runLocalTurnFlow(ctx context.Context, bin, root string) ([]string, error) {
-	flowDir := filepath.Join(root, "local-turn")
-	repoDir := filepath.Join(flowDir, "sample-repo")
+	flowDir := filepath.Join(root, "lt")
+	repoDir := filepath.Join(flowDir, "repo")
 	if err := initTempRepo(repoDir); err != nil {
 		return nil, err
 	}
-	env, prefsPath, _ := isolatedEnv(filepath.Join(flowDir, "state"))
+	env, prefsPath, _ := isolatedEnv(flowDir)
 	if err := writeIsolatedPrefs(prefsPath); err != nil {
 		return nil, err
 	}
@@ -156,8 +156,8 @@ func runLocalTurnFlow(ctx context.Context, bin, root string) ([]string, error) {
 }
 
 func runRelayFlow(ctx context.Context, bin, root string) ([]string, error) {
-	flowDir := filepath.Join(root, "relay")
-	env, prefsPath, _ := isolatedEnv(filepath.Join(flowDir, "state"))
+	flowDir := filepath.Join(root, "rl")
+	env, prefsPath, _ := isolatedEnv(flowDir)
 	if err := writeIsolatedPrefs(prefsPath); err != nil {
 		return nil, err
 	}
@@ -273,8 +273,8 @@ func runRelayFlow(ctx context.Context, bin, root string) ([]string, error) {
 }
 
 func runBotTriggerFlow(ctx context.Context, bin, root string) ([]string, error) {
-	flowDir := filepath.Join(root, "bot-trigger")
-	env, prefsPath, botsDir := isolatedEnv(filepath.Join(flowDir, "state"))
+	flowDir := filepath.Join(root, "bt")
+	env, prefsPath, botsDir := isolatedEnv(flowDir)
 	if err := writeIsolatedPrefs(prefsPath); err != nil {
 		return nil, err
 	}

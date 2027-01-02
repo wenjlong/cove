@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -83,7 +84,13 @@ func main() {
 		os.Exit(2)
 	}
 
-	tmpDir, err := os.MkdirTemp("", "cove-smoke-*")
+	// Keep the temp path short so Unix domain sockets (background/core.sock)
+	// stay well under macOS's 104-byte sockaddr_un.sun_path limit.
+	tmpBase := ""
+	if runtime.GOOS == "darwin" && len(os.TempDir()) > 20 {
+		tmpBase = "/tmp"
+	}
+	tmpDir, err := os.MkdirTemp(tmpBase, "cs-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create temp dir: %v\n", err)
 		os.Exit(1)

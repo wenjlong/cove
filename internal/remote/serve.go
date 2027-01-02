@@ -191,9 +191,7 @@ func RunServeCLI(args []string, version string) error {
 		*hookPort = prefs.HookPort
 	}
 	settings := SyncSettings{Enabled: !auto || prefs.MobileSyncOn(), RelayURL: cleanRelayURL, RelaySecret: cleanRelaySecret, RelayHostID: cleanRelayHostID}
-	runner := agent.NewExecRunner()
-	runner.SetPreventSleep(prefs.PreventSleep)
-	registry := agent.NewHarnessRegistry(agent.RegistryOptions{Runner: runner})
+	runner, registry := newServeRuntime(prefs.PreventSleep)
 	if registry == nil {
 		return errors.New("harness registry unavailable")
 	}

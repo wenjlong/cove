@@ -53,11 +53,17 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Vet (smoke tag)
+        run: go vet -tags smoke ./internal/remote ./cmd/cove-serve
+
       - name: Build
         run: go build ./...
 
       - name: Test
         run: go test -count=1 ./...
+
+      - name: Smoke Lever
+        run: go run ./cmd/cove-smoke --flow all
 
   cross-build:
     name: Cross-Compile (${{ matrix.goos }}/${{ matrix.goarch }})

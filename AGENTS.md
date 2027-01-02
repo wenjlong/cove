@@ -44,8 +44,9 @@ COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 1. **Reusable UI first:** Before styling a new control inline in `internal/ui`, check `internal/components` and add a reusable primitive there if it is domain-agnostic.
 2. **Test behavior changes with `ui.NewTester`:** Exercise clicks, right-clicks (`tester.RightClick`), tab/pane transitions, and both Light (`ThemeMode = 1`) and Dark (`ThemeMode = 2`) themes.
 3. **Wait for async UI work with `frameUntil`:** Never sleep in tests. For Engine turns, SSE streams, and other async work, wait via `frameUntil` (or `waitUntil` without a mounted tester) on observable state (for example `len(runner.reqs) == 1 && th.Status == StatusReady`). `RunHandle` is not a desktop-turn completion signal, and a single `tester.Frame()` is not a wait. See [CODING_STANDARDS.md](CODING_STANDARDS.md).
-4. **Verify before finishing:** Always run `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...`, and inspect rendered PNG frames whenever changing layout, spacing, overlays, or typography.
-5. **Coding standards:** Follow [CODING_STANDARDS.md](CODING_STANDARDS.md); the `code-review` Standards axis reads it.
+4. **Verify before finishing (Evidence before confidence):** Always run `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...`, plus the runtime smoke lever (`CGO_ENABLED=0 go run ./cmd/cove-smoke --flow all`) when touching `cmd/cove-serve`, `internal/core`, `internal/remote`, `internal/bots`, `internal/agent`, or `internal/harness`. Cite exact commands, exit status, and observed output—never write only "tests pass". Inspect rendered PNG frames whenever changing layout, spacing, overlays, or typography. See [docs/agents/verification.md](docs/agents/verification.md).
+5. **Non-author review for complex changes:** For cross-package, Engine, Remote, Bots, concurrency, or high-risk changes, run an independent-context review (e.g., a fresh Review Subagent) checking Standards, Spec, and verification evidence. Skip for trivial typo/doc edits.
+6. **Coding standards:** Follow [CODING_STANDARDS.md](CODING_STANDARDS.md); the `code-review` Standards axis reads it.
 
 ## Architecture & Directory Map
 
